@@ -91,12 +91,22 @@ def test_iscsi_paths_per_target():
     hosts = [host("a", iscsi_sessions={t1: 4, t2: 4}), host("b", iscsi_sessions={t1: 2, t2: 4}),
              host("c", iscsi_sessions={t1: 4}), host("d", iscsi_node_paths={t1: 1}), host("e")]
     got, counts = run("HOST-ISCSI-PATHS", hosts)
-    assert "a:" not in str(got.get("a")) and set(got) == {"b", "c", "d"}
+    assert "a:" not in str(got.get("a")) and set(got) == {"b", "c"}
     assert "%s: 2 (other nodes up to 4)" % t1 in got["b"][1]
     assert "%s: 0" % t2 in got["c"][1]
-    assert "minimum 2" in got["d"][1] and "not readable" in got["d"][1]
-    assert counts == {"pass": 1, "finding": 3, "na": 1}
+    assert counts == {"pass": 1, "finding": 2, "na": 2}
     assert run("HOST-ISCSI-PATHS", [host("x", iscsi_sessions={})])[1] == {"pass": 1, "finding": 0, "na": 0}
+
+
+def test_iscsi_paths_does_not_compare_stale_node_records_as_sessions():
+    # sessions unreadable in the supportconfig: iscsiadm -m node is named, not graded against the
+    # minimum (it is only what was once configured, possibly a removed target).
+    t1 = "iqn.2010-06.com.example:a"
+    hosts = [host("configured", iscsi_node_paths={t1: 1}), host("none-configured", iscsi_node_paths={}),
+             host("nothing", sources=NO_BUNDLE)]
+    got, counts = run("HOST-ISCSI-PATHS", hosts)
+    assert got == {}  # na everywhere, no finding from stale records
+    assert counts == {"pass": 0, "finding": 0, "na": 3}
 
 
 def _mp(text):
@@ -146,6 +156,32 @@ def test_disk_errors_and_scheduler():
     got, counts = run("HOST-DISK-SCHEDULER", hosts)
     assert got["a"] == ("info", "bfq on 2 SSD disk(s) (sda, sdb); kyber on 3 device-mapper device(s)")
     assert counts == {"pass": 1, "finding": 1, "na": 1}
+
+
+def test_disk_errors_names_devices_and_excludes_longhorn_volumes():
+    # A mix of a real array disk and a Longhorn-backed device (lsblk model VIRTUAL-DISK): the
+    # Longhorn lines are excluded from the count and from severity, the array device is named.
+    ev = {"io_error": {"count": 34, "first": "2026-12-01T00:00:00Z", "last": "2026-12-02T00:00:00Z",
+                       "devices": {"sdc": 29, "sdd": 5}}}
+    disks = [{"model": "FlashArray", "rotational": False, "scheduler": "none", "count": 1, "names": ["sdc"],
+              "smart": "PASSED"},
+             {"model": "VIRTUAL-DISK", "rotational": False, "scheduler": "none", "count": 1, "names": ["sdd"],
+              "smart": ""}]
+    hosts = [host("a", kernel_events=ev, disks=disks)]
+    got, counts = run("HOST-DISK-ERRORS", hosts)
+    assert "5 I/O error" not in got["a"][1]  # the Longhorn-only lines are gone
+    assert "29 I/O error line(s) on sdc (29)" in got["a"][1]
+    assert "sdd" not in got["a"][1]
+    assert counts == {"pass": 0, "finding": 1, "na": 0}
+
+
+def test_disk_errors_all_longhorn_is_no_finding():
+    ev = {"io_error": {"count": 15, "first": "2026-12-01T00:00:00Z", "last": "2026-12-01T00:00:00Z",
+                       "devices": {"sda": 15}}}
+    disks = [{"model": "VIRTUAL-DISK", "rotational": False, "scheduler": "none", "count": 1, "names": ["sda"],
+              "smart": ""}]
+    got, counts = run("HOST-DISK-ERRORS", [host("a", kernel_events=ev, disks=disks)])
+    assert got == {} and counts == {"pass": 1, "finding": 0, "na": 0}
 
 
 def test_longhorn_disk_pressure_uses_the_longhorn_setting():
@@ -231,6 +267,15 @@ def test_clocksource_power_thp_swap():
     assert got["b"][1] == "1024 huge pages (2.0 GiB) reserved and none in use; THP madvise" and counts["na"] == 2
     got, counts = run("HOST-SWAP", hosts)
     assert got == {"b": ("warning", "2.0 GiB of swap")} and counts == {"pass": 1, "finding": 1, "na": 2}
+
+
+def test_clocksource_kvm_clock_is_info_on_a_hypervisor_host():
+    hosts = [host("nested", clocksource="kvm-clock", cpu_flags=["fpu", "hypervisor", "vme"]),
+             host("bare-metal", clocksource="kvm-clock", cpu_flags=["fpu", "vme"])]
+    got, counts = run("HOST-CLOCKSOURCE", hosts)
+    assert got["nested"] == ("info", "clocksource kvm-clock (nested or virtualized host)")
+    assert got["bare-metal"] == ("warning", "clocksource kvm-clock")
+    assert counts == {"pass": 0, "finding": 2, "na": 0}
 
 
 def test_kernel_errors_escalate_on_uncorrected_mce():

@@ -317,8 +317,13 @@ AKS): 25 % of the first 4 GiB, 20 % of the next 4 GiB, 10 % of the next 8 GiB, 6
 112 GiB and 2 % above 128 GiB (about 27 GiB for 1 TiB; `host_reserved_tiers`,
 `host_reserved_above_percent`, or a flat `host_reserved_min_percent`). `HOST-DISK-ERRORS` is
 information for a few I/O error lines, a warning from `host_disk_io_error_lines_warn` lines (100)
-or any "beyond end of device", critical for a failing SMART health. `HOST-POWER-PROFILE` does not
-report the powersave governor under `intel_pstate`, its normal mode.
+or any "beyond end of device", critical for a failing SMART health; it names the device when the
+kernel line does, and excludes a device lsblk reports as a Longhorn volume (model VIRTUAL-DISK).
+`HOST-ISCSI-PATHS` excludes Longhorn's own per-volume iSCSI target and, when sessions cannot be
+read, names the configured `iscsiadm -m node` records without grading them (they can outlive a
+removed target). `HOST-CLOCKSOURCE` reports kvm-clock as information on a host whose CPU flags
+include `hypervisor` (a nested or virtualized host), a warning elsewhere. `HOST-POWER-PROFILE` does
+not report the powersave governor under `intel_pstate`, its normal mode.
 Thresholds are configuration keys (`host_*` and `longhorn_disk_min_available_percentage` in
 `examples/config.yaml`). `HOST-MULTIPATH-PROFILE` compares the multipath device section with the
 published values of the storage vendor (first profile: Pure Storage / Everpure FlashArray, from

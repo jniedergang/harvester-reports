@@ -50,7 +50,7 @@ DEFAULTS = {
     "host_reserved_tiers": [[4, 25], [4, 20], [8, 10], [112, 6]],
     "host_reserved_above_percent": 2.0,
     "host_reserved_min_percent": 0.0,
-    "host_iscsi_min_paths": 2,  # sessions (or configured node records) per iSCSI target
+    "host_iscsi_min_paths": 2,  # live sessions per iSCSI target (Longhorn's own target excluded)
     "host_disk_io_error_lines_warn": 100,  # kernel I/O error lines from which HOST-DISK-ERRORS warns (info below)
     "host_disk_schedulers": ["none", "mq-deadline"],  # accepted on SSD, NVMe and device-mapper devices
     "host_nic_errors_per_second": 1.0,  # receive + transmit errors

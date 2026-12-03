@@ -245,44 +245,35 @@ def _initiator_dup(vms, cluster, cfg):
     return _run("HOST-ISCSI-INITIATOR-DUP", "critical", hosts, _compared(check))
 
 
-def _paths_of(h):
-    if h.iscsi_sessions is not None:
-        return "sessions", h.iscsi_sessions
-    if h.iscsi_node_paths is not None:
-        return "configured node records", h.iscsi_node_paths
-    return None, None
-
-
 def _iscsi_paths(vms, cluster, cfg):
     hosts = cluster.hosts
     if not hosts:
         return _no_hosts(cluster)
-    by_basis = defaultdict(dict)
-    for h in _peers(hosts):
-        basis, paths = _paths_of(h)
-        if basis:
-            by_basis[basis][h.name] = paths
+    by_host = {h.name: h.iscsi_sessions for h in _peers(hosts) if h.iscsi_sessions is not None}
+    targets = sorted({t for paths in by_host.values() for t in paths})
     minimum = cfg["host_iscsi_min_paths"]
 
     def check(h):
-        basis, paths = _paths_of(h)
-        if basis is None:
-            return ("na", _missing(h, "bundle", "iSCSI sessions"))
-        group = by_basis[basis]
-        targets = sorted({t for p in group.values() for t in p})
+        if h.iscsi_sessions is None:
+            # Sessions could not be read in the supportconfig: iscsiadm -m node only lists what was
+            # once configured, stale after a target is removed, so it is not compared as if it were
+            # live path redundancy, only named as a weaker hint.
+            if h.iscsi_node_paths is None:
+                return ("na", _missing(h, "bundle", "iSCSI sessions"))
+            if not h.iscsi_node_paths:
+                return ("na", "iSCSI sessions not readable in the supportconfig; no target configured either")
+            return ("na", "iSCSI sessions not readable in the supportconfig; configured but not confirmed active: %s"
+                    % ", ".join(sorted(h.iscsi_node_paths)))
         if not targets:
             return ("pass", "no iSCSI target")
         issues = []
         for t in targets:
-            n = paths.get(t, 0)
-            best = max(p.get(t, 0) for p in group.values())
+            n = h.iscsi_sessions.get(t, 0)
+            best = max(paths.get(t, 0) for paths in by_host.values())
             if n < best or n < minimum:
                 issues.append("%s: %d (%s %d)" % (t, n, "other nodes up to" if n < best else "minimum", max(best, minimum)
                                                  if n < best else minimum))
-        if issues:
-            note = "" if basis == "sessions" else " (sessions not readable in the supportconfig)"
-            return ("finding", "%s per target%s: %s" % (basis, note, "; ".join(issues)))
-        return ("pass", "")
+        return ("finding", "sessions per target: %s" % "; ".join(issues)) if issues else ("pass", "")
     return _run("HOST-ISCSI-PATHS", "warning", hosts, _compared(check))
 
 
@@ -385,6 +376,25 @@ def _vendor_rules(vms, cluster, cfg):
     return _run("HOST-VENDOR-RULES-MISSING", "warning", hosts, _compared(check))
 
 
+def _longhorn_disk_names(h):
+    """Device names on this host whose lsblk model marks them as a Longhorn volume (the local iSCSI
+    disk of an attached engine, reported as model VIRTUAL-DISK): a kernel I/O error on one of them
+    is a volume problem, not a host disk problem."""
+    return {n for d in h.disks or [] for n in d.get("names") or [] if (d.get("model") or "").strip().lower() == "virtual-disk"}
+
+
+def _disk_issue(ev, longhorn):
+    """(count, device note) for a kernel event, lines on a Longhorn device excluded; the device note
+    names up to 5 devices by error count, descending."""
+    devices = ev.get("devices") or {}
+    count = ev["count"] - sum(n for d, n in devices.items() if d in longhorn)
+    named = sorted(((d, n) for d, n in devices.items() if d not in longhorn), key=lambda dn: (-dn[1], dn[0]))
+    if not named:
+        return count, ""
+    shown = ", ".join("%s (%s)" % (d, _n(n)) for d, n in named[:5])
+    return count, " on %s%s" % (shown, ", ..." if len(named) > 5 else "")
+
+
 def _disk_errors(vms, cluster, cfg):
     hosts = cluster.hosts
     if not hosts:
@@ -393,13 +403,17 @@ def _disk_errors(vms, cluster, cfg):
     def check(h):
         if h.kernel_events is None and h.disks is None:
             return ("na", _missing(h, "bundle", "kernel log and disks"))
+        longhorn = _longhorn_disk_names(h)
         issues, severity = [], "info"
         for kind, label in (("io_error", "I/O error"), ("beyond_end", "\"beyond end of device\"")):
             ev = (h.kernel_events or {}).get(kind)
             if ev and ev.get("count"):
-                issues.append("%s %s line(s) from %s to %s" % (_n(ev["count"]), label, _day(ev.get("first")),
-                                                             _day(ev.get("last"))))
-                if kind == "beyond_end" or ev["count"] >= cfg["host_disk_io_error_lines_warn"]:
+                count, note = _disk_issue(ev, longhorn)
+                if count <= 0:
+                    continue
+                issues.append("%s %s line(s)%s from %s to %s" % (_n(count), label, note, _day(ev.get("first")),
+                                                                 _day(ev.get("last"))))
+                if kind == "beyond_end" or count >= cfg["host_disk_io_error_lines_warn"]:
                     severity = "warning"
         for d in h.disks or []:
             if d.get("smart") and d["smart"].upper() not in ("PASSED", "OK"):
@@ -677,6 +691,8 @@ def _clocksource(vms, cluster, cfg):
             return ("finding", "the kernel marked a clocksource unstable %s time(s), last %s; current %s" % (
                 unstable, _day(h.kernel_events["clocksource_unstable"].get("last")), h.clocksource or "unknown"))
         if h.clocksource != "tsc":
+            if h.clocksource == "kvm-clock" and "hypervisor" in (h.cpu_flags or []):
+                return ("finding", "clocksource kvm-clock (nested or virtualized host)", "info")
             return ("finding", "clocksource %s" % h.clocksource)
         return ("pass", "tsc")
     return _run("HOST-CLOCKSOURCE", "warning", hosts, check)
@@ -825,7 +841,10 @@ HOST_RULES = [
           [OPEN_ISCSI, HV_CSI], _initiator_dup),
     _rule("HOST-ISCSI-PATHS", "iSCSI paths per target differ between hosts or below the minimum", "warning",
           "A host with fewer sessions to a target than the others (or below two) loses redundancy: one link or "
-          "controller failure takes its LUNs down while other hosts survive.",
+          "controller failure takes its LUNs down while other hosts survive. Longhorn's own per-volume target "
+          "(iqn.2019-10.io.longhorn:*) is excluded: it is a single local session on whichever node the volume is "
+          "attached, not a storage-array path. When sessions cannot be read in the supportconfig, the configured "
+          "iscsiadm -m node records are named but not compared (they outlive a removed target).",
           "Log in to every portal of the target on each host (iscsiadm -m discovery / -m node -l) and check the "
           "iSCSI interfaces.",
           [OPEN_ISCSI, HV_CSI], _iscsi_paths),
@@ -846,7 +865,9 @@ HOST_RULES = [
     _rule("HOST-DISK-ERRORS", "Disk I/O errors in the kernel log or failing SMART health", "warning",
           "I/O errors and \"beyond end of device\" lines show failing disks, lost paths or stale multipath "
           "devices left after a volume was detached (a LUN number later reused by another volume is a data "
-          "integrity risk). A few I/O error lines are information (a path flap), from "
+          "integrity risk). Named by device when the kernel line carries one; a device that lsblk reports as a "
+          "Longhorn volume (model VIRTUAL-DISK) is excluded, since its errors are a volume problem, not a host "
+          "disk. A few I/O error lines are information (a path flap), from "
           "host_disk_io_error_lines_warn lines (100) or any \"beyond end of device\" a warning. A SMART health "
           "other than PASSED announces a disk failure (critical).",
           "Identify the devices (dmesg, multipath -ll), replace failing disks, and clean stale SCSI devices "
@@ -893,7 +914,9 @@ HOST_RULES = [
           [HV_HOST], _version_skew),
     _rule("HOST-CLOCKSOURCE", "Host clocksource is not tsc", "warning",
           "VMs keep time best on a host using the TSC; a fallback to hpet or acpi_pm (the kernel marks the TSC "
-          "unstable) makes timekeeping slower and guest clocks drift (seen with SAP HANA hosts).",
+          "unstable) makes timekeeping slower and guest clocks drift (seen with SAP HANA hosts). kvm-clock on a "
+          "host whose CPU flags include hypervisor (a nested or virtualized host, a lab) is normal there and only "
+          "information.",
           "Check BIOS power and TSC settings and firmware, then reboot; investigate why the TSC was marked unstable.",
           [KERNEL_TIMEKEEPING], _clocksource, restart=True),
     _rule("HOST-POWER-PROFILE", "CPU power saving favours energy over latency", "info",

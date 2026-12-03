@@ -6,10 +6,10 @@ import zipfile
 import pytest
 
 from harvester_reports.sources import nodes
-from harvester_reports.sources.nodes import (SupportConfig, UnsafeArchive, load_bundle_hosts, parse_kernel_log,
-                                             parse_lsblk, parse_multipath, parse_reserved, parse_supportconfig,
-                                             read_supportconfig, safe_name)
-from hostdata import PURE_MULTIPATH, kernel_log, lsblk, supportconfig_files, txz
+from harvester_reports.sources.nodes import (SupportConfig, UnsafeArchive, load_bundle_hosts, parse_iscsi,
+                                             parse_kernel_log, parse_lsblk, parse_multipath, parse_reserved,
+                                             parse_supportconfig, read_supportconfig, safe_name)
+from hostdata import PURE_MULTIPATH, kernel_log, lsblk, section, supportconfig_files, txz
 
 
 def facts(**kw):
@@ -66,6 +66,31 @@ def test_iscsi_sessions_unreadable_but_counted_from_errors():
     assert "iscsi_sessions" not in f and f["iscsi_session_count"] == 3
 
 
+def test_parse_iscsi_excludes_longhorn_targets_from_sessions_and_node_records():
+    # A Longhorn v1 volume is its own local iSCSI session (one per node where it is attached), not
+    # a storage-array path: mixed with a real array target, only the array one should remain.
+    array, longhorn = "iqn.2010-06.com.example:array.1", "iqn.2019-10.io.longhorn:pvc-1111-2222"
+    sessions = "\n".join(["tcp: [1] 192.0.2.10:3260,1 %s (non-flash)" % array,
+                         "tcp: [2] 192.0.2.11:3260,1 %s (non-flash)" % array,
+                         "tcp: [3] 127.0.0.1:3260,1 %s (non-flash)" % longhorn])
+    node_records = "\n".join(["192.0.2.10:3260,4294967295 %s" % array,
+                              "192.0.2.11:3260,4294967295 %s" % array,
+                              "127.0.0.1:3260,4294967295 %s" % longhorn])
+    sc = SupportConfig({"fs-iscsi.txt": section("/sbin/iscsiadm -m session", sessions) +
+                        section("/sbin/iscsiadm -m node", node_records)})
+    out = parse_iscsi(sc)
+    assert out["iscsi_sessions"] == {array: 2}
+    assert out["iscsi_node_paths"] == {array: 2}
+
+
+def test_parse_iscsi_only_longhorn_targets_reads_as_no_sessions():
+    longhorn = "iqn.2019-10.io.longhorn:pvc-3333-4444"
+    sessions = "tcp: [1] 127.0.0.1:3260,1 %s (non-flash)" % longhorn
+    sc = SupportConfig({"fs-iscsi.txt": section("/sbin/iscsiadm -m session", sessions)})
+    out = parse_iscsi(sc)
+    assert out["iscsi_sessions"] == {}  # sessions were readable, just none of them an array target
+
+
 def test_lsblk_keeps_a_model_with_spaces_in_one_cell():
     disks, dm = parse_lsblk(lsblk([("nvme0n1", "nvme0n1", "Demo NVMe 3.84TB", "3.5T", 0, "none"),
                                    ("sdc", "sdc", "HDD 8TB", "7.3T", 1, "bfq")]))
@@ -114,12 +139,26 @@ def test_kernel_log_events_window_and_clocksource():
     ])
     out = parse_kernel_log(io.StringIO(log), "2026-11-26T07:07:50Z")
     ev = out["kernel_events"]
-    assert ev["io_error"] == {"count": 2, "first": "2026-11-13T13:23:38Z", "last": "2026-11-13T13:24:00Z"}
+    assert ev["io_error"] == {"count": 2, "first": "2026-11-13T13:23:38Z", "last": "2026-11-13T13:24:00Z",
+                              "devices": {"dm-60": 1, "dm-61": 1}}
     assert ev["oom_kill"]["count"] == 1 and ev["hung_task"]["count"] == 1 and ev["mce"]["count"] == 1
-    assert ev["beyond_end"]["count"] == 1  # not also counted as an I/O error
+    assert ev["beyond_end"]["count"] == 1 and ev["beyond_end"]["devices"] == {"sdx": 1}  # not also an I/O error
     assert ev["clocksource_unstable"]["first"] == "2025-12-30T03:00:01Z"  # December before a November capture
     assert out["clocksource"] == "tsc"
     assert out["kernel_log_window"] == ["2025-12-30T03:00:01Z", "2026-11-07T15:42:29Z"]  # first and last lines
+
+
+def test_kernel_log_io_error_device_is_the_top_level_disk():
+    log = kernel_log([
+        "Nov 13 13:23:38.000000 host kernel: Buffer I/O error on dev sda1, logical block 0, async page read",
+        "Nov 13 13:23:39.000000 host kernel: Buffer I/O error on dev sda1, logical block 1, async page read",
+        "Nov 13 13:23:40.000000 host kernel: blk_update_request: critical medium error, dev sdb, sector 12 op "
+        "0x0:(READ) flags 0x0 phys_seg 1 prio class 0",
+        "Nov 13 13:23:41.000000 host kernel: JBD2: I/O error when updating journal superblock for dm-5-8.",
+    ])
+    ev = parse_kernel_log(io.StringIO(log), "2026-11-26T07:07:50Z")["kernel_events"]
+    # sda1 (a partition) rolls up to sda; the JBD2 line still counts but names no device
+    assert ev["io_error"]["count"] == 4 and ev["io_error"]["devices"] == {"sda": 2, "sdb": 1}
 
 
 def test_unsafe_member_names_are_refused():

@@ -418,6 +418,10 @@ def parse_smart(sc: SupportConfig) -> Dict[str, str]:
 
 SESSION_RE = re.compile(r"^\S+:\s*\[(\d+)\]\s+(\S+?)(?:,\S+)?\s+(iqn\.\S+|eui\.\S+|naa\.\S+)")
 NODE_RE = re.compile(r"^\s*(\S+?:\d+)(?:,\S+)?\s+(iqn\.\S+|eui\.\S+|naa\.\S+)\s*$")
+# Longhorn v1's own per-volume iSCSI target (engine frontend): one local session per volume
+# attached on the node, never shared between hosts, so it carries nothing about storage-array
+# path redundancy (HOST-ISCSI-PATHS) and is dropped before the per-target comparison.
+LONGHORN_IQN_PREFIX = "iqn.2019-10.io.longhorn:"
 
 
 def parse_iscsi(sc: SupportConfig) -> dict:
@@ -428,14 +432,17 @@ def parse_iscsi(sc: SupportConfig) -> dict:
         out["iscsi_initiator"] = m.group(1) if m else ""
     sessions = sc.section("fs-iscsi.txt", "/sbin/iscsiadm -m session")
     if sessions is not None:
-        per_target, numbers = {}, set()
+        per_target, numbers, matched = {}, set(), False
         for line in sessions.splitlines():
             m = SESSION_RE.match(line)
             if m:
-                per_target[m.group(3)] = per_target.get(m.group(3), 0) + 1
+                matched = True
+                target = m.group(3)
+                if not target.startswith(LONGHORN_IQN_PREFIX):
+                    per_target[target] = per_target.get(target, 0) + 1
             for n in re.findall(r"/sys/class/iscsi_session/session(\d+)/", line):
                 numbers.add(n)
-        if per_target:
+        if matched:
             out["iscsi_sessions"] = per_target
         elif numbers:
             # iscsiadm could not read the sessions (permission denied in the supportconfig
@@ -448,7 +455,7 @@ def parse_iscsi(sc: SupportConfig) -> dict:
         per_target = {}
         for line in nodes.splitlines():
             m = NODE_RE.match(line)
-            if m:
+            if m and not m.group(2).startswith(LONGHORN_IQN_PREFIX):
                 per_target[m.group(2)] = per_target.get(m.group(2), 0) + 1
         out["iscsi_node_paths"] = per_target
     conf = sc.section("fs-iscsi.txt", "/etc/iscsi/iscsid.conf") or sc.section("etc.txt", "/etc/iscsi/iscsid.conf")
@@ -679,6 +686,30 @@ CLOCKSOURCE_RE = re.compile(r"clocksource: Switched to clocksource (\S+)")
 SWITCHED = b"Switched to clocksource"
 KERNEL_CHUNK = 8 * 1024 * 1024
 MAX_LINE = 1024 * 1024  # a run without newline longer than this is cut: the carried buffer stays bounded
+# Device named by an "io_error" or "beyond_end" line: after "on dev "/", dev " (Buffer I/O error,
+# blk_update_request) or inside brackets (sd_io_error "[sdX] ... access beyond end of device"). A
+# line whose device the kernel did not name (JBD2, EXT4-fs superblock messages) is still counted
+# in kernel_events, just not attributed to a device.
+DEVICE_EVENT_RE = {
+    "io_error": re.compile(rb"(?:on dev(?:ice)? |, dev )([A-Za-z][\w-]*)[,:]"),
+    "beyond_end": re.compile(rb"\[([A-Za-z][\w-]*)\][^\n]*beyond end of device"),
+}
+MAX_KERNEL_DEVICES = 2000  # distinct devices kept per event kind (a SAN incident can span hundreds
+                           # of LUNs), against a pathological log
+PARTITION_RE = re.compile(r"^([A-Za-z]+)\d+$")
+NVME_PARTITION_RE = re.compile(r"^(nvme\d+n\d+)p\d+$")
+
+
+def _base_disk(name: str) -> str:
+    """The top-level block device of a kernel log device token (sda1 -> sda, nvme0n1p1 -> nvme0n1);
+    dm-N, loopN, zramN and srN are not partitioned and are returned unchanged."""
+    if name.startswith(("dm-", "loop", "zram", "sr")):
+        return name
+    m = NVME_PARTITION_RE.match(name)
+    if m:
+        return m.group(1)
+    m = PARTITION_RE.match(name)
+    return m.group(1) if m else name
 
 
 def _stamp(line: str, year: int) -> Optional[str]:
@@ -791,6 +822,13 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
                         if ts:
                             ev["first"] = ts if not ev["first"] or ts < ev["first"] else ev["first"]
                             ev["last"] = ts if ts > ev["last"] else ev["last"]
+                device_re = DEVICE_EVENT_RE.get(kind)
+                if device_re is not None and kind in events:
+                    devices = events[kind].setdefault("devices", {})
+                    for match in device_re.finditer(block, 0, end):
+                        name = _base_disk(match.group(1).decode("ascii", "replace"))
+                        if name in devices or len(devices) < MAX_KERNEL_DEVICES:
+                            devices[name] = devices.get(name, 0) + 1
             i = block.rfind(SWITCHED, 0, end)
             if i >= 0:
                 cm = CLOCKSOURCE_RE.search(_line_at(block, i))

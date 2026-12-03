@@ -66,6 +66,15 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   audits in about 15.5 s with a 400 MB peak, from 18.0 s and 621 MB.
 - JSON: hosts gain `kernel_log_incomplete`, `cpufreq_driver`, `kubevirt_schedulable` and
   `in_cluster` (additive).
+- Live lab validation (a nested Harvester cluster with Longhorn volumes) found three false
+  positives, now fixed. `HOST-ISCSI-PATHS` excludes Longhorn's own per-volume iSCSI target
+  (`iqn.2019-10.io.longhorn:*`, a single local session on the node where the volume is attached,
+  not a storage-array path) and no longer compares the stale `iscsiadm -m node` records as if they
+  were live sessions when sessions cannot be read (named, not graded). `HOST-DISK-ERRORS` names
+  the device of an I/O error or "beyond end of device" line when the kernel names it, and excludes
+  a device that lsblk reports as a Longhorn volume (model VIRTUAL-DISK) from the count and from
+  severity. `HOST-CLOCKSOURCE` reports kvm-clock as information, not a warning, on a host whose
+  CPU flags include `hypervisor` (a nested or virtualized host).
 
 ### Changed
 
