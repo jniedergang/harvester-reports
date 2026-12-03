@@ -1,8 +1,8 @@
 # Quickstart
 
 Six steps to a first report. Steps 3 and 6 need an administrator kubeconfig of the cluster (to
-create and remove a dedicated read-only account, with `harvester-reports access`); the audit
-itself runs with that account and changes nothing.
+create and remove a dedicated read-only account, with `harvester-reports setup` or
+`harvester-reports access`); the audit itself runs with that account and changes nothing.
 
 ## 1. Check the prerequisites
 
@@ -33,7 +33,24 @@ unzip harvester-reports-X.Y.Z.zip && cd harvester-reports-X.Y.Z && sha256sum -c 
 The release also lists `harvester-reports.pyz` and the Python wheel on their own, for tools that
 pin them. From a clone, `scripts/build-pyz.sh` writes `dist/harvester-reports.pyz`.
 
-## 3. Create the read-only account and its kubeconfig
+## 3. Set up access with the assistant (recommended)
+
+```bash
+python3 harvester-reports.pyz setup
+```
+
+An interactive assistant in five steps: it checks the prerequisites (Python, kubectl, PyYAML),
+asks for the administrator kubeconfig (or, without one, an audit kubeconfig: read-only mode),
+shows the API server and tests it (a Rancher proxy URL is replaced by the direct address
+`https://<cluster VIP>:6443`, connection errors are explained with their fix), shows the plan of
+the audit account and applies it only after an explicit `y`, checks every right (and offers to
+fix a missing one), then offers to run a first audit. Every question has a safe default (Enter
+never changes the cluster); Ctrl-C stops with a summary of what was already changed and how to
+undo it. It needs a terminal; for a script, use the commands below.
+
+![setup: the five steps of a first run](docs/images/setup.png)
+
+### 3a. With separate commands (scriptable)
 
 One command, with the administrator kubeconfig (it is read only by this command and never used
 by the audit):

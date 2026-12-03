@@ -34,8 +34,8 @@ verb is refused by the code before it reaches `kubectl` (see `harvester_reports/
 and the read-only `ClusterRole` in `examples/rbac-readonly.yaml`). The single, opt-in exception is
 `--collect-guest-drivers` (see [Guest drivers](#guest-drivers)): one fixed, read-only `virsh`
 query to the guest agent per VM, run in the VM's virt-launcher pod, never in the guest OS.
-Only the separate `access create` and `access remove` commands (see
-[Setting up access](#setting-up-access)) write to a cluster, with an administrator kubeconfig
+Only the separate `access create` and `access remove` commands, and `setup` through `access
+create` (see [Setting up access](#setting-up-access)), write to a cluster, with an administrator kubeconfig
 given explicitly and after a confirmation.
 
 ## Requirements
@@ -60,8 +60,31 @@ Two ways to run it:
 
 ## Setting up access
 
-The audit runs with a dedicated, read-only ServiceAccount. `harvester-reports access` sets it up,
-checks it and removes it; it needs an administrator kubeconfig only for `create` and `remove`.
+The audit runs with a dedicated, read-only ServiceAccount. The recommended first step is the
+interactive assistant:
+
+```bash
+harvester-reports setup [--admin-kubeconfig FILE] [--kubeconfig FILE] [--out audit.yaml]
+```
+
+![setup: prerequisites, cluster, audit account, checks and a first audit](docs/images/setup.png)
+
+Five steps: prerequisites (tool, Python, kubectl client version, PyYAML); cluster (administrator
+kubeconfig, default `~/.kube/config`, or an audit kubeconfig only: read-only mode, step 3
+skipped; the API server is shown and tested, a Rancher proxy URL is replaced by the direct
+address and its CA, and a TLS, timeout or 401/403 failure is explained with its fix and can be
+retried); audit account (guest drivers or not, token lifetime, ServiceAccount namespace, the plan
+of `access create` applied only on an explicit `y`); checks (the `access check` table; a missing
+right is explained, for example the ClusterRole behind the exec RoleBindings, and can be fixed on
+`y` in admin mode); first audit (default yes, with progress, then the report path, the command
+for next time and the cleanup command). Every question has a safe default: pressing Enter never
+changes the cluster. No secret is printed. Ctrl-C ends with what was already changed and how to
+undo it. It refuses to run without a terminal: scripts use the `access` commands below. Exit
+codes: 0 done, 1 a step failed, 2 no terminal or the plan was not applied, 130 interrupted.
+
+`harvester-reports access` does the same in separate, scriptable commands: it sets the account
+up, checks it and removes it; it needs an administrator kubeconfig only for `create` and
+`remove`.
 
 ```bash
 harvester-reports access create --admin-kubeconfig ./admin.yaml [--guest-drivers]
