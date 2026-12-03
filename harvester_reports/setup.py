@@ -225,16 +225,14 @@ class Wizard:
         try:
             result = access_create(self.admin, out=self.out, namespace=self.namespace, duration=self.duration,
                                    guest_drivers=self.guest_drivers, server=self.server_override,
-                                   certificate_authority=self.ca_file, confirm=confirm, timeout=self.timeout)
+                                   certificate_authority=self.ca_file, confirm=confirm, timeout=self.timeout,
+                                   changes=self.changes)
         except HarvesterReportsError as exc:
             self.say("  Failed: %s" % exc)
             return False
         if not result.done:
             self.say("  Nothing changed.")
             return False
-        self.changes.append("roles and ServiceAccount applied (%s)" % ", ".join(
-            "%s %s" % (a["status"], a["kind"]) for a in result.applied))
-        self.changes.append("wrote %s" % self.out)
         self.say("  Applied %d objects; wrote %s (mode 0600, token %s)." % (
             len(result.applied), self.out, "expires " + result.expires_at if result.expires_at else "expiry unknown"))
         self.kubeconfig = self.out
@@ -265,9 +263,16 @@ class Wizard:
             if self.admin:
                 self._exec_role_state()
             self.say("  Fix: harvester-reports access create --admin-kubeconfig <admin.yaml> --guest-drivers")
-        if any(not i["ok"] and i["expected"] == "no" for i in check.items):
+        too_wide = [i for i in check.items if not i["ok"] and i["expected"] == "no"]
+        if any(i["resource"] == "secrets" for i in too_wide):
             self.say("  The account can read secrets: another binding grants it more than the audit needs.")
             self.say("  Fix: review the RoleBindings and ClusterRoleBindings of the ServiceAccount.")
+        if any(i["subresource"] == "exec" for i in too_wide):
+            self.say("  The account can exec into pods although --guest-drivers was not requested: a stale "
+                     "RoleBinding of its ClusterRole harvester-reports-guest-drivers grants it more than the "
+                     "audit needs.")
+            self.say("  Fix: harvester-reports access create --admin-kubeconfig <admin.yaml> (it removes stale "
+                     "RoleBindings when --guest-drivers is not given).")
         for err in check.errors[:1]:
             hint = explain(err)
             if hint:
@@ -286,7 +291,12 @@ class Wizard:
         from harvester_reports.access import access_check
         self.header(4, "Checks")
         while True:
-            check = self.check or access_check(self.kubeconfig, guest_drivers=self.guest_drivers, timeout=self.timeout)
+            try:
+                check = self.check or access_check(self.kubeconfig, guest_drivers=self.guest_drivers,
+                                                   timeout=self.timeout)
+            except HarvesterReportsError as exc:
+                self.say("  Failed: %s" % exc)
+                return False
             self.check = None
             self._print_check(check)
             if check.ok:
@@ -326,14 +336,19 @@ class Wizard:
                  % (self.kubeconfig, flags, name, out))
         return True
 
+    def _undo_hint(self) -> str:
+        cmd = "harvester-reports access remove --admin-kubeconfig %s" % self.admin
+        if self.namespace != "default":
+            cmd += " --namespace %s" % self.namespace
+        return cmd
+
     def summary_of_changes(self) -> None:
         if not self.changes:
             self.say("Nothing was changed in the cluster.")
             return
         self.say("Already changed: %s." % "; ".join(self.changes))
         if self.admin:
-            self.say("To undo: harvester-reports access remove --admin-kubeconfig %s, then delete %s."
-                     % (self.admin, self.out))
+            self.say("To undo: %s, then delete %s." % (self._undo_hint(), self.out))
 
     def run(self) -> int:
         try:
@@ -353,7 +368,7 @@ class Wizard:
                 return 1
             if self.admin:
                 self.say("")
-                self.say("When the audits are done: harvester-reports access remove --admin-kubeconfig %s" % self.admin)
+                self.say("When the audits are done: %s" % self._undo_hint())
             return 0
         except (KeyboardInterrupt, EOFError):
             self.say("")

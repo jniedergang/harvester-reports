@@ -147,6 +147,25 @@ def test_create_end_to_end_without_leaking_the_token(kube, capsys):
     assert "harvester-reports audit --kubeconfig audit.yaml --collect-guest-drivers" in out
 
 
+def test_undo_hint_mentions_a_non_default_namespace_and_context(kube, capsys):
+    admin = kube()
+    rc = main(["access", "create", "--admin-kubeconfig", str(admin), "--namespace", "custom-ns",
+              "--context", "my-ctx", "--yes"])
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert ("harvester-reports access remove --admin-kubeconfig %s --namespace custom-ns --context my-ctx"
+            % admin) in out
+
+
+def test_undo_hint_omits_the_default_namespace(kube, capsys):
+    admin = kube()
+    rc = main(["access", "create", "--admin-kubeconfig", str(admin), "--yes"])
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert ("harvester-reports access remove --admin-kubeconfig %s" % admin) in out
+    assert "--namespace" not in out.split("Afterwards:")[1]
+
+
 def test_kubectl_runs_with_a_minimal_environment(kube, capsys, monkeypatch):
     admin = kube()
     monkeypatch.setenv("KUBECONFIG", "/should/not/leak")
@@ -176,6 +195,59 @@ def test_apply_reports_created_and_unchanged(kube):
         ("ServiceAccount", "unchanged"), ("ClusterRole", "created"), ("ClusterRoleBinding", "created")]
     applies = [c for c in kube.calls() if c["argv"][4] == "apply"]
     assert len(applies) == 1 and applies[0]["stdin"]
+
+
+def test_create_without_guest_drivers_removes_a_stale_exec_rolebinding(kube):
+    admin = kube(existing=["serviceaccount/default/%s" % SA_NAME, "clusterrole//%s" % READONLY_ROLE,
+                          "clusterrolebinding//%s" % READONLY_ROLE, "clusterrole//%s" % GUEST_ROLE,
+                          "rolebinding/demo/%s" % GUEST_ROLE])
+    plans = []
+    result = access_create(str(admin), confirm=lambda p: plans.append(p) or True)
+    assert result.done
+    assert {"action": "delete", "kind": "RoleBinding", "namespace": "demo", "name": GUEST_ROLE} in plans[0].actions
+    assert ("RoleBinding", "demo", GUEST_ROLE, "deleted") in [
+        (a["kind"], a["namespace"], a["name"], a["status"]) for a in result.applied]
+    assert "rolebinding/demo/%s" % GUEST_ROLE not in kube.state()["existing"]
+    deletes = [c["argv"][4:] for c in kube.calls() if c["argv"][4] == "delete"]
+    assert ["delete", "rolebinding", GUEST_ROLE, "-n", "demo", "--ignore-not-found"] in deletes
+
+
+def test_create_with_guest_drivers_removes_rolebindings_of_namespaces_without_vms(kube):
+    admin = kube(vm_namespaces=["prod"], existing=["rolebinding/old-ns/%s" % GUEST_ROLE])
+    plans = []
+    result = access_create(str(admin), guest_drivers=True, confirm=lambda p: plans.append(p) or True)
+    assert result.done
+    actions = plans[0].actions
+    assert {"action": "delete", "kind": "RoleBinding", "namespace": "old-ns", "name": GUEST_ROLE} in actions
+    assert {"action": "create", "kind": "RoleBinding", "namespace": "prod", "name": GUEST_ROLE} in actions
+    existing = kube.state()["existing"]
+    assert "rolebinding/old-ns/%s" % GUEST_ROLE not in existing
+    assert "rolebinding/prod/%s" % GUEST_ROLE in existing
+
+
+def test_create_records_progress_even_if_a_stale_deletion_is_interrupted_midway(kube, tmp_path):
+    """The stale RoleBinding deletions sit in the same try as _apply and the token: an interrupt
+    partway through must not make it look like nothing (not even the earlier deletions) happened."""
+    admin = kube(existing=["rolebinding/a/%s" % GUEST_ROLE, "rolebinding/b/%s" % GUEST_ROLE])
+    cache_dir = str(tmp_path / "cache")
+    os.makedirs(cache_dir)
+    real = access.make_kubectl(str(admin), None, cache_dir, 30, verbs=access.ADMIN_VERBS)
+    seen = {"deletes": 0}
+
+    def flaky(args, stdin=None):
+        if args[:2] == ["delete", "rolebinding"]:
+            seen["deletes"] += 1
+            if seen["deletes"] == 2:
+                raise KeyboardInterrupt
+        return real(args, stdin)
+
+    changes = []
+    with pytest.raises(KeyboardInterrupt):
+        access_create(str(admin), runner=flaky, confirm=lambda p: True, changes=changes)
+    assert any("RoleBinding" in c for c in changes)
+    existing = kube.state()["existing"]
+    assert "rolebinding/a/%s" % GUEST_ROLE not in existing  # deleted before the interrupt
+    assert "rolebinding/b/%s" % GUEST_ROLE in existing  # the interrupted one: untouched
 
 
 def test_rancher_proxy_url_needs_server(kube, capsys):
@@ -219,6 +291,39 @@ def test_answer_no_changes_nothing(kube, capsys, monkeypatch):
     assert not os.path.exists("audit.yaml")
 
 
+def test_confirm_prompt_interrupted_exits_cleanly_with_nothing_applied(kube, capsys, monkeypatch):
+    admin = kube()
+
+    class Tty:
+        def isatty(self):
+            return True
+
+        def readline(self):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("sys.stdin", Tty())
+    assert main(["access", "create", "--admin-kubeconfig", str(admin)]) == 2
+    out, err = capsys.readouterr()
+    assert "Traceback" not in out and "Traceback" not in err
+    assert not os.path.exists("audit.yaml")
+    assert not any(c["argv"][4] in ("apply", "create", "delete") for c in kube.calls())
+
+
+def test_confirm_prompt_eof_declines_without_crashing(kube, capsys, monkeypatch):
+    admin = kube()
+
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr("sys.stdin", Tty(""))  # closed stdin: readline() returns "" (EOF)
+    assert main(["access", "create", "--admin-kubeconfig", str(admin)]) == 2
+    out, err = capsys.readouterr()
+    assert "Traceback" not in out and "Traceback" not in err
+    assert "Cancelled" in out
+    assert not os.path.exists("audit.yaml")
+
+
 def test_invalid_duration_and_missing_kubeconfig(kube, tmp_path):
     admin = kube()
     with pytest.raises(ConfigError, match="duration"):
@@ -227,13 +332,13 @@ def test_invalid_duration_and_missing_kubeconfig(kube, tmp_path):
         access_create(str(tmp_path / "missing.yaml"))
 
 
-def test_kubectl_error_never_shows_the_token():
+def test_kubectl_error_message_is_redacted_when_it_mentions_a_token():
     def runner(args, stdin=None):
-        return 1, "", "error: boom " + TOKEN
+        return 1, "", "error: invalid bearer token " + TOKEN
 
     with pytest.raises(KubectlError) as info:
-        access._ok(runner, ["auth", "whoami"], secret=TOKEN)
-    assert TOKEN not in str(info.value) and "boom" in str(info.value)
+        access._ok(runner, ["auth", "whoami"])
+    assert TOKEN not in str(info.value) and "redacted" in str(info.value)
 
 
 # --- check -------------------------------------------------------------------------------------
@@ -255,6 +360,43 @@ def test_check_asks_every_kind_with_the_right_can_i_form(kube, capsys, tmp_path)
     assert "system:serviceaccount:default:harvester-reports" in out
     # check is read-only
     assert {c["argv"][4] for c in kube.calls()} <= {"config", "get", "auth"}
+
+
+def test_check_with_guest_drivers_also_checks_the_websocket_exec_path(kube, capsys, tmp_path):
+    """kubectl exec may negotiate SPDY (a POST, checked as the create verb) or the newer WebSocket
+    protocol (a GET): the ClusterRole already grants both (verbs: create, get), the check must too."""
+    kube(vm_namespaces=["prod"])
+    audit = tmp_path / "audit.yaml"
+    audit.write_text(kubeconfig_text("https://10.0.0.1:6443", TOKEN))
+    assert main(["access", "check", "--kubeconfig", str(audit), "--guest-drivers"]) == 0
+    can_i = [c["argv"][c["argv"].index("can-i") + 1:] for c in kube.calls() if "can-i" in c["argv"]]
+    assert ["create", "pods", "--subresource=exec", "-n", "prod"] in can_i
+    assert ["get", "pods", "--subresource=exec", "-n", "prod"] in can_i
+
+
+def test_check_without_guest_drivers_also_checks_exec_is_refused(kube, capsys, tmp_path):
+    kube()
+    audit = tmp_path / "audit.yaml"
+    audit.write_text(kubeconfig_text("https://10.0.0.1:6443", TOKEN))
+    assert main(["access", "check", "--kubeconfig", str(audit)]) == 0
+    can_i = [c["argv"][c["argv"].index("can-i") + 1:] for c in kube.calls() if "can-i" in c["argv"]]
+    assert ["create", "pods", "--subresource=exec", "-A"] in can_i
+
+
+def test_check_without_guest_drivers_flags_a_leftover_exec_right_as_too_wide(tmp_path):
+    audit = tmp_path / "audit.yaml"
+    audit.write_text(kubeconfig_text("https://10.0.0.1:6443", TOKEN))
+
+    def runner(args, stdin=None):
+        if "can-i" in args:
+            return 0, ("yes\n" if "--subresource=exec" in args else "no\n"), ""
+        return 1, "", ""
+
+    check = access_check(str(audit), runner=runner)
+    item = next(i for i in check.items if i["subresource"] == "exec")
+    assert item == {"verb": "create", "resource": "pods", "subresource": "exec", "namespace": "",
+                    "expected": "no", "answer": "yes", "ok": False}
+    assert not check.ok
 
 
 def test_check_fails_on_a_missing_right_or_a_secret_read(kube, capsys, tmp_path):

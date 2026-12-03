@@ -108,13 +108,18 @@ def main(argv):
     elif args[:2] == ["auth", "can-i"]:
         what = " ".join(args[2:])
         existing = state["existing"]
+        # the blanket check (-A, no namespace) is the one access_check sends without --guest-drivers:
+        # like secrets, it must default to refused unless explicitly allowed (a stale RoleBinding is
+        # the only realistic way it would be granted, and "realistic" below already covers that)
+        blanket_exec = "-A" in args and "--subresource=exec" in what
         if state["realistic"] and "secrets" not in what and (
                 "clusterrole//harvester-reports-readonly" not in existing if "--subresource=exec" not in what
                 else ("clusterrole//harvester-reports-guest-drivers" not in existing
                       or "rolebinding/%s/harvester-reports-guest-drivers" % ns not in existing)):
             out("no\n")
             return 1
-        if any(d in what for d in state["deny"]) or ("secrets" in what and not any(a in what for a in state["allow"])):
+        if any(d in what for d in state["deny"]) or (
+                ("secrets" in what or blanket_exec) and not any(a in what for a in state["allow"])):
             out("no\n")
             return 1
         out("yes\n")

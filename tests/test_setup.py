@@ -86,12 +86,21 @@ def test_happy_path_in_admin_mode(env):
     text = out.getvalue()
     for n in range(1, 6):
         assert "[%d/5]" % n in text
-    assert "API server reachable" in text and "All 18 checks passed" in text
+    assert "API server reachable" in text and "All 19 checks passed" in text
     assert stat.S_IMODE(os.stat("audit.yaml").st_mode) == 0o600
     assert os.path.isfile("report-demo/report.html")
     assert "5 VMs" in text and "access remove --admin-kubeconfig" in text
     assert TOKEN not in text and all(TOKEN not in " ".join(c["argv"]) for c in env.calls())
     assert "rolebinding/demo/%s" % GUEST_ROLE in env.state()["existing"]
+
+
+def test_undo_hints_include_a_non_default_namespace(env):
+    admin = env()
+    # admin? (Enter=yes), path, guest drivers N, lifetime Enter, namespace custom-ns, apply y, first audit n
+    wiz, out, _ = scripted([None, str(admin), None, None, "custom-ns", "y", "n"])
+    assert wiz.run() == 0, out.getvalue()
+    text = out.getvalue()
+    assert ("access remove --admin-kubeconfig %s --namespace custom-ns" % admin) in text
 
 
 def test_default_answers_change_nothing(env):
@@ -110,7 +119,7 @@ def test_read_only_mode_skips_the_account(env, tmp_path):
     # admin? n, audit kubeconfig (default audit.yaml), guest drivers N, first audit n
     wiz, out, _ = scripted(["n", None, None, "n"])
     assert wiz.run() == 0, out.getvalue()
-    assert "Read-only mode" in out.getvalue() and "All 17 checks passed" in out.getvalue()
+    assert "Read-only mode" in out.getvalue() and "All 18 checks passed" in out.getvalue()
     assert changing_calls(env.calls()) == []
 
 
@@ -143,7 +152,7 @@ def test_missing_cluster_role_is_detected_and_fixed_on_y(env, tmp_path):
     text = out.getvalue()
     assert "MISSING" in text and "The ClusterRole %s does not exist" % GUEST_ROLE in text
     assert "clusterrole//%s" % GUEST_ROLE in env.state()["existing"]
-    assert "All 18 checks passed" in text
+    assert "All 19 checks passed" in text
 
 
 def test_ctrl_c_prints_what_was_changed(env):
@@ -162,6 +171,75 @@ def test_ctrl_c_before_any_change(env):
     assert "Nothing was changed in the cluster" in out.getvalue()
 
 
+def test_ctrl_c_during_account_creation_keeps_the_partial_progress(env, monkeypatch):
+    """access_create applies roles and writes audit.yaml before its own final check: an interrupt
+    during that check must not make the summary claim nothing happened (it already did)."""
+    import harvester_reports.access as access
+
+    admin = env()
+    real_run = access.subprocess.run
+
+    def flaky(argv, **kw):
+        if "can-i" in argv:
+            raise KeyboardInterrupt
+        return real_run(argv, **kw)
+
+    monkeypatch.setattr(access.subprocess, "run", flaky)
+    # admin? (Enter=yes), path, guest drivers (Enter=no), lifetime, namespace, apply y
+    wiz, out, _ = scripted([None, str(admin), None, None, None, "y"])
+    assert wiz.run() == 130
+    text = out.getvalue()
+    assert "Interrupted" in text
+    assert "roles and ServiceAccount applied" in text and "wrote audit.yaml" in text
+    assert "To undo: harvester-reports access remove --admin-kubeconfig" in text
+    assert os.path.exists("audit.yaml")
+
+
+def test_ctrl_c_during_a_later_check_keeps_the_earlier_changes(env, monkeypatch):
+    """A second, standalone access_check (triggered by "check again?") is interrupted: the account
+    was already created in this same run, the summary must still say so."""
+    import harvester_reports.access as access
+
+    admin = env(deny=["volumes.longhorn.io"])  # one MISSING item: the embedded check fails
+    real_run = access.subprocess.run
+    total = len(access.check_items(False, []))
+    seen = {"n": 0}
+
+    def flaky(argv, **kw):
+        if "can-i" in argv:
+            seen["n"] += 1
+            if seen["n"] == total + 1:  # first call of the second round
+                raise KeyboardInterrupt
+        return real_run(argv, **kw)
+
+    monkeypatch.setattr(access.subprocess, "run", flaky)
+    # admin? (Enter=yes), path, guest drivers (Enter=no), lifetime, namespace, apply y,
+    # fix it now? n, check again? y -> the fresh check is interrupted
+    wiz, out, _ = scripted([None, str(admin), None, None, None, "y", "n", "y"])
+    assert wiz.run() == 130
+    text = out.getvalue()
+    assert "Interrupted" in text
+    assert "wrote audit.yaml" in text
+    assert "To undo: harvester-reports access remove --admin-kubeconfig" in text
+
+
+def test_checks_step_reports_an_error_instead_of_crashing(monkeypatch):
+    """access_check can raise (e.g. the kubeconfig vanished between steps): the wizard must report
+    it like any other failure, not crash with a traceback."""
+    import harvester_reports.access as access
+    from harvester_reports.errors import ConfigError
+
+    def boom(*a, **kw):
+        raise ConfigError("kubeconfig vanished")
+
+    monkeypatch.setattr(access, "access_check", boom)
+    out = io.StringIO()
+    wiz = Wizard(lambda p: "", out.write)
+    wiz.admin, wiz.kubeconfig = "admin.yaml", "audit.yaml"
+    assert wiz.checks() is False
+    assert "Failed: kubeconfig vanished" in out.getvalue()
+
+
 def test_refuses_without_a_terminal(capsys):
     assert run_setup(stdin=io.StringIO(""), stdout=io.StringIO()) == 2
     assert "access create --yes" in capsys.readouterr().err
@@ -172,6 +250,24 @@ def test_kubectl_missing_stops_at_step_one(monkeypatch, tmp_path):
     wiz, out, _ = scripted([])
     assert wiz.run() == 1
     assert "kubectl: NOT FOUND" in out.getvalue()
+
+
+def test_explain_check_does_not_blame_secrets_for_a_stale_exec_right():
+    """A leftover guest-drivers RoleBinding (expected=no, like the secrets check) must not be
+    reported as "the account can read secrets": that is misleading and points to the wrong fix."""
+    from harvester_reports.access import AccessCheck
+
+    check = AccessCheck(items=[
+        {"verb": "create", "resource": "pods", "subresource": "exec", "namespace": "", "expected": "no",
+         "answer": "yes", "ok": False},
+        {"verb": "get", "resource": "secrets", "subresource": "", "namespace": "", "expected": "no",
+         "answer": "no", "ok": True},
+    ])
+    out = io.StringIO()
+    Wizard(lambda p: "", out.write)._explain_check(check)
+    text = out.getvalue()
+    assert "exec" in text and "RoleBinding" in text
+    assert "can read secrets" not in text
 
 
 def test_connection_errors_are_explained():

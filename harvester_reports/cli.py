@@ -168,7 +168,12 @@ def _confirm(args, question: str, stdin=None) -> bool:
         raise Refused("refusing to change the cluster without confirmation: run it in a terminal or add --yes")
     sys.stdout.write(question + " [y/N] ")
     sys.stdout.flush()
-    return stdin.readline().strip().lower() in ("y", "yes")
+    try:
+        line = stdin.readline()
+    except KeyboardInterrupt:
+        sys.stdout.write("\n")
+        raise Refused("cancelled")
+    return line.strip().lower() in ("y", "yes")
 
 
 def _object(a: dict) -> str:
@@ -202,6 +207,15 @@ def print_check(check, kubeconfig: str) -> None:
         print("%d of %d checks failed." % (bad or len(check.errors), len(check.items)))
 
 
+def _undo_hint(admin_kubeconfig: str, namespace: str = "default", context: Optional[str] = None) -> str:
+    cmd = "harvester-reports access remove --admin-kubeconfig %s" % admin_kubeconfig
+    if namespace != "default":
+        cmd += " --namespace %s" % namespace
+    if context:
+        cmd += " --context %s" % context
+    return cmd
+
+
 def _access_create(args) -> int:
     from harvester_reports.access import access_create
     print("Administrator kubeconfig: %s%s" % (args.admin_kubeconfig, " (context %s)" % args.context
@@ -233,7 +247,7 @@ def _access_create(args) -> int:
         return 1
     print("Next:\n  harvester-reports audit --kubeconfig %s%s --cluster-name <name> --out report-<name>"
           % (result.kubeconfig, " --collect-guest-drivers" if args.guest_drivers else ""))
-    print("Afterwards: harvester-reports access remove --admin-kubeconfig %s" % args.admin_kubeconfig)
+    print("Afterwards: %s" % _undo_hint(args.admin_kubeconfig, args.namespace, args.context))
     return 0
 
 

@@ -36,7 +36,6 @@ ADMIN_VERBS = ("config", "get", "apply", "create", "delete", "auth")
 DELETABLE = {"rolebinding": GUEST_ROLE, "clusterrolebinding": READONLY_ROLE, "serviceaccount": SA_NAME}
 DELETABLE_ROLES = (READONLY_ROLE, GUEST_ROLE)
 CHECK_VERBS = ("config", "get", "auth")
-REDACTED_TOKEN = "[token redacted]"
 KUBECTL_MISSING = "kubectl not found in PATH: install kubectl"
 VM_NAMESPACES_JSONPATH = "{range .items[*]}{.metadata.namespace}{\"\\n\"}{end}"
 EXEC_BINDING_NAMESPACES = ["get", "rolebindings.rbac.authorization.k8s.io", "-A", "--field-selector",
@@ -93,6 +92,7 @@ class AccessPlan:
     namespace: str  # namespace of the ServiceAccount
     actions: List[dict] = field(default_factory=list)  # {"action", "kind", "namespace", "name"}
     vm_namespaces: List[str] = field(default_factory=list)  # namespaces that get an exec RoleBinding
+    stale_namespaces: List[str] = field(default_factory=list)  # existing exec RoleBindings to delete
     warnings: List[str] = field(default_factory=list)
 
 
@@ -166,12 +166,10 @@ def make_kubectl(kubeconfig: str, context: Optional[str], cache_dir: str, timeou
     return run
 
 
-def _ok(runner: Runner, args: List[str], stdin: Optional[str] = None, secret: Optional[str] = None) -> str:
+def _ok(runner: Runner, args: List[str], stdin: Optional[str] = None) -> str:
     rc, out, err = runner(args, stdin)
     if rc != 0:
         message = redact(err.strip()) or "kubectl exit %d" % rc
-        if secret:
-            message = message.replace(secret, REDACTED_TOKEN)
         raise KubectlError("kubectl %s: %s" % (" ".join(args[:2]), message))
     return out
 
@@ -203,6 +201,13 @@ def token_expiry(token: str) -> Optional[str]:
 
 def _vm_namespaces(runner: Runner) -> List[str]:
     out = _ok(runner, ["get", "virtualmachines.kubevirt.io", "-A", "-o", "jsonpath=" + VM_NAMESPACES_JSONPATH])
+    return sorted({line.strip() for line in out.splitlines() if line.strip()})
+
+
+def _existing_exec_namespaces(runner: Runner) -> List[str]:
+    """Namespaces that currently have a harvester-reports-guest-drivers RoleBinding, whether or not
+    this run asks for --guest-drivers: used to plan the removal of stale ones."""
+    out = _ok(runner, EXEC_BINDING_NAMESPACES)
     return sorted({line.strip() for line in out.splitlines() if line.strip()})
 
 
@@ -313,12 +318,18 @@ def plan_create(runner: Runner, namespace: str = "default", guest_drivers: bool 
                             "give --certificate-authority if the check fails with a certificate error")
     try:
         vm_namespaces = _vm_namespaces(runner) if guest_drivers else []
+        existing_exec = _existing_exec_namespaces(runner)
+        # without --guest-drivers, every existing exec RoleBinding is stale; with it, only the ones
+        # in namespaces that no longer have a VM
+        stale_namespaces = sorted(set(existing_exec) - set(vm_namespaces)) if guest_drivers else existing_exec
         actions = []
         for obj in _desired(namespace, vm_namespaces, guest_drivers):
             meta = obj["metadata"]
             found = _exists(runner, obj["kind"].lower(), meta["name"], meta.get("namespace"))
             actions.append({"action": "update" if found else "create", "kind": obj["kind"],
                             "namespace": meta.get("namespace", ""), "name": meta["name"]})
+        for ns in stale_namespaces:
+            actions.append({"action": "delete", "kind": "RoleBinding", "namespace": ns, "name": GUEST_ROLE})
     except KubectlError as exc:
         raise _source_error(exc)
     if guest_drivers and not vm_namespaces:
@@ -326,7 +337,7 @@ def plan_create(runner: Runner, namespace: str = "default", guest_drivers: bool 
     actions.append({"action": "replace" if os.path.exists(out) else "write", "kind": "kubeconfig", "namespace": "",
                     "name": out})
     return AccessPlan(server=target, namespace=namespace, actions=actions, vm_namespaces=vm_namespaces,
-                      warnings=warnings), ca_data
+                      stale_namespaces=stale_namespaces, warnings=warnings), ca_data
 
 
 APPLY_LINE = re.compile(r"^(\S+)/(\S+) (created|configured|unchanged|serverside-applied)$")
@@ -350,10 +361,16 @@ def access_create(admin_kubeconfig: str, out: str = "audit.yaml", context: Optio
                   namespace: str = "default", duration: str = "24h", guest_drivers: bool = False,
                   server: Optional[str] = None, certificate_authority: Optional[str] = None,
                   confirm: Optional[Callable[[AccessPlan], bool]] = None, timeout: float = 60,
-                  runner: Optional[Runner] = None, check_runner: Optional[Runner] = None) -> AccessResult:
+                  runner: Optional[Runner] = None, check_runner: Optional[Runner] = None,
+                  changes: Optional[List[str]] = None) -> AccessResult:
     """Create (or update) the audit ServiceAccount and its roles, write a kubeconfig with a token for
     it (mode 0600) and check its rights. confirm(plan) is called before anything is changed; when it
-    returns False nothing is written and the result has done=False."""
+    returns False nothing is written and the result has done=False.
+
+    changes, when given, gets one human-readable entry appended right after each change actually
+    takes effect (applying the roles, writing the kubeconfig) rather than after this function
+    returns: a caller can read it to know what already happened even if this call is interrupted or
+    fails on a later step (the final access_check, in particular)."""
     admin_kubeconfig = os.fspath(admin_kubeconfig)
     if runner is None and not os.path.isfile(admin_kubeconfig):
         raise ConfigError("administrator kubeconfig not found: %s" % admin_kubeconfig)
@@ -366,6 +383,24 @@ def access_create(admin_kubeconfig: str, out: str = "audit.yaml", context: Optio
         objs = _desired(namespace, plan.vm_namespaces, guest_drivers)
         try:
             result.applied = _apply(run, objs)
+        except KubectlError as exc:
+            raise _source_error(exc)
+        if changes is not None:
+            changes.append("roles and ServiceAccount applied (%s)" % ", ".join(
+                "%s %s" % (a["status"], a["kind"]) for a in result.applied))
+        try:
+            for ns in plan.stale_namespaces:
+                _ok(run, ["delete", "rolebinding", GUEST_ROLE, "-n", ns, "--ignore-not-found"])
+                result.applied.append({"kind": "RoleBinding", "namespace": ns, "name": GUEST_ROLE,
+                                       "status": "deleted"})
+        except KubectlError as exc:
+            raise _source_error(exc)
+        finally:
+            # recorded even on an interrupt partway through: the earlier deletions already happened
+            deleted = [a for a in result.applied if a["status"] == "deleted"]
+            if changes is not None and deleted:
+                changes.append("removed the stale RoleBinding of %s" % ", ".join(a["namespace"] for a in deleted))
+        try:
             token = _ok(run, ["create", "token", SA_NAME, "-n", namespace, "--duration", duration]).strip()
         except KubectlError as exc:
             raise _source_error(exc)
@@ -374,6 +409,8 @@ def access_create(admin_kubeconfig: str, out: str = "audit.yaml", context: Optio
         write_private(out, kubeconfig_text(plan.server, token, ca_data))
         result.done, result.kubeconfig, result.expires_at = True, out, token_expiry(token)
         del token
+        if changes is not None:
+            changes.append("wrote %s" % out)
         result.check = access_check(out, guest_drivers=guest_drivers, timeout=timeout, runner=check_runner,
                                     namespaces=plan.vm_namespaces if guest_drivers else None)
         return result
@@ -395,11 +432,19 @@ def _can_i(runner: Runner, verb: str, resource: str, subresource: str = "", name
 
 
 def check_items(guest_drivers: bool, namespaces: List[str]) -> List[Tuple[str, str, str, str, str]]:
-    """(verb, resource, subresource, namespace, expected answer) for every right the audit needs."""
+    """(verb, resource, subresource, namespace, expected answer) for every right the audit needs. Without
+    --guest-drivers, exec must be refused everywhere (a stale RoleBinding from an earlier run would
+    show as TOO WIDE). kubectl exec negotiates either SPDY (a POST, the create verb) or the newer
+    WebSocket protocol (a GET): the guest-drivers ClusterRole grants pods/exec both verbs, so both
+    are checked per VM namespace."""
     items = [("list", r, "", "", "yes") for r in dict.fromkeys(RESOURCES.values())]
     items.append(GUEST_OS_INFO + ("", "yes"))
     if guest_drivers:
-        items += [("create", "pods", "exec", ns, "yes") for ns in namespaces]
+        for ns in namespaces:
+            items.append(("create", "pods", "exec", ns, "yes"))
+            items.append(("get", "pods", "exec", ns, "yes"))
+    else:
+        items.append(("create", "pods", "exec", "", "no"))
     items.append(("get", "secrets", "", "", "no"))
     return items
 
@@ -447,9 +492,8 @@ def plan_remove(runner: Runner, namespace: str = "default") -> List[dict]:
     """Every object this tool creates that exists now, deletion order (bindings first). Reads only."""
     _validate("1h", namespace)
     try:
-        out = _ok(runner, EXEC_BINDING_NAMESPACES)
         actions = [{"action": "delete", "kind": "RoleBinding", "namespace": ns, "name": GUEST_ROLE}
-                   for ns in sorted({x.strip() for x in out.splitlines() if x.strip()})]
+                   for ns in _existing_exec_namespaces(runner)]
         for kind, name, ns in (("ClusterRoleBinding", READONLY_ROLE, None), ("ClusterRole", GUEST_ROLE, None),
                                ("ClusterRole", READONLY_ROLE, None), ("ServiceAccount", SA_NAME, namespace)):
             if _exists(runner, kind.lower(), name, ns):
