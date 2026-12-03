@@ -1075,8 +1075,6 @@ def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]
         try:
             if sources:
                 kernel = parse_kernel_log(sources[0], capture, *sources[1:])
-                if "clocksource" in kernel and "clocksource" in facts:
-                    kernel.pop("clocksource")
                 facts.update(kernel)
                 facts["bundle_parts"].append("kernel log")
         except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
