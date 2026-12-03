@@ -223,13 +223,15 @@ cannot be queried from a bundle: the report says so, and `--drivers-csv` supplie
 ## Optional inputs
 
 - `--drivers-csv FILE`: a CSV with columns `namespace,vm,driver_name,driver_version` and an
-  optional `driver_date` (`YYYY-MM-DD`; also optional `vendor_id`, `device_id`), see
+  optional `driver_date` (`YYYY-MM-DD`; also optional `vendor_id`, `device_id`, `signature`), see
   `examples/drivers.csv`. It can come from any existing guest inventory, from the `drivers.csv` of
   a previous report, or from `scripts/collect-guest-drivers.ps1`: a read-only PowerShell 5.1 script
   run in each Windows guest (Ansible, GPO, any remote tool) that lists the signed drivers of virtio
   devices and of SUSE or Red Hat drivers from `Win32_PnPSignedDriver` (`-Namespace`, `-VmName`,
-  `-OutFile`, `-NoHeader` to concatenate files; Quickstart in its header). It feeds the guest
-  drivers section and the driver mix and outdated driver rules. With `--collect-guest-drivers`
+  `-OutFile`, `-NoHeader` to concatenate files; Quickstart in its header). The script also
+  writes the `signature` column: the signature type of each driver package's catalog, read with
+  `Get-AuthenticodeSignature` (see `DRIVER-NOT-WHQL` below). It feeds the guest drivers section
+  and the driver mix, outdated driver and WHQL rules. With `--collect-guest-drivers`
   too, the CSV wins for the VMs it lists (explicit operator input); each driver entry records its
   source (`agent` or `csv`). A CSV with a leading `cluster` column (as `drivers.csv` from a merged,
   multi-cluster report has) is filtered to that column's value when `--cluster-name` is given, so
@@ -297,9 +299,12 @@ each, the latest known version (the `vmdp_latest` threshold) highlighted, older 
 and mixed versions flagged; then the drivers of each VM (namespace, VM, driver, version, date,
 source) in a collapsed, filterable table; and how many VMs have no driver data, with the reason
 (bundle mode, collection not enabled, VM not running, guest agent not connected, not a Windows
-guest, exec forbidden, agent command failed). `drivers.csv` has the columns `cluster, namespace,
-vm, driver_name, driver_version, driver_date, vendor_id, device_id, source` (the `vms.csv` cell
-escaping applies), so it can be given back to `--drivers-csv`.
+guest, exec forbidden, agent command failed). With signature data (from
+`scripts/collect-guest-drivers.ps1`), each version also counts its VMs per signature type
+(`whql`, `attestation`, `vendor:<name>`, `unsigned`), the per-VM table and the VM panel show the
+signature, and a legend explains the values. `drivers.csv` has the columns `cluster, namespace,
+vm, driver_name, driver_version, driver_date, vendor_id, device_id, source, signature` (the
+`vms.csv` cell escaping applies), so it can be given back to `--drivers-csv`.
 
 ## Reading the report
 
@@ -323,6 +328,7 @@ needs a guest or VM restart.
 | `DISK-CACHE-POLICY` | Disk cache or error policy deviating from the safe defaults | warning | [link](https://kubevirt.io/user-guide/storage/disks_and_volumes/) |
 | `DISK-FILESYSTEM-MODE` | VM disk on a Filesystem-mode volume | info | [link](https://kubevirt.io/user-guide/storage/disks_and_volumes/) |
 | `DRIVER-MIX` | Mixed guest driver versions | info | [link](https://github.com/SUSE/vmdp/releases) |
+| `DRIVER-NOT-WHQL` | VMDP driver not WHQL signed | info | [link](https://www.suse.com/download/suse-vmdp/) |
 | `DRIVER-OUTDATED` | Guest driver older than the latest known release | info | [link](https://github.com/SUSE/vmdp/releases) |
 | `EVICTION-STRATEGY-NONE` | VM shut down instead of migrated during node maintenance | warning | [link](https://kubevirt.io/user-guide/cluster_admin/node_maintenance/) |
 | `HW-EMULATED-DISK` | Emulated disk bus | critical | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
@@ -443,6 +449,16 @@ Where some rules get their data:
   reported by the agent (for example an e1000 NIC) is not compared. `vmdp_latest` maps a driver
   name fragment to its latest known version, per driver (VMDP drivers have their own version
   numbers, not the VMDP release number).
+- `DRIVER-NOT-WHQL` reads the `signature` column written by `scripts/collect-guest-drivers.ps1`.
+  The VMDP Community ISO and the official (WHQL) SUSE VMDP package of the same release ship
+  drivers with the same name, version and date, and on Server 2019 and later the same signer name;
+  they differ by the catalog signature: the leaf certificate EKU `1.3.6.1.4.1.311.10.3.39` (Windows
+  Hardware Driver Extended Verification) is `whql`, `1.3.6.1.4.1.311.10.3.5.1` (Attested
+  Verification) is `attestation`, and a signer other than "Microsoft Windows Hardware
+  Compatibility Publisher" is `vendor:<name>` (for example `vendor:SUSE LLC`, the Community ISO's
+  Server 2016 drivers); `unsigned` when the catalog has no valid signature. A VMDP driver whose
+  signature is known and is not `whql` is a finding; the guest agent cannot report the signature,
+  so agent data, and a CSV without the column, are not evaluable.
 - The storage rules follow each VM disk through its volume claim to the storage class and, for
   Longhorn, to the Longhorn volume (replica count, robustness); CD-ROMs are ignored.
   `BACKUP-COVERAGE` and `SNAPSHOT-ACCUMULATION` measure ages from the capture time (the time in
@@ -490,8 +506,9 @@ text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
   timeout=60, collect_guest_drivers=False) -> AuditResult`: exactly one of `kubeconfig` or
   `bundle`; `collect_guest_drivers=True` (live only, `ConfigError` with a bundle) queries the guest
   agents as described in [Guest drivers](#guest-drivers). Each VM's `drivers` is a list of
-  `{"name", "version", "date", "vendor_id", "device_id", "source"}` and `drivers_reason` says why it
-  is empty; entries of a report written before 0.6.0 get `""`/`None` defaults and source `csv`. `config` is `None`
+  `{"name", "version", "date", "vendor_id", "device_id", "source", "signature"}` and `drivers_reason`
+  says why it is empty; entries of a report written before 0.6.0 get `""`/`None` defaults and source
+  `csv`, and before 0.7.0 an empty `signature`. `config` is `None`
   (defaults), a dict merged over the defaults, or the path of a YAML file. `progress(step,
   message)` is called with the steps `read`, `drivers` (only with `collect_guest_drivers`, once per
   VM queried, message `guest drivers: <done>/<total>`), `model`, `metrics` (only with

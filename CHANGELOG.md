@@ -34,6 +34,15 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   `--server https://<VIP>:6443`. Field feedback: the manual steps were adapted wrongly (RoleBindings
   without their ClusterRole, a wrong exec check, a role older than 0.4.0). The Collection tab
   hints and the QUICKSTART now use these commands; the manual steps stay documented.
+- Signature type of guest drivers: `scripts/collect-guest-drivers.ps1` writes a `signature` column
+  (`whql`, `attestation`, `vendor:<signer>`, `unsigned`, or empty when unknown) from the catalog of
+  each driver package, read-only, PowerShell 5.1. The VMDP Community ISO and the official WHQL
+  package ship drivers with the same name, version and date: only the catalog signature tells them
+  apart. The CSV loader, the driver entries (`signature` key), `drivers.csv` (new last column) and
+  the Guest drivers tab (count per signature type for each version, a legend, a column in the
+  per-VM table and the VM panel) carry it.
+- Rule `DRIVER-NOT-WHQL` (info): a VMDP driver whose signature is known and is not `whql`; not
+  evaluable without signature data (guest agent, older CSV).
 - `--collect-guest-drivers` shows its progress on stderr (`guest drivers: 57/190`), in place on a
   terminal, one line every 10 % otherwise; the library reports it as the `drivers` step of the
   `progress` callback.

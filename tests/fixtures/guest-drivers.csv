@@ -1,0 +1,13 @@
+namespace,vm,driver_name,driver_version,driver_date,vendor_id,device_id,signature
+demo,win-dc01,SUSE Block Driver for Windows,2.6.0.24,2026-10-19,0x1af4,0x1042,whql
+demo,win-dc01,SUSE Network Driver for Windows,2.6.1.51,2026-10-19,0x1af4,0x1041,whql
+demo,win-dc01,SUSE Bus/Balloon Driver for Windows,2.6.0.14,2026-10-19,0x1af4,0x1045,whql
+demo,win-dc01,SUSE Serial Driver for Windows,1.0.1.14,2026-10-19,0x1af4,0x1043,whql
+demo,win-modern,SUSE Block Driver for Windows,2.6.0.24,2026-10-19,0x1af4,0x1042,attestation
+demo,win-modern,SUSE Network Driver for Windows,2.6.1.51,2026-10-19,0x1af4,0x1041,attestation
+demo,win-modern,SUSE Bus/Balloon Driver for Windows,2.6.0.14,2026-10-19,0x1af4,0x1045,attestation
+demo,win-legacy,SUSE Block Driver for Windows,2.6.0.20,2025-11-04,0x1af4,0x1001,vendor:SUSE LLC
+demo,win-legacy,SUSE Network Driver for Windows,2.6.1.9,2025-11-04,0x1af4,0x1000,vendor:SUSE LLC
+demo,win-legacy,Red Hat VirtIO Ethernet Adapter,100.94.104.24800,2024-01-10,0x1af4,0x1000,attestation
+demo,win-sql,SUSE Block Driver for Windows,2.6.0.24,2026-10-19,0x1af4,0x1042,whql
+demo,win-sql,SUSE Network Driver for Windows,2.6.1.10,2026-03-02,0x1af4,0x1041,

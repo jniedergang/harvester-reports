@@ -45,6 +45,14 @@ KINDS = (
 )
 LONG_COLUMNS = ("os_name", "cpu_model", "drivers")  # cut with an ellipsis, full text in the title
 DRIVER_ERRORS = ("exec_forbidden", "guest_drivers_failed")
+SIGNATURE_ORDER = {"whql": 0, "attestation": 1, "unsigned": 3}
+SIGNATURE_LEGEND = (
+    "<p class='legend'><b>Signature</b> of the driver package catalog, read in the guest by "
+    "<code>scripts/collect-guest-drivers.ps1</code>: <code>whql</code> Microsoft WHQL (the official SUSE VMDP "
+    "package); <code>attestation</code> Microsoft attestation signing, not WHQL tested (VMDP Community ISO, Server "
+    "2019 and later); <code>vendor:&lt;name&gt;</code> signed by the vendor only (VMDP Community ISO for Server 2016: "
+    "refused with Secure Boot); <code>unsigned</code> no valid signature; blank: unknown (guest agent data or a CSV "
+    "without the column). See rule <a href='#rule-DRIVER-NOT-WHQL'>DRIVER-NOT-WHQL</a>.</p>")
 LABELS_OF_INTEREST = ("topology.kubernetes.io/zone", "topology.kubernetes.io/region", "host-model-cpu.node.kubevirt.io/",
                       "node-role.kubernetes.io/", "harvesterhci.io/managed")
 
@@ -315,9 +323,13 @@ def _drivers_synthesis(vms, reference) -> str:
         out.append("<details><summary>VMs without driver data: %d</summary><table class='compact'><tr><th>Reason</th>"
                    "<th>VMs</th></tr>%s</table></details>" % (missing, _reasons_rows(reasons)))
     families = defaultdict(lambda: defaultdict(set))
+    signatures = defaultdict(lambda: defaultdict(set))  # (family, version) -> signature -> VMs
     for ci, vm in with_data:
         for d in vm.drivers:
-            families[driver_family(d.get("name", ""))][d.get("version", "")].add((ci, vm.namespace, vm.name))
+            fam, ver = driver_family(d.get("name", "")), d.get("version", "")
+            families[fam][ver].add((ci, vm.namespace, vm.name))
+            if d.get("signature"):
+                signatures[(fam, ver)][d["signature"]].add((ci, vm.namespace, vm.name))
     rows = []
     for fam in sorted(families, key=lambda f: (not is_vmdp({"name": f}), f.lower())):
         versions, latest = families[fam], _latest_known(fam, reference)
@@ -326,13 +338,19 @@ def _drivers_synthesis(vms, reference) -> str:
             cls = ""
             if latest is not None:
                 cls = " latest" if version_tuple(ver) >= version_tuple(latest) else " older"
-            cells.append("<span class='ver%s'>%s</span> %s" % (cls, e(ver), _plural(len(versions[ver]), "VM")))
+            sig = signatures.get((fam, ver))
+            cells.append("<span class='ver%s'>%s</span> %s%s" % (
+                cls, e(ver), _plural(len(versions[ver]), "VM"),
+                " <span class='sig'>(%s)</span>" % ", ".join("%s %d" % (e(k), len(v)) for k, v in sorted(
+                    sig.items(), key=lambda x: (SIGNATURE_ORDER.get(x[0], 9), x[0]))) if sig else ""))
         total = len(set().union(*versions.values()))
         rows.append("<tr><td>%s%s</td><td>%s</td><td>%d</td><td>%s</td></tr>"
                     % (e(fam), " <span class='warning'>mixed</span>" if len(versions) > 1 else "", "<br>".join(cells),
                        total, e(latest or "")))
     out.append(_table([("Driver", ""), ("Versions (VMs)", "ver"), ("VMs", "num"), ("Latest known", "ver")], rows,
                       cls="synthesis"))
+    if signatures:
+        out.append(SIGNATURE_LEGEND)
     return "".join(out)
 
 
@@ -356,14 +374,15 @@ def _drivers_section(index) -> str:
     cluster_index = {id(c): ci for ci, c in enumerate(result.clusters)}
     out.append("<details><summary>Drivers per VM (%s)</summary><div class='scroll'><table id='drivers'><thead><tr>"
                "<th>cluster</th><th>namespace</th><th class='vmname'>VM</th><th>driver</th><th data-type='ver'>version"
-               "</th><th>date</th><th>source</th></tr></thead><tbody>"
+               "</th><th>date</th><th>source</th><th>signature</th></tr></thead><tbody>"
                % ("1 entry" if len(rows) == 1 else "%d entries" % len(rows)))
     for c, vm, d in rows:
         ci = cluster_index[id(c)]
         out.append("<tr data-c='%d' data-vm='%d'>%s</tr>" % (
             ci, index.vm_ids[(ci, "%s/%s" % (vm.namespace, vm.name))],
             "".join("<td>%s</td>" % e(x) for x in (c.name, vm.namespace, vm.name, d.get("name", ""),
-                                                   d.get("version", ""), d.get("date", ""), d.get("source", "")))))
+                                                   d.get("version", ""), d.get("date", ""), d.get("source", ""),
+                                                   d.get("signature", "")))))
     out.append("</tbody></table></div></details>")
     return "".join(out)
 
@@ -555,7 +574,8 @@ def _vm_data(ci, vm):
         "disks": [[d.get("name") or "", d.get("bus") or "", d.get("kind") or "", d.get("storage_class") or ""]
                   for d in vm.disks or []],
         "nics": [[n.get("name") or "", n.get("model") or "", n.get("network") or ""] for n in vm.nics or []],
-        "d": [[d.get("name", ""), d.get("version", ""), d.get("date", ""), d.get("source", "")] for d in vm.drivers],
+        "d": [[d.get("name", ""), d.get("version", ""), d.get("date", ""), d.get("source", ""), d.get("signature", "")]
+              for d in vm.drivers],
         "why": vm.drivers_reason,
     }
 

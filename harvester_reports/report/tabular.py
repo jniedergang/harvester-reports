@@ -46,7 +46,7 @@ def _csv_text(header, rows) -> str:
 
 
 DRIVER_COLUMNS = ["cluster", "namespace", "vm", "driver_name", "driver_version", "driver_date", "vendor_id",
-                  "device_id", "source"]
+                  "device_id", "source", "signature"]
 
 
 def driver_rows(result):
@@ -70,7 +70,8 @@ def render_csv(result) -> dict:
     for c, vm, d in driver_rows(result):
         drv_rows.append([_csv_safe(x) for x in (c.name, vm.namespace, vm.name, d.get("name", ""), d.get("version", ""),
                                                 d.get("date", ""))]
-                        + [format_pci_id(d.get("vendor_id")), format_pci_id(d.get("device_id")), d.get("source", "")])
+                        + [format_pci_id(d.get("vendor_id")), format_pci_id(d.get("device_id")), d.get("source", ""),
+                           _csv_safe(d.get("signature", ""))])
     return {"vms.csv": _csv_text(["cluster"] + VM_COLUMNS, vm_rows),
             "findings.csv": _csv_text(["cluster", "rule_id", "severity", "target", "detail"], finding_rows),
             "drivers.csv": _csv_text(DRIVER_COLUMNS, drv_rows)}

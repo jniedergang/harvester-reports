@@ -28,7 +28,7 @@ def test_load_driver_csv_works_with_all_required_columns(tmp_path):
     f.write_text("namespace,vm,driver_name,driver_version\nns,a,Foo,1.0\n")
     out = load_driver_csv(str(f))
     assert out[("ns", "a")] == [{"name": "Foo", "version": "1.0", "date": "", "vendor_id": None,
-                                 "device_id": None, "source": "csv"}]
+                                 "device_id": None, "source": "csv", "signature": ""}]
 
 
 def test_version_tuple_parses_leading_digits_of_each_part():
@@ -50,7 +50,7 @@ def test_parse_guest_devices_real_windows_reply():
                                         "SUSE SCSI Driver for Windows", "SUSE Block Driver for Windows"]
     block = out[-1]
     assert block == {"name": "SUSE Block Driver for Windows", "version": "2.6.0.24", "date": "2026-10-19",
-                     "vendor_id": 0x1af4, "device_id": 0x1042, "source": "agent"}
+                     "vendor_id": 0x1af4, "device_id": 0x1042, "source": "agent", "signature": ""}
     assert out[1]["date"] == "2025-10-13"
     assert all(is_virtio(d) and is_vmdp(d) for d in out)
 
@@ -86,7 +86,7 @@ def test_parse_guest_devices_ignores_a_bad_date():
 def test_normalise_driver_fills_defaults_for_older_entries():
     assert normalise_driver({"name": "SUSE Network Driver for Windows", "version": "2.6.1.51"}) == {
         "name": "SUSE Network Driver for Windows", "version": "2.6.1.51", "date": "", "vendor_id": None,
-        "device_id": None, "source": "csv"}
+        "device_id": None, "source": "csv", "signature": ""}
 
 
 def test_load_driver_csv_optional_date_and_ids_and_duplicates(tmp_path):
@@ -97,9 +97,9 @@ def test_load_driver_csv_optional_date_and_ids_and_duplicates(tmp_path):
                  "ns,a,Other,1.0,,6900,bad\n")
     out = load_driver_csv(str(f))[("ns", "a")]
     assert out == [{"name": "SUSE Block Driver for Windows", "version": "2.6.0.24", "date": "2026-10-19",
-                    "vendor_id": 0x1af4, "device_id": 0x1042, "source": "csv"},
+                    "vendor_id": 0x1af4, "device_id": 0x1042, "source": "csv", "signature": ""},
                    {"name": "Other", "version": "1.0", "date": "", "vendor_id": 6900, "device_id": None,
-                    "source": "csv"}]
+                    "source": "csv", "signature": ""}]
 
 
 def test_driver_family_and_pci_id_format():

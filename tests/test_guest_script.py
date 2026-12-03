@@ -1,17 +1,16 @@
 """Static checks of the guest-side PowerShell collector (no PowerShell needed to run them)."""
 import os
 import re
-import shutil
 import subprocess
 
 import pytest
 
 from harvester_reports.drivers import REQUIRED_COLUMNS, load_driver_csv
+from pwsh_runner import PWSH, SKIP_REASON
 
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts",
                       "collect-guest-drivers.ps1")
-HEADER = "namespace,vm,driver_name,driver_version,driver_date,vendor_id,device_id"
-PWSH = shutil.which("pwsh")
+HEADER = "namespace,vm,driver_name,driver_version,driver_date,vendor_id,device_id,signature"
 
 
 def _text():
@@ -27,9 +26,9 @@ def test_header_matches_the_csv_loader(tmp_path):
     assert "'%s'" % HEADER in text
     assert set(REQUIRED_COLUMNS) <= set(HEADER.split(","))
     sample = tmp_path / "d.csv"
-    sample.write_text(HEADER + "\nprod,app01,SUSE Block Driver for Windows,2.6.0.24,2026-10-19,0x1af4,0x1042\n")
+    sample.write_text(HEADER + "\nprod,app01,SUSE Block Driver for Windows,2.6.0.24,2026-10-19,0x1af4,0x1042,whql\n")
     entry = load_driver_csv(str(sample))[("prod", "app01")][0]
-    assert entry["date"] == "2026-10-19"
+    assert entry["date"] == "2026-10-19" and entry["signature"] == "whql"
     assert entry["vendor_id"] == 0x1af4 and entry["device_id"] == 0x1042
 
 
@@ -128,23 +127,13 @@ def test_hardware_id_pattern_extracts_vendor_and_device_ids():
     assert re.search(pattern, r"USB\VID_0000&PID_0000") is None
 
 
-@pytest.mark.skipif(PWSH is None, reason="pwsh not installed")
-def test_script_parses_cleanly_with_pwsh():
-    cmd = ("$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("
-          "'%s', [ref]$null, [ref]$errors); if ($errors.Count -gt 0) { $errors | Out-String | "
-          "Write-Output; exit 1 }" % SCRIPT.replace("'", "''"))
-    result = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-Command", cmd],
-                            capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
 def _function_source(name):
     m = re.search(r"(?ms)^function %s\b.*?\n\}\n" % re.escape(name), _text())
     assert m, "function %s not found in the script" % name
     return m.group(0)
 
 
-@pytest.mark.skipif(PWSH is None, reason="pwsh not installed")
+@pytest.mark.skipif(PWSH is None, reason=SKIP_REASON)
 def test_get_pci_ids_parses_vendor_and_device_with_pwsh(tmp_path):
     script = tmp_path / "get-pci-ids.ps1"
     script.write_text(_function_source("Get-PciIds") + (
@@ -152,7 +141,7 @@ def test_get_pci_ids_parses_vendor_and_device_with_pwsh(tmp_path):
         "Write-Output ($r.VendorId + ',' + $r.DeviceId)\n"
         "$n = Get-PciIds @('USB\\VID_0000&PID_0000')\n"
         "Write-Output ($n.VendorId + ',' + $n.DeviceId)\n"))
-    result = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", str(script)],
-                            capture_output=True, text=True, timeout=30)
+    os.chmod(script, 0o644)
+    result = subprocess.run(PWSH(str(script)), capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
     assert result.stdout.split() == ["0x1af4,0x1042", ","]

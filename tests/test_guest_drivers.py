@@ -12,7 +12,7 @@ from harvester_reports.snapshot import Snapshot
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "bundle")
 BLOCK = {"name": "SUSE Block Driver for Windows", "version": "2.6.0.24", "date": "2026-10-19",
-         "vendor_id": 0x1af4, "device_id": 0x1042, "source": "agent"}
+         "vendor_id": 0x1af4, "device_id": 0x1042, "source": "agent", "signature": ""}
 
 
 def _snap(source="live", running=("a", "b"), stopped=("c",)):
@@ -74,7 +74,7 @@ def test_bundle_audit_with_a_csv_records_the_source(tmp_path):
     result = audit(bundle=FIXTURE, drivers_csv=str(f))
     vm = next(v for v in result.clusters[0].vms if v.name == "win-legacy")
     assert vm.drivers == [{"name": "SUSE Block Driver for Windows", "version": "2.6.0.20", "date": "2025-01-02",
-                           "vendor_id": None, "device_id": None, "source": "csv"}]
+                           "vendor_id": None, "device_id": None, "source": "csv", "signature": ""}]
     assert vm.drivers_reason == ""
 
 
@@ -87,7 +87,7 @@ def test_older_report_driver_entries_get_defaults():
     again = AuditResult.from_dict(json.loads(json.dumps(d)))
     loaded = again.clusters[0].vms[0]
     assert loaded.drivers == [{"name": "SUSE Network Driver for Windows", "version": "2.6.1.44", "date": "",
-                               "vendor_id": None, "device_id": None, "source": "csv"}]
+                               "vendor_id": None, "device_id": None, "source": "csv", "signature": ""}]
     assert loaded.drivers_reason == ""
     assert again.clusters[0].cluster.vmdp_latest == {}
 

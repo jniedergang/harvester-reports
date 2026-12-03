@@ -40,6 +40,7 @@ th.r,td.r{text-align:right;font-variant-numeric:tabular-nums}
 .info{color:#fff;background:var(--waterhole)} .na{color:var(--pine);background:var(--fog)}
 .ver{padding:0 .4rem;border-radius:3px;font-family:monospace}
 .ver.latest{background:var(--jungle);color:var(--pine)} .ver.older{background:var(--peach)}
+.sig{color:var(--muted);font-size:.88rem} .legend{color:var(--muted);font-size:.88rem;max-width:62rem}
 details{margin:.4rem 0;border:1px solid var(--line);border-left:4px solid var(--jungle);border-radius:4px;padding:.4rem .8rem}
 summary{cursor:pointer;font-weight:500}
 .rules tbody td{background:#fff} .rules tr.main:hover td{background:#eef8f3}
@@ -219,7 +220,7 @@ var li=el('li',{},[el('span',{cls:s,text:s.toUpperCase()}),' ',link,' '+f.tb.row
 if(f.detail)li.appendChild(el('div',{cls:'det',text:f.detail}));if(fx){var p=fx.cloneNode(true);p.className='fix';li.appendChild(p);}ul.appendChild(li);});panel.appendChild(ul);});
 panel.appendChild(el('h3',{text:'Guest drivers'}));
 if(v.d.length){var tb=el('tbody');v.d.forEach(function(x){tb.appendChild(el('tr',{},x.map(function(c){return el('td',{text:c});})));});
-panel.appendChild(el('table',{},[el('thead',{},[el('tr',{},['driver','version','date','source'].map(function(h){return el('th',{text:h});}))]),tb]));}
+panel.appendChild(el('table',{},[el('thead',{},[el('tr',{},['driver','version','date','source','signature'].map(function(h){return el('th',{text:h});}))]),tb]));}
 else panel.appendChild(el('p',{cls:'note',text:'No driver data: '+(v.why||'unknown')+'.'}));
 panel.classList.remove('hide');back.classList.remove('hide');close.focus();}
 function closeVm(){panel.classList.add('hide');back.classList.add('hide');if(opener&&d.contains(opener))opener.focus();opener=null;}

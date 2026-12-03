@@ -172,6 +172,10 @@ python3 harvester-reports.pyz audit --kubeconfig ./audit.yaml --drivers-csv all-
   --cluster-name prod --out report-prod
 ```
 
+The collector also records the signature type of each driver package (`whql` for the official
+SUSE VMDP package, `attestation` or `vendor:SUSE LLC` for the Community ISO), which the guest
+agent cannot report: rule `DRIVER-NOT-WHQL` uses it.
+
 ### 4d. Offline, from a support bundle (no cluster access, no driver data)
 
 ```bash

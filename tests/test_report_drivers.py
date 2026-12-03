@@ -100,10 +100,10 @@ def test_drivers_csv_columns_rows_and_formula_escaping():
     assert set(out) == {"vms.csv", "findings.csv", "drivers.csv"}
     rows = list(csv.reader(io.StringIO(out["drivers.csv"])))
     assert rows[0] == ["cluster", "namespace", "vm", "driver_name", "driver_version", "driver_date", "vendor_id",
-                       "device_id", "source"]
-    assert rows[1] == ["demo", "ns", "a", BLOCK, "2.6.0.24", "2026-10-19", "0x1af4", "0x1042", "agent"]
-    assert ["demo", "ns", "c", BLOCK, "2.6.0.20", "2025-03-01", "", "", "csv"] in rows
-    assert ["demo", "ns", "g", "'=HYPERLINK(1)", "'-1", "", "0x1af4", "0x1042", "csv"] in rows
+                       "device_id", "source", "signature"]
+    assert rows[1] == ["demo", "ns", "a", BLOCK, "2.6.0.24", "2026-10-19", "0x1af4", "0x1042", "agent", ""]
+    assert ["demo", "ns", "c", BLOCK, "2.6.0.20", "2025-03-01", "", "", "csv", ""] in rows
+    assert ["demo", "ns", "g", "'=HYPERLINK(1)", "'-1", "", "0x1af4", "0x1042", "csv", ""] in rows
     assert len(rows) == 1 + 5
 
 

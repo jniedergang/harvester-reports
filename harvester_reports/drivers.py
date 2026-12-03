@@ -2,7 +2,8 @@
 operator as a CSV.
 
 A driver entry is a dict {"name", "version", "date" ("YYYY-MM-DD" or ""), "vendor_id", "device_id"
-(PCI ids as int, or None), "source" ("agent" or "csv")}.
+(PCI ids as int, or None), "source" ("agent" or "csv"), "signature" (0.7.0: "whql", "attestation",
+"vendor:<signer>", "unsigned", or "" when unknown; only the guest-side collector can tell)}.
 """
 import csv
 import datetime
@@ -20,7 +21,9 @@ VMDP_PREFIX = "SUSE "
 _LEADING_DIGITS = re.compile(r"\d+")
 _INSTANCE_SUFFIX = re.compile(r"\s*#\d+$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-ENTRY_KEYS = ("name", "version", "date", "vendor_id", "device_id", "source")
+ENTRY_KEYS = ("name", "version", "date", "vendor_id", "device_id", "source", "signature")
+SIGNATURES = ("whql", "attestation", "unsigned")
+VENDOR_PREFIX = "vendor:"
 # render_csv (report/tabular.py) prefixes a cell a spreadsheet would read as a formula with this
 # quote; load_driver_csv undoes it so a drivers.csv fed back with --drivers-csv (round-tripped
 # through a spreadsheet or not) recovers the original value.
@@ -49,13 +52,25 @@ def _date(value) -> str:
     return text if _DATE.match(text) else ""
 
 
+def normalise_signature(value) -> str:
+    """One of SIGNATURES, "vendor:<signer>", or "" (unknown, or a value this version does not know)."""
+    text = str(value or "").strip()
+    if text.lower() in SIGNATURES:
+        return text.lower()
+    if text[:len(VENDOR_PREFIX)].lower() == VENDOR_PREFIX and text[len(VENDOR_PREFIX):].strip():
+        return VENDOR_PREFIX + text[len(VENDOR_PREFIX):].strip()
+    return ""
+
+
 def normalise_driver(entry: dict, default_source: str = "csv") -> dict:
-    """Fill the keys added in 0.6.0 (entries written before only had name and version, from a CSV)."""
+    """Fill the keys added in 0.6.0 and 0.7.0 (entries written before only had name and version, from
+    a CSV; signature is new in 0.7.0)."""
     source = entry.get("source")
     return {"name": str(entry.get("name") or ""), "version": str(entry.get("version") or ""),
             "date": _date(entry.get("date")), "vendor_id": _pci_id(entry.get("vendor_id")),
             "device_id": _pci_id(entry.get("device_id")),
-            "source": source if source in SOURCES else default_source}
+            "source": source if source in SOURCES else default_source,
+            "signature": normalise_signature(entry.get("signature"))}
 
 
 def dedupe_drivers(entries: List[dict]) -> List[dict]:
@@ -95,7 +110,7 @@ def parse_guest_devices(text: str) -> List[dict]:
             continue
         out.append({"name": name, "version": str(dev.get("driver-version") or "").strip(),
                     "date": _ns_to_date(dev.get("driver-date")), "vendor_id": _pci_id(ident.get("vendor-id")),
-                    "device_id": _pci_id(ident.get("device-id")), "source": "agent"})
+                    "device_id": _pci_id(ident.get("device-id")), "source": "agent", "signature": ""})
     return dedupe_drivers(out)
 
 
@@ -107,7 +122,7 @@ def _unescape_csv_safe(value) -> str:
 
 def load_driver_csv(path: str, cluster_name: Optional[str] = None) -> Dict[Tuple[str, str], List[dict]]:
     """Columns namespace,vm,driver_name,driver_version; optional driver_date, vendor_id, device_id,
-    and (as written by render_csv's drivers.csv) a leading cluster column. When the file has a
+    signature, and (as written by render_csv's drivers.csv) a leading cluster column. When the file has a
     cluster column and cluster_name is given, only its rows are kept, so feeding a multi-cluster
     drivers.csv back to an audit of one named cluster does not apply a VM's drivers to a
     same-named VM in another cluster; without cluster_name (the default), every row is used,
@@ -129,7 +144,8 @@ def load_driver_csv(path: str, cluster_name: Optional[str] = None) -> Dict[Tuple
                 "name": _unescape_csv_safe(row["driver_name"]).strip(),
                 "version": _unescape_csv_safe(row["driver_version"]).strip(),
                 "date": _unescape_csv_safe(row.get("driver_date")), "vendor_id": row.get("vendor_id"),
-                "device_id": row.get("device_id"), "source": "csv"}))
+                "device_id": row.get("device_id"), "source": "csv",
+                "signature": _unescape_csv_safe(row.get("signature"))}))
     return {k: dedupe_drivers(v) for k, v in out.items()}
 
 

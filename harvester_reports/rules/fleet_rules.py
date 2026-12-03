@@ -9,6 +9,8 @@ from harvester_reports.rules.common import HV_MIG_NET, KV_HW, KV_MIG, SUSE_WIN, 
 NAD_ISSUE = "https://github.com/harvester/harvester/issues/10653"
 BW_ISSUE = "https://github.com/harvester/harvester/issues/10482"
 VMDP = "https://github.com/SUSE/vmdp/releases"
+VMDP_DOWNLOAD = "https://www.suse.com/download/suse-vmdp/"
+MS_ATTESTATION = "https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-attestation"
 AFFINITY = "https://kubevirt.io/user-guide/compute/node_assignment/"
 MS_CG = "https://learn.microsoft.com/en-us/windows/security/identity-protection/credential-guard/"
 MS_HVCI = "https://learn.microsoft.com/en-us/windows/security/hardware-security/enable-virtualization-based-protection-of-code-integrity"
@@ -132,6 +134,33 @@ def _driver_outdated(vms, cluster, cfg):
             findings.append(Finding("DRIVER-OUTDATED", "info", "%s/%s" % vm.key, "; ".join(old)))
         else:
             p += 1
+    return findings, _counts(p, len(findings), n)
+
+
+def _driver_not_whql(vms, cluster, cfg):
+    """VMDP drivers whose catalog signature is known and is not WHQL. Only the guest-side collector
+    reads the signature: agent data and CSV files without the column are not evaluable."""
+    findings, p, n = [], 0, 0
+    for vm in vms:
+        out = _windows_out_of_scope(vm)
+        if out:
+            n, p = (n + 1, p) if out[0] == "na" else (n, p + 1)
+            continue
+        if not vm.drivers:
+            n += 1
+            continue
+        known = [d for d in vm.drivers if is_vmdp(d) and d.get("signature")]
+        if not any(is_vmdp(d) for d in vm.drivers):
+            p += 1  # no VMDP driver: out of this rule's scope (DRIVER-MIX reports other virtio drivers)
+        elif not known:
+            n += 1
+        else:
+            bad = sorted({"%s %s: %s" % (driver_family(d["name"]), d["version"], d["signature"])
+                          for d in known if d["signature"] != "whql"})
+            if bad:
+                findings.append(Finding("DRIVER-NOT-WHQL", "info", "%s/%s" % vm.key, "; ".join(bad)))
+            else:
+                p += 1
     return findings, _counts(p, len(findings), n)
 
 
@@ -306,6 +335,15 @@ FLEET_RULES = [
          "Fixes only help the VMs running them.",
          "Upgrade VMDP in the guest (a guest reboot is enough).",
          False, [VMDP], check_fleet=_driver_outdated),
+    Rule("DRIVER-NOT-WHQL", "VMDP driver not WHQL signed", "info", "Windows VMs (driver CSV with signatures)",
+         "The VMDP Community ISO and the official SUSE VMDP package ship drivers with the same names, versions and "
+         "dates; only the official package is WHQL certified. Community drivers are attestation signed (Server 2019 "
+         "and later: not tested by Microsoft's compatibility program) or signed by SUSE LLC only (Server 2016, "
+         "refused with Secure Boot). Only `scripts/collect-guest-drivers.ps1` reads the signature type: guest agent "
+         "data and CSV files without the `signature` column are not evaluable.",
+         "Install the official SUSE VMDP package from suse.com over the current drivers, keeping the network "
+         "settings (`setup.exe` with `/preserve_net_params`), then reboot the guest.",
+         True, [VMDP_DOWNLOAD, MS_ATTESTATION], check_fleet=_driver_not_whql),
     Rule("NAD-CONTAINER-IF", "Bridge network without disableContainerInterface", "warning", "cluster",
          "During live migration the VM MAC address moves several times, causing connectivity loss.",
          "Add \"disableContainerInterface\": true to the bridge NAD config (see the issue for the procedure).",
