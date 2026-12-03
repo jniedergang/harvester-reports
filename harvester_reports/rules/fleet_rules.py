@@ -343,7 +343,7 @@ FLEET_RULES = [
          "data and CSV files without the `signature` column are not evaluable.",
          "Install the official SUSE VMDP package from suse.com over the current drivers, keeping the network "
          "settings (`setup.exe` with `/preserve_net_params`), then reboot the guest.",
-         True, [VMDP_DOWNLOAD, MS_ATTESTATION], check_fleet=_driver_not_whql),
+         False, [VMDP_DOWNLOAD, MS_ATTESTATION], check_fleet=_driver_not_whql),
     Rule("NAD-CONTAINER-IF", "Bridge network without disableContainerInterface", "warning", "cluster",
          "During live migration the VM MAC address moves several times, causing connectivity loss.",
          "Add \"disableContainerInterface\": true to the bridge NAD config (see the issue for the procedure).",

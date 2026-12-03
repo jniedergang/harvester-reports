@@ -176,3 +176,9 @@ def test_collector_parses_with_powershell(tmp_path):
     os.chmod(probe, 0o644)
     result = subprocess.run(PWSH(str(probe)), capture_output=True, text=True, timeout=120)
     assert result.returncode == 0 and result.stdout.strip() == "ok", result.stdout + result.stderr
+
+
+def test_driver_rules_agree_that_a_guest_reboot_is_not_a_vm_restart():
+    from harvester_reports.rules.base import all_rules
+    rules = {r.id: r for r in all_rules()}
+    assert rules["DRIVER-NOT-WHQL"].restart is rules["DRIVER-OUTDATED"].restart is False
