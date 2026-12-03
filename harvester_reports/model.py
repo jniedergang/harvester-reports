@@ -146,6 +146,7 @@ class HostRecord:
     kubevirt_cpu_models: Optional[List[str]] = None  # cpu-model.node.kubevirt.io/<model>=true
     kubevirt_host_model: str = ""
     kubevirt_features: Optional[List[str]] = None  # cpu-feature.node.kubevirt.io/<feature>=true
+    kubevirt_schedulable: Optional[bool] = None  # label kubevirt.io/schedulable=true (virt-handler runs)
     sockets: Optional[int] = None
     cores_per_socket: Optional[int] = None
     threads_per_core: Optional[int] = None
@@ -201,6 +202,8 @@ class HostRecord:
     bundle_sections: Dict[str, bool] = field(default_factory=dict)
     data_sources: Dict[str, List[str]] = field(default_factory=dict)
     sources: Dict[str, dict] = field(default_factory=dict)
+    # False for a host of the bundle that matches no node of the cluster: shown, not compared
+    in_cluster: bool = True
 
 
 @dataclass

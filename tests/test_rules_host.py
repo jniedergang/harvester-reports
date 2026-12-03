@@ -80,8 +80,10 @@ def test_iscsi_initiator_duplicates_are_critical():
              host("c", iscsi_initiator="iqn.x:2"), host("d", iscsi_initiator=""), host("e", sources=NO_BUNDLE)]
     got, counts = run("HOST-ISCSI-INITIATOR-DUP", hosts)
     assert got == {"a": ("critical", "initiator name iqn.x:1 also used by b"),
-                   "b": ("critical", "initiator name iqn.x:1 also used by a")}
-    assert counts == {"pass": 2, "finding": 2, "na": 1}
+                   "b": ("critical", "initiator name iqn.x:1 also used by a"),
+                   "d": ("warning", "no InitiatorName in /etc/iscsi/initiatorname.iscsi: the host cannot log in "
+                                    "to an iSCSI target and its uniqueness is not checkable")}
+    assert counts == {"pass": 1, "finding": 3, "na": 1}
 
 
 def test_iscsi_paths_per_target():
@@ -191,12 +193,12 @@ def test_link_bond_and_nic_errors():
 
 def test_cpu_mismatch_critical_for_a_missing_named_model():
     hosts = [host("a", kubevirt_host_model="Skylake-Server", kubevirt_cpu_models=["Skylake-Server"],
-                  kubevirt_features=["avx512f", "vmx"], schedulable=True),
+                  kubevirt_features=["avx512f", "vmx"], schedulable=True, kubevirt_schedulable=True),
              host("b", kubevirt_host_model="Skylake-Server", kubevirt_cpu_models=["Skylake-Server"],
-                  kubevirt_features=["avx512f", "vmx"], schedulable=True),
+                  kubevirt_features=["avx512f", "vmx"], schedulable=True, kubevirt_schedulable=True),
              host("c", kubevirt_host_model="Broadwell", kubevirt_cpu_models=["Broadwell"],
-                  kubevirt_features=["vmx"], schedulable=True),
-             host("d", schedulable=True)]
+                  kubevirt_features=["vmx"], schedulable=True, kubevirt_schedulable=True),
+             host("d", schedulable=True, kubevirt_schedulable=True)]
     vms = [vm("v1", "a", cpu_model="Skylake-Server"), vm("v2", "a", cpu_model="host-model")]
     got, counts = run("HOST-CPU-MISMATCH", hosts, vms)
     assert got["c"][0] == "critical" and "not offered here: Skylake-Server" in got["c"][1]
@@ -270,3 +272,38 @@ def test_incomplete_kernel_log_never_passes():
     assert counts["finding"] == 1 and gap in got["b"][1]
     got, counts = run("HOST-CLOCKSOURCE", [host("c", clocksource="tsc", kernel_log_incomplete=gap)])
     assert counts["na"] == 1
+
+
+def test_cpu_mismatch_ignores_witness_nodes_and_unknown_model_lists():
+    sky = dict(kubevirt_host_model="Skylake-Server", kubevirt_cpu_models=["Skylake-Server"],
+               kubevirt_features=["avx512f", "vmx"], schedulable=True, kubevirt_schedulable=True)
+    hosts = [host("a", **sky), host("b", **sky),
+             # witness node: no virt-handler, so no kubevirt.io/schedulable=true and no cpu-model labels
+             host("w", cpu_model="Intel Atom", kubevirt_cpu_models=[], kubevirt_features=[], schedulable=True,
+                  kubevirt_schedulable=False),
+             # schedulable but its cpu-model labels are not there (yet): unknown, not "nothing offered"
+             host("e", kubevirt_host_model="Skylake-Server", kubevirt_cpu_models=[], kubevirt_features=[],
+                  schedulable=True, kubevirt_schedulable=True),
+             host("u", cpu_model="Intel Atom", schedulable=True)]  # labels not read
+    vms = [vm("v1", "a", cpu_model="Skylake-Server")]
+    got, counts = run("HOST-CPU-MISMATCH", hosts, vms)
+    assert got == {} and counts == {"pass": 3, "finding": 0, "na": 2}
+    assert run("HOST-CPU-MISMATCH", hosts)[1] == {"pass": 4, "finding": 0, "na": 1}  # no named model in use
+
+
+def test_hosts_outside_the_cluster_stay_out_of_comparisons():
+    gone = dict(in_cluster=False, iscsi_initiator="iqn.x:1", kernel="6.4", multipath_read=True, multipath=None,
+                oem_files=[], nics=[{"name": "eno1", "mtu": 1500}], kubevirt_host_model="Broadwell",
+                kubevirt_cpu_models=["Broadwell"], schedulable=True, kubevirt_schedulable=True, swap_total_gib=1.0,
+                iscsi_sessions={"iqn.t": 1})
+    same = dict(iscsi_initiator="iqn.x:2", kernel="6.12", multipath_read=True, multipath=None,
+                oem_files=[{"name": "91-udev.yaml", "categories": ["udev"]}], nics=[{"name": "eno1", "mtu": 9000}],
+                kubevirt_host_model="Skylake-Server", kubevirt_cpu_models=["Skylake-Server"], schedulable=True,
+                kubevirt_schedulable=True, iscsi_sessions={"iqn.t": 2})
+    hosts = [host("a", **dict(same, iscsi_initiator="iqn.x:1")), host("b", **same), host("old", **gone)]
+    for rule in ("HOST-ISCSI-INITIATOR-DUP", "HOST-VERSION-SKEW", "HOST-VENDOR-RULES-MISSING", "HOST-MTU",
+                 "HOST-CPU-MISMATCH", "HOST-MULTIPATH-PROFILE", "HOST-ISCSI-PATHS", "HOST-LINK"):
+        got, counts = run(rule, hosts)
+        assert "old" not in got and "a" not in got, rule
+        assert counts["na"] == 1, rule
+    assert run("HOST-SWAP", hosts)[0]["old"][1] == "1.0 GiB of swap"  # per-host checks still run

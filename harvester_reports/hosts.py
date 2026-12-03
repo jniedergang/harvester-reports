@@ -19,6 +19,8 @@ BUNDLE_FIELDS = ("cpu_model", "cpu_flags", "sockets", "cores_per_socket", "threa
                  "harvester_version")
 NO_BUNDLE = "no support bundle given (host files come from a bundle: Harvester UI, Support page)"
 NOT_IN_BUNDLE = "this node was not collected in the support bundle"
+NO_NODE = ("no node of this name in %s (removed or renamed since the capture?): host files shown, "
+           "left out of the comparisons between hosts")
 PROMETHEUS_NOT_CONFIGURED = "Prometheus not configured (--prometheus)"
 
 
@@ -90,6 +92,7 @@ def _from_node(h: HostRecord, n: dict, at: Optional[str]) -> None:
         if n.get(key):
             api(name, n[key])
     if labels:
+        api("kubevirt_schedulable", labels.get("kubevirt.io/schedulable") == "true")
         api("kubevirt_cpu_models", sorted(k[len(CPU_MODEL_PREFIX):] for k, v in labels.items()
                                           if k.startswith(CPU_MODEL_PREFIX) and v == "true"))
         api("kubevirt_features", sorted(k[len(CPU_FEATURE_PREFIX):] for k, v in labels.items()
@@ -145,7 +148,12 @@ def build_hosts(snap: Snapshot, vms, facts) -> List[HostRecord]:
         h = HostRecord(name=b)
         _from_bundle(h, snap.host_files[b], at_bundle)
         parts = snap.host_files[b].get("bundle_parts") or []
-        h.sources["api"] = source_status("missing", "no node object of this name" if nodes_read else "nodes not read")
+        if nodes_read:  # a removed or renamed node: its host files are shown but compared with no one
+            h.in_cluster = False
+            detail = NO_NODE % ("the live cluster" if snap.source == "live" else "the bundle")
+        else:
+            detail = "nodes not read"
+        h.sources["api"] = source_status("missing", detail)
         h.sources["bundle"] = source_status("ok" if "supportconfig" in parts else "partial", ", ".join(parts), at_bundle)
         hosts[b] = h
     longhorn = {(o.get("metadata") or {}).get("name"): o for o in snap.objects.get("LonghornNode", [])}

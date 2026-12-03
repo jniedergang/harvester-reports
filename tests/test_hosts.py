@@ -198,3 +198,21 @@ def test_combined_mode_reads_the_api_and_the_host_files_of_a_bundle(monkeypatch,
     monkeypatch.setattr(live, "load_live", other_live)
     c = audit(kubeconfig=str(kubeconfig), bundle=bundle).clusters[0]
     assert [e["code"] for e in c.errors if e["code"].startswith("host_files")] == ["host_files_no_match"]
+
+
+def test_kubevirt_schedulable_label_is_kept():
+    snap = Snapshot(source="bundle", collected_at=NOW)
+    snap.add("Node", [node("vm-node", labels={"kubevirt.io/schedulable": "true"}), node("witness", ip="192.0.2.9")])
+    hosts = hosts_of(snap)
+    assert hosts["vm-node"].kubevirt_schedulable is True and hosts["witness"].kubevirt_schedulable is False
+
+
+@pytest.mark.parametrize("source,where", [("live", "the live cluster"), ("bundle", "the bundle")])
+def test_bundle_hosts_without_a_node_are_left_out_of_comparisons(source, where):
+    hosts = hosts_of(snapshot(source=source, host_files={"node-a": bundle_facts(), "node-z": bundle_facts()}))
+    z = hosts["node-z"]
+    assert z.in_cluster is False and hosts["node-a.example.test"].in_cluster is True
+    assert where in z.sources["api"]["detail"] and "left out of the comparisons" in z.sources["api"]["detail"]
+    snap = Snapshot(source=source, collected_at=NOW)  # nodes not read: the bundle hosts are the cluster
+    snap.host_files, snap.host_files_at, snap.host_files_read = {"node-z": bundle_facts()}, NOW, True
+    assert hosts_of(snap)["node-z"].in_cluster is True

@@ -79,6 +79,20 @@ def _run(rule_id, severity, hosts, check):
     return findings, c
 
 
+NOT_COMPARED = "in the support bundle only, no node of this name in the cluster: left out of the comparisons between hosts"
+
+
+def _compared(check):
+    """A check that compares hosts: a bundle host matching no node of the cluster is not evaluable."""
+    def wrapped(h):
+        return ("na", NOT_COMPARED) if not h.in_cluster else check(h)
+    return wrapped
+
+
+def _peers(hosts):
+    return [h for h in hosts if h.in_cluster]
+
+
 def _api_hosts(cluster):
     return [h for h in cluster.hosts if (h.sources.get("api") or {}).get("status") == "ok"]
 
@@ -192,18 +206,21 @@ def _initiator_dup(vms, cluster, cfg):
     if not hosts:
         return _no_hosts(cluster)
     owners = defaultdict(list)
-    for h in hosts:
+    for h in _peers(hosts):
         if h.iscsi_initiator:
             owners[h.iscsi_initiator].append(h.name)
 
     def check(h):
         if h.iscsi_initiator is None:
             return ("na", _missing(h, "bundle", "iSCSI initiator name"))
-        others = [n for n in owners.get(h.iscsi_initiator, []) if n != h.name] if h.iscsi_initiator else []
+        if not h.iscsi_initiator:
+            return ("finding", "no InitiatorName in /etc/iscsi/initiatorname.iscsi: the host cannot log in to an "
+                               "iSCSI target and its uniqueness is not checkable", "warning")
+        others = [n for n in owners.get(h.iscsi_initiator, []) if n != h.name]
         if others:
             return ("finding", "initiator name %s also used by %s" % (h.iscsi_initiator, ", ".join(sorted(others))))
         return ("pass", "")
-    return _run("HOST-ISCSI-INITIATOR-DUP", "critical", hosts, check)
+    return _run("HOST-ISCSI-INITIATOR-DUP", "critical", hosts, _compared(check))
 
 
 def _paths_of(h):
@@ -219,7 +236,7 @@ def _iscsi_paths(vms, cluster, cfg):
     if not hosts:
         return _no_hosts(cluster)
     by_basis = defaultdict(dict)
-    for h in hosts:
+    for h in _peers(hosts):
         basis, paths = _paths_of(h)
         if basis:
             by_basis[basis][h.name] = paths
@@ -244,7 +261,7 @@ def _iscsi_paths(vms, cluster, cfg):
             note = "" if basis == "sessions" else " (sessions not readable in the supportconfig)"
             return ("finding", "%s per target%s: %s" % (basis, note, "; ".join(issues)))
         return ("pass", "")
-    return _run("HOST-ISCSI-PATHS", "warning", hosts, check)
+    return _run("HOST-ISCSI-PATHS", "warning", hosts, _compared(check))
 
 
 def _norm(value) -> str:
@@ -276,7 +293,7 @@ def _multipath_profile(vms, cluster, cfg):
     hosts = cluster.hosts
     if not hosts:
         return _no_hosts(cluster)
-    read = [h for h in hosts if h.multipath_read]
+    read = [h for h in _peers(hosts) if h.multipath_read]
     signatures = Counter(_mp_signature(h.multipath) for h in read)
     majority, top = _majority([_mp_signature(h.multipath) for h in read]) if read else (None, 0)
 
@@ -311,14 +328,14 @@ def _multipath_profile(vms, cluster, cfg):
         if issues:
             return ("finding", " | ".join(issues))
         return ("pass", "" if h.multipath or _vendors(h) else "no multipath configuration, no known SAN vendor")
-    return _run("HOST-MULTIPATH-PROFILE", "warning", hosts, check)
+    return _run("HOST-MULTIPATH-PROFILE", "warning", hosts, _compared(check))
 
 
 def _vendor_rules(vms, cluster, cfg):
     hosts = cluster.hosts
     if not hosts:
         return _no_hosts(cluster)
-    with_oem = [h for h in hosts if h.oem_files is not None]
+    with_oem = [h for h in _peers(hosts) if h.oem_files is not None]
     holders = defaultdict(set)
     cats = {}
     for h in with_oem:
@@ -342,7 +359,7 @@ def _vendor_rules(vms, cluster, cfg):
         parts = (["missing " + "; ".join(missing)] if missing else []) + (["only here and on few nodes: " + "; ".join(alone)]
                                                                            if alone else [])
         return ("finding", " | ".join(parts)) if parts else ("pass", "")
-    return _run("HOST-VENDOR-RULES-MISSING", "warning", hosts, check)
+    return _run("HOST-VENDOR-RULES-MISSING", "warning", hosts, _compared(check))
 
 
 def _disk_errors(vms, cluster, cfg):
@@ -440,7 +457,7 @@ def _mtu(vms, cluster, cfg):
         return _no_hosts(cluster)
     all_nics = {n for v in cluster.vlanconfigs for n in v.get("nics") or []}
     values = defaultdict(list)
-    for h in hosts:
+    for h in _peers(hosts):
         for nic in h.nics or []:
             if nic.get("mtu") is not None and _watched(nic["name"], all_nics):
                 values[nic["name"]].append(nic["mtu"])
@@ -461,7 +478,7 @@ def _mtu(vms, cluster, cfg):
             if mtu != common and n > 1:
                 issues.append("%s MTU %d, %d other node(s) %d" % (name, mtu, n, common))
         return ("finding", "; ".join(issues)) if issues else ("pass", "")
-    return _run("HOST-MTU", "warning", hosts, check)
+    return _run("HOST-MTU", "warning", hosts, _compared(check))
 
 
 def _link(vms, cluster, cfg):
@@ -469,7 +486,7 @@ def _link(vms, cluster, cfg):
     if not hosts:
         return _no_hosts(cluster)
     speeds = defaultdict(list)
-    for h in hosts:
+    for h in _peers(hosts):
         nics = {n["name"]: n for n in h.nics or []}
         for vc, (_, _, uplinks) in _uplinks(h, cluster).items():
             for u in uplinks:
@@ -500,7 +517,7 @@ def _link(vms, cluster, cfg):
                     if s != common and n > 1:
                         issues.append("%s at %s Mb/s, %d other node(s) %s Mb/s" % (u, s, n, common))
         return ("finding", "; ".join(issues)) if issues else ("pass", "")
-    return _run("HOST-LINK", "warning", hosts, check)
+    return _run("HOST-LINK", "warning", hosts, _compared(check))
 
 
 def _bond(vms, cluster, cfg):
@@ -543,34 +560,45 @@ def _cpu_mismatch(vms, cluster, cfg):
     hosts = [h for h in cluster.hosts if h.schedulable is not False]
     if not hosts:
         return _no_hosts(cluster)
+    # only nodes where virt-handler runs (kubevirt.io/schedulable=true) take VMs and carry the
+    # KubeVirt CPU labels: a witness node is neither compared nor a reference
+    peers = [h for h in _peers(hosts) if h.kubevirt_schedulable]
     named = sorted({vm.cpu_model for vm in vms if vm.cpu_model not in OUT_OF_SCOPE_MODELS}
                    | ({cluster.default_cpu_model} if cluster.default_cpu_model not in (None,) + OUT_OF_SCOPE_MODELS
                       else set()))
-    models = [h.kubevirt_host_model or h.cpu_model for h in hosts if h.kubevirt_host_model or h.cpu_model]
+    models = [h.kubevirt_host_model or h.cpu_model for h in peers if h.kubevirt_host_model or h.cpu_model]
     common, n = _majority(models) if models else (None, 0)
-    feature_sets = [set(h.kubevirt_features) for h in hosts if h.kubevirt_features]
+    feature_sets = [set(h.kubevirt_features) for h in peers if h.kubevirt_features]
     feature_count = Counter(f for s in feature_sets for f in s)
 
     def check(h):
         model = h.kubevirt_host_model or h.cpu_model
         if not model and h.kubevirt_cpu_models is None:
             return ("na", "CPU model unknown (node labels and supportconfig missing)")
+        if h.kubevirt_schedulable is None:
+            return ("na", "node labels not read: whether the node takes VMs (kubevirt.io/schedulable) is unknown")
+        if not h.kubevirt_schedulable:
+            return ("pass", "takes no VMs (no kubevirt.io/schedulable=true label: witness node or no virt-handler)")
         issues, severity = [], "warning"
-        if h.kubevirt_cpu_models is not None:
+        if h.kubevirt_cpu_models:  # an empty list is unknown (labels not set yet), not "nothing offered"
             missing = [m for m in named if m not in h.kubevirt_cpu_models]
             if missing:
                 severity = "critical"
                 issues.append("CPU model(s) used by VMs not offered here: %s" % ", ".join(missing))
         if model and common and model != common and n > 1:
             issues.append("CPU %s, %d other node(s) %s" % (model, n, common))
-        if h.kubevirt_features is not None and len(feature_sets) > 1:
+        if h.kubevirt_features and len(feature_sets) > 1:
             lacking = sorted(f for f, c in feature_count.items() if c * 2 > len(feature_sets)
                              and f not in h.kubevirt_features)
             if lacking:
                 issues.append("CPU features most nodes have and this one lacks: %s" % ", ".join(lacking[:12])
                               + (", ..." if len(lacking) > 12 else ""))
-        return ("finding", "; ".join(issues), severity) if issues else ("pass", "")
-    return _run("HOST-CPU-MISMATCH", "warning", hosts, check)
+        if issues:
+            return ("finding", "; ".join(issues), severity)
+        if named and not h.kubevirt_cpu_models:
+            return ("na", "CPU models offered unknown (no cpu-model label): %s not checked" % ", ".join(named))
+        return ("pass", "")
+    return _run("HOST-CPU-MISMATCH", "warning", hosts, _compared(check))
 
 
 VERSION_FIELDS = (("kernel", "kernel"), ("os_image", "OS image"), ("kubelet_version", "kubelet"),
@@ -583,7 +611,7 @@ def _version_skew(vms, cluster, cfg):
         return _no_hosts(cluster)
     majors = {}
     for key, _ in VERSION_FIELDS:
-        vals = [getattr(h, key) for h in hosts if getattr(h, key)]
+        vals = [getattr(h, key) for h in _peers(hosts) if getattr(h, key)]
         if len(set(vals)) > 1:
             majors[key] = _majority(vals)
 
@@ -596,7 +624,7 @@ def _version_skew(vms, cluster, cfg):
             if key in majors and v and v != majors[key][0]:
                 issues.append("%s %s, %d other node(s) %s" % (label, v, majors[key][1], majors[key][0]))
         return ("finding", "; ".join(issues)) if issues else ("pass", "")
-    return _run("HOST-VERSION-SKEW", "info", hosts, check)
+    return _run("HOST-VERSION-SKEW", "info", hosts, _compared(check))
 
 
 # --- tuning ----------------------------------------------------------------------------------
