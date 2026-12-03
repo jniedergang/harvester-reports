@@ -136,7 +136,8 @@ class Wizard:
     def cluster(self, cache_dir: str) -> bool:
         from harvester_reports.access import _admin_cluster, is_rancher_proxy
         self.header(2, "Cluster")
-        if not self.admin and not self.kubeconfig:
+        asked = not self.admin and not self.kubeconfig
+        if asked:
             default = os.path.expanduser(DEFAULT_ADMIN)
             self.say("  An administrator kubeconfig lets setup create the read-only audit account (after your y).")
             self.say("  Without one, give a kubeconfig made for auditing (read-only mode, step 3 skipped).")
@@ -160,7 +161,8 @@ class Wizard:
             self.say("  Cannot read %s: %s" % (path, exc))
             return False
         server = info.get("server") or ""
-        self.say("  %s kubeconfig: %s" % ("Administrator" if self.admin else "Audit", path))
+        if not asked:
+            self.say("  %s kubeconfig: %s" % ("Administrator" if self.admin else "Audit", path))
         self.say("  API server: %s" % server)
         if not is_rancher_proxy(server):
             while not self._reachable(runner, "admin" if self.admin else "audit"):
