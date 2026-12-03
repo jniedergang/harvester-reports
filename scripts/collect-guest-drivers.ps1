@@ -105,8 +105,9 @@ function Get-SignatureType([string]$Status, [string[]]$Eku, [string]$Signer) {
     # Pure classification of a catalog signature: Status of Get-AuthenticodeSignature, ObjectIds
     # of the signer certificate's enhanced key usages, simple name of the signer.
     if ($Status -ne 'Valid' -or -not $Signer) { return 'unsigned' }
-    if (@($Eku) -contains $WhqlEku) { return 'whql' }
+    # attestation first: a cert carrying both EKUs (e.g. a future one) is attestation, not whql
     if (@($Eku) -contains $AttestationEku) { return 'attestation' }
+    if (@($Eku) -contains $WhqlEku) { return 'whql' }
     if ($Signer -ne $MicrosoftHardwareSigner) { return ('vendor:' + $Signer) }
     return ''
 }

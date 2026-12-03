@@ -151,6 +151,7 @@ def test_signature_classification_with_powershell(tmp_path):
     cases = [  # (status, EKUs, signer, expected), as measured on the VMDP 2.5.5.3 packages
         ("Valid", [WHQL_EKU, WHQL_EKU_2], MS_SIGNER, "whql"),
         ("Valid", [ATTESTATION_EKU], MS_SIGNER, "attestation"),
+        ("Valid", [WHQL_EKU, ATTESTATION_EKU], MS_SIGNER, "attestation"),  # a future cert carrying both
         ("Valid", [CODE_SIGNING_EKU], "SUSE LLC", "vendor:SUSE LLC"),
         ("NotSigned", [], "", "unsigned"),
         ("HashMismatch", [WHQL_EKU], MS_SIGNER, "unsigned"),
