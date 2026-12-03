@@ -124,6 +124,7 @@ for r in virtualmachines.kubevirt.io virtualmachineinstances.kubevirt.io nodes p
   printf '%-40s %s\n' "$r" "$(kubectl --kubeconfig ./audit.yaml auth can-i list "$r" -A)"
 done
 kubectl --kubeconfig ./audit.yaml auth can-i get secrets -A   # no: the account reads no secret
+kubectl --kubeconfig ./audit.yaml auth can-i create pods --subresource=exec -A   # no: not --guest-drivers
 ```
 
 After upgrading the tool, apply `examples/rbac-readonly.yaml` again.
@@ -166,13 +167,19 @@ for ns in $(kubectl get vm -A -o jsonpath='{range .items[*]}{.metadata.namespace
     --dry-run=client -o yaml | kubectl apply -f -
 done
 kubectl --kubeconfig ./audit.yaml auth can-i create pods --subresource=exec -n <a VM namespace>   # yes
+kubectl --kubeconfig ./audit.yaml auth can-i get pods --subresource=exec -n <a VM namespace>      # yes
 ```
 
 If `auth can-i` answers `no - RBAC: clusterrole ... "harvester-reports-guest-drivers" not found`,
 the RoleBindings exist but the role does not: run the `kubectl apply` above with the
 administrator kubeconfig; the existing RoleBindings then work without being recreated. Note:
 `auth can-i create pods/exec` checks a pod *named* `exec` and always answers `no` here; the
-exec permission is checked with `--subresource=exec` as above.
+exec permission is checked with `--subresource=exec` as above. Both verbs matter: `kubectl exec`
+negotiates either the classic SPDY transport (a `create`) or the newer WebSocket one (a `get`).
+
+`access create --guest-drivers` removes the RoleBinding of a namespace that no longer has a VM on
+its own; `access create` without `--guest-drivers` removes every exec RoleBinding, for when the
+driver collection is no longer needed at all.
 
 ### 4c. Driver versions from inside the guests (VMs without guest agent, or no exec allowed)
 

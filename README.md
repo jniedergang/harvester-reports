@@ -105,7 +105,10 @@ harvester-reports access remove --admin-kubeconfig ./admin.yaml
   identical to the example files), reports `created` / `configured` / `unchanged` per object,
   creates a token (`kubectl create token`), writes the kubeconfig (mode 0600, written atomically)
   and runs `access check` on it. The token is read from kubectl's output and written by Python:
-  it never appears on a command line, in the output or in an error message.
+  it never appears on a command line, in the output or in an error message. A stale
+  `harvester-reports-guest-drivers` RoleBinding is deleted: every one of them without
+  `--guest-drivers`, and with it, the ones in a namespace that no longer has a VM (both shown in
+  the plan).
 - An administrator kubeconfig that goes through Rancher (`/k8s/clusters/` in the URL) is refused
   without `--server https://<cluster VIP>:6443`: the Rancher proxy authenticates Rancher users and
   may not accept a ServiceAccount token. The CA comes from the administrator kubeconfig, or from
@@ -113,14 +116,19 @@ harvester-reports access remove --admin-kubeconfig ./admin.yaml
   control-plane node).
 - `access check --kubeconfig FILE [--context C] [--guest-drivers]` (read-only): `kubectl auth
   can-i list` for every kind the audit reads (all namespaces), `get` on the `guestosinfo`
-  subresource, `create pods --subresource=exec` in each VM namespace with `--guest-drivers` (the
-  form `create pods/exec` would check a pod named `exec`), and `get secrets`, which must answer
-  `no`; plus the identity (`kubectl auth whoami`, when the server supports it) and the token expiry
-  read from the token itself (JWT `exp`, the API server may shorten the requested duration).
+  subresource, and `get secrets`, which must answer `no`; plus the identity (`kubectl auth whoami`,
+  when the server supports it) and the token expiry read from the token itself (JWT `exp`, the API
+  server may shorten the requested duration). Exec (`pods/exec`, the form `create pods/exec` would
+  check a pod named `exec`) is checked both ways: with `--guest-drivers`, `create` and `get`
+  (`kubectl exec` negotiates either the classic SPDY transport or the newer WebSocket one, a `GET`)
+  must both answer `yes` in each VM namespace; without it, the same check across all namespaces
+  must answer `no` (a leftover RoleBinding from an earlier run shows as `TOO WIDE`, like a readable
+  secret).
 - `access remove --admin-kubeconfig FILE [--context C] [--namespace default] [--yes]`: deletes
   the exec RoleBindings in every namespace, the two ClusterRoles, the ClusterRoleBinding and the
   ServiceAccount (its tokens stop working), after the same plan and confirmation. Running it
-  again is harmless.
+  again is harmless. The hint printed after `access create` and by `setup` includes `--namespace`
+  when it is not `default`, and `--context` when one was given.
 - Exit codes: 0 done and every check passed; 1 an error, or a check failed (`create` still writes
   the kubeconfig and prints which right is missing); 2 a usage error, or the confirmation was
   refused (no terminal without `--yes`, or not answered `y`).
