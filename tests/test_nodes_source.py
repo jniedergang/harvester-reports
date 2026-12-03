@@ -130,12 +130,8 @@ def test_unsafe_member_names_are_refused():
             read_supportconfig(txz(supportconfig_files(), extra=[(bad, b"x")]))
 
 
-def test_member_and_archive_size_caps(monkeypatch):
+def test_archive_size_cap(monkeypatch):
     data = txz(supportconfig_files())
-    with pytest.raises(UnsafeArchive, match="above"):
-        read_supportconfig(data, max_member=100)
-    with pytest.raises(UnsafeArchive, match="members"):
-        read_supportconfig(data, max_members=2)
     monkeypatch.setattr(nodes, "MAX_ARCHIVE", 10)
     with pytest.raises(UnsafeArchive, match="archive above"):
         read_supportconfig(data)
@@ -214,3 +210,136 @@ def test_corrupt_supportconfig_is_a_partial_error(tmp_path):
     hosts, errors = load_bundle_hosts(str(tmp_path))
     assert hosts["node-a"]["bundle_parts"] == []
     assert errors[0]["code"] == "host_files_unreadable" and errors[0]["target"] == "node-a"
+
+
+# --- kernel logs read from a bundle directory: bounded, regular files only -------------------
+
+def _tree(files):
+    """A NodeTree from {rel: (recorded size, bytes)}."""
+    tree = nodes.NodeTree("node-a")
+    for rel, (size, data) in files.items():
+        tree.add(rel, size, lambda data=data: io.BytesIO(data))
+    return tree
+
+
+IO_LINE = b"Nov 22 10:00:00.000001 node-a kernel: blk_update_request: I/O error, dev sdb, sector 0\n"
+
+
+def test_kernel_log_symlink_and_fifo_are_skipped_not_followed(tmp_path):
+    _node_dir(str(tmp_path), "node-a", scc=False, oem=False, log=False)
+    logs = tmp_path / "nodes" / "node-a" / "logs"
+    logs.mkdir(parents=True)
+    secret = tmp_path / "outside.txt"
+    secret.write_bytes(IO_LINE * 3)
+    os.symlink(str(secret), str(logs / "kernel.log"))
+    os.mkfifo(str(logs / "kernel.log.1"))  # opening it would block the audit
+    hosts, errors = load_bundle_hosts(str(tmp_path), "2026-11-26T07:07:50Z")
+    assert "kernel_events" not in hosts.get("node-a", {})
+    unsafe = [e for e in errors if e["code"] == "host_files_unsafe"]
+    assert len(unsafe) == 2 and all("not a regular file" in e["message"] for e in unsafe)
+
+
+def test_kernel_log_is_read_up_to_its_recorded_size_only():
+    data = kernel_log().encode() + IO_LINE * 5
+    facts, errors = nodes.read_node(_tree({"logs/kernel.log": (len(kernel_log()), data)}), "2026-11-26T07:07:50Z")
+    assert errors == [] and facts["kernel_events"] == {}
+
+
+def test_a_log_without_newlines_is_cut_and_the_buffer_stays_bounded(monkeypatch):
+    monkeypatch.setattr(nodes, "KERNEL_CHUNK", 64 * 1024)
+    monkeypatch.setattr(nodes, "MAX_LINE", 16 * 1024)
+    pieces = [b"x" * 4096] * 1024 + [b"\n" + IO_LINE]  # 4 MiB on one line, then an event
+    sizes = [end for block, end in nodes._chunks(iter(pieces))]
+    assert max(sizes) <= 64 * 1024 + 16 * 1024 + 4096 + 1
+    out = parse_kernel_log(iter(pieces), "2026-11-26T07:07:50Z")
+    assert out["kernel_events"]["io_error"]["count"] == 1
+
+
+def test_oversized_current_kernel_log_is_an_error_and_marks_the_log_incomplete(monkeypatch):
+    monkeypatch.setattr(nodes, "MAX_KERNEL_LOG", 1000)
+    rotated = kernel_log().encode()
+    facts, errors = nodes.read_node(_tree({"logs/kernel.log": (5000, b"x" * 5000),
+                                           "logs/kernel.log.1": (len(rotated), rotated)}), "2026-11-26T07:07:50Z")
+    assert [e["code"] for e in errors] == ["host_files_too_large"] and "logs/kernel.log " in errors[0]["message"]
+    assert facts["kernel_events"] == {} and "kernel.log" in facts["kernel_log_incomplete"]
+    assert "kernel log" in facts["bundle_parts"]
+    facts, errors = nodes.read_node(_tree({"logs/kernel.log": (5000, b"x" * 5000)}), "2026-11-26T07:07:50Z")
+    assert "kernel_events" not in facts and "kernel log" not in facts["bundle_parts"]
+    assert facts["kernel_log_incomplete"]
+
+
+def test_rotated_logs_without_the_current_one_are_incomplete():
+    rotated = kernel_log().encode()
+    facts, errors = nodes.read_node(_tree({"logs/kernel.log.1": (len(rotated), rotated)}), "2026-11-26T07:07:50Z")
+    assert errors == [] and "absent" in facts["kernel_log_incomplete"]
+
+
+# --- supportconfig archive: extended headers, size limits, partial reads ---------------------
+
+from hostdata import pax_records, raw_txz, tar_header, tar_member  # noqa: E402
+
+HW = supportconfig_files()["hardware.txt"].encode()
+MEM = supportconfig_files()["memory.txt"].encode()
+
+
+def test_gnu_long_name_and_long_link_headers_keep_the_stream_in_sync():
+    long_dir = "scc_supportconfig_" + "y" * 150
+    data = raw_txz(tar_member("././@LongLink", (long_dir + "/hardware.txt").encode() + b"\0", b"L"),
+                   tar_member("trunc", HW),
+                   tar_member("././@LongLink", b"/" + b"z" * 300 + b"\0", b"K"),
+                   tar_member(long_dir[:90] + "/link", b"", b"2"),
+                   tar_member("scc/memory.txt", MEM))
+    sc = read_supportconfig(data)
+    assert sorted(sc.files) == ["hardware.txt", "memory.txt"] and sc.problems == []
+
+
+def test_pax_size_overrides_the_header_size():
+    data = raw_txz(tar_member("pax", pax_records(path="scc/boot.txt", size=len(HW)), b"x"),
+                   tar_member("short", HW, header_size=0),
+                   tar_member("pax", pax_records(path="scc/" + "q" * 200 + "=a\nb/hardware.txt"), b"x"),
+                   tar_member("short", HW),
+                   tar_member("scc/memory.txt", MEM))
+    sc = read_supportconfig(data)
+    assert sc.files["hardware.txt"] == HW.decode() and "memory.txt" in sc.files
+
+
+def test_negative_or_malformed_sizes_are_refused():
+    negative = b"\xff" * 11 + b"\x00"  # base-256 encoding of a negative number
+    with pytest.raises(UnsafeArchive, match="negative"):
+        read_supportconfig(raw_txz(tar_header("scc/hardware.txt", 0, size_field=negative)))
+    for bad in ("-5", "abc"):
+        with pytest.raises(UnsafeArchive, match="size"):
+            read_supportconfig(raw_txz(tar_member("pax", pax_records(size=bad), b"x"), tar_member("scc/hardware.txt", HW)))
+
+
+def test_one_oversized_member_is_skipped_and_the_rest_kept():
+    files = supportconfig_files()
+    files["hardware.txt"] += "x" * 50000
+    sc = read_supportconfig(txz(files), max_member=40000)
+    assert "hardware.txt" not in sc.files and "memory.txt" in sc.files and "systemd.txt" in sc.files
+    assert sc.problems == [("host_files_too_large", "supportconfig member hardware.txt above the 40000 byte limit, "
+                                                    "skipped")]
+
+
+def test_decompression_budget_stops_the_archive_and_keeps_what_was_read():
+    bomb = b"\0" * (16 * 1024 * 1024)
+    data = raw_txz(tar_member("scc/hardware.txt", HW), tar_member("scc/boot.txt", bomb), tar_member("scc/memory.txt", MEM))
+    sc = read_supportconfig(data, max_total=6 * 1024 * 1024)
+    assert "hardware.txt" in sc.files and "memory.txt" not in sc.files
+    assert sc.problems[0][0] == "host_files_too_large" and "decompressed" in sc.problems[0][1]
+    assert "memory.txt" in read_supportconfig(data).files
+
+
+def test_member_count_limit_keeps_what_was_read():
+    sc = read_supportconfig(txz(supportconfig_files()), max_members=2)
+    assert list(sc.files) == ["basic-environment.txt"] and "more than 2 members" in sc.problems[0][1]
+
+
+def test_partial_archive_problems_reach_the_node_errors(tmp_path, monkeypatch):
+    monkeypatch.setattr(nodes, "MAX_MEMBER", 500)
+    _node_dir(str(tmp_path), "node-a", oem=False, log=False)
+    hosts, errors = load_bundle_hosts(str(tmp_path))
+    assert "supportconfig" in hosts["node-a"]["bundle_parts"] and "cpu_model" not in hosts["node-a"]
+    assert hosts["node-a"]["ntp_synchronized"] is True
+    assert {e["code"] for e in errors} == {"host_files_too_large"} and all(e["target"] == "node-a" for e in errors)
+

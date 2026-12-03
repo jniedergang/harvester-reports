@@ -204,3 +204,37 @@ def demo_node_exporter():
         "count by (instance, governor)": [series(h, governor="powersave" if h == "node-c" else "performance",
                                                  value="16") for h in hosts],
     }
+
+
+def tar_header(name, size, typeflag=b"0", size_field=None):
+    """One raw ustar header block; size_field: raw 12 bytes for the size (e.g. a base-256 negative)."""
+    import tarfile as _tf
+    info = _tf.TarInfo(name)
+    info.size, info.mtime, info.type = max(size, 0), 1764000000, typeflag
+    block = bytearray(info.tobuf(_tf.USTAR_FORMAT, "utf-8", "surrogateescape")[:512])
+    if size_field is not None:
+        block[124:136] = size_field
+        block[148:156] = b" " * 8
+        block[148:156] = b"%06o\0 " % sum(block)
+    return bytes(block)
+
+
+def tar_member(name, data, typeflag=b"0", header_size=None):
+    pad = (512 - len(data) % 512) % 512
+    return tar_header(name, len(data) if header_size is None else header_size, typeflag) + data + b"\0" * pad
+
+
+def pax_records(**kw):
+    out = b""
+    for key, value in kw.items():
+        rec = (" %s=%s\n" % (key, value)).encode()
+        n = len(rec) + 1
+        while len(str(n)) + len(rec) != n:
+            n += 1
+        out += str(n).encode() + rec
+    return out
+
+
+def raw_txz(*members):
+    import lzma
+    return lzma.compress(b"".join(members) + b"\0" * 1024, format=lzma.FORMAT_XZ)

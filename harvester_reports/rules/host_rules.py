@@ -363,7 +363,9 @@ def _disk_errors(vms, cluster, cfg):
             if d.get("smart") and d["smart"].upper() not in ("PASSED", "OK"):
                 issues.append("SMART %s on %s (%s)" % (d["smart"], ", ".join(d.get("names") or []), d.get("model") or "?"))
         if issues:
-            return ("finding", "; ".join(issues))
+            return ("finding", "; ".join(issues + ([h.kernel_log_incomplete] if h.kernel_log_incomplete else [])))
+        if h.kernel_log_incomplete:
+            return ("na", "kernel log incomplete: %s" % h.kernel_log_incomplete)
         return ("pass", "")
     return _run("HOST-DISK-ERRORS", "warning", hosts, check)
 
@@ -608,6 +610,8 @@ def _clocksource(vms, cluster, cfg):
         unstable = ((h.kernel_events or {}).get("clocksource_unstable") or {}).get("count")
         if not h.clocksource and not unstable:
             return ("na", _missing(h, "bundle", "clocksource (kernel log)"))
+        if h.kernel_log_incomplete and not unstable:
+            return ("na", "clocksource not checked: %s" % h.kernel_log_incomplete)
         if unstable:
             return ("finding", "the kernel marked a clocksource unstable %s time(s), last %s; current %s" % (
                 unstable, _day(h.kernel_events["clocksource_unstable"].get("last")), h.clocksource or "unknown"))
@@ -681,10 +685,14 @@ def _kernel_errors(vms, cluster, cfg):
             if ev and ev.get("count"):
                 issues.append("%s %s line(s), last %s" % (_n(ev["count"]), label, _day(ev.get("last"))))
         if not issues:
+            if h.kernel_log_incomplete:
+                return ("na", "kernel log incomplete: %s" % h.kernel_log_incomplete)
             return ("pass", "window %s to %s" % tuple(_day(x) for x in (h.kernel_log_window or ["", ""])[:2])
                     if h.kernel_log_window else "")
         window = " (kernel log %s to %s)" % (_day(h.kernel_log_window[0]), _day(h.kernel_log_window[1])) \
             if len(h.kernel_log_window) == 2 and h.kernel_log_window[0] else ""
+        if h.kernel_log_incomplete:
+            window += "; %s" % h.kernel_log_incomplete
         severity = "critical" if (h.kernel_events.get("mce_uncorrected") or {}).get("count") else "warning"
         return ("finding", "; ".join(issues) + window, severity)
     return _run("HOST-KERNEL-ERRORS", "warning", hosts, check)

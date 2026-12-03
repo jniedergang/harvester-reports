@@ -256,3 +256,17 @@ def test_na_detail_names_the_missing_source():
     assert got[1]["na"] == 1
     from harvester_reports.rules import host_rules
     assert "no support bundle given" in host_rules._missing(host("a", sources=NO_BUNDLE), "bundle", "swap")
+
+
+def test_incomplete_kernel_log_never_passes():
+    gap = "current kernel.log not read (above 512 MiB)"
+    io = {"io_error": {"count": 500, "first": "2026-11-01T00:00:00Z", "last": "2026-11-02T00:00:00Z"}}
+    hosts = [host("a", kernel_events={}, kernel_log_incomplete=gap, disks=[]),
+             host("b", kernel_events=io, kernel_log_incomplete=gap, disks=[])]
+    for rule in ("HOST-KERNEL-ERRORS", "HOST-DISK-ERRORS"):
+        got, counts = run(rule, hosts[:1])
+        assert counts == {"pass": 0, "finding": 0, "na": 1}, rule
+    got, counts = run("HOST-DISK-ERRORS", hosts[1:])
+    assert counts["finding"] == 1 and gap in got["b"][1]
+    got, counts = run("HOST-CLOCKSOURCE", [host("c", clocksource="tsc", kernel_log_incomplete=gap)])
+    assert counts["na"] == 1

@@ -11,6 +11,7 @@ import io
 import lzma
 import os
 import re
+import stat
 import tarfile
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -24,6 +25,7 @@ WANTED = ("basic-environment.txt", "hardware.txt", "memory.txt", "fs-diskio.txt"
 MAX_NODE_ZIP = 1024 * 1024 * 1024  # a node zip read from inside a zipped bundle
 MAX_ARCHIVE = 512 * 1024 * 1024  # a compressed supportconfig archive
 MAX_MEMBER = 96 * 1024 * 1024  # one kept supportconfig file, uncompressed
+MAX_DECOMPRESSED = 32 * 1024 ** 3  # all members of one archive, uncompressed (a real boot.txt reaches 2.3 GB)
 MAX_MEMBERS = 20000
 MAX_KERNEL_LOG = 512 * 1024 * 1024  # each kernel.log* file
 MAX_SMALL = 1024 * 1024  # an OEM or configuration file
@@ -60,6 +62,7 @@ class SupportConfig:
 
     def __init__(self, files: Dict[str, str]):
         self.files = files
+        self.problems: List[Tuple[str, str]] = []  # (error code, message) of a partial read
         self._index: Dict[str, Dict[str, str]] = {}
 
     def sections(self, name: str) -> Dict[str, str]:
@@ -96,9 +99,10 @@ class _XzStream:
 
     CHUNK = 4 * 1024 * 1024
 
-    def __init__(self, data: bytes):
-        self.data, self.pos, self.buf = data, 0, b""
+    def __init__(self, data: bytes, budget: int = MAX_DECOMPRESSED):
+        self.data, self.pos, self.buf = memoryview(data), 0, b""
         self.dec = lzma.LZMADecompressor()
+        self.budget, self.total = budget, 0
 
     def _more(self) -> bytes:
         if self.dec.eof:
@@ -107,8 +111,14 @@ class _XzStream:
             if self.pos >= len(self.data):
                 raise EOFError("compressed stream ended early")
             chunk, self.pos = self.data[self.pos:self.pos + self.CHUNK], self.pos + self.CHUNK
-            return self.dec.decompress(chunk, max_length=self.CHUNK)
-        return self.dec.decompress(b"", max_length=self.CHUNK)
+            out = self.dec.decompress(chunk, max_length=self.CHUNK)
+        else:
+            out = self.dec.decompress(b"", max_length=self.CHUNK)
+        self.total += len(out)
+        if self.total > self.budget:
+            raise _Budget("supportconfig archive decompressed above %d MiB, the rest not read"
+                          % (self.budget // 1048576))
+        return out
 
     def read(self, n: int) -> bytes:
         parts, have = [self.buf], len(self.buf)
@@ -142,58 +152,96 @@ def _padded(size: int) -> int:
     return (size + 511) // 512 * 512
 
 
-def _pax_path(data: bytes) -> Optional[str]:
-    for rec in data.decode("utf-8", "replace").split("\n"):
-        _, _, kv = rec.partition(" ")
-        key, sep, value = kv.partition("=")
-        if sep and key == "path":
-            return value
-    return None
+def _pax_records(data: bytes) -> Dict[str, str]:
+    """Records of a pax extended header ("<length> <key>=<value>\n", the length counting the whole
+    record, so a value may hold "=" or newlines)."""
+    out, pos = {}, 0
+    while pos < len(data) and data[pos:pos + 1] not in (b"\0", b""):
+        space = data.find(b" ", pos, pos + 20)
+        if space < 0 or not data[pos:space].isdigit():
+            raise UnsafeArchive("unreadable supportconfig archive: malformed pax header")
+        length = int(data[pos:space])
+        rec = data[space + 1:pos + length]
+        if length <= space - pos or pos + length > len(data) or not rec.endswith(b"\n") or b"=" not in rec:
+            raise UnsafeArchive("unreadable supportconfig archive: malformed pax header")
+        key, _, value = rec[:-1].partition(b"=")
+        out[key.decode("utf-8", "replace")] = value.decode("utf-8", "replace")
+        pos += length
+    return out
 
 
-def read_supportconfig(data: bytes, wanted: Iterable[str] = WANTED, max_member: int = MAX_MEMBER,
-                       max_members: int = MAX_MEMBERS) -> SupportConfig:
+class _Budget(Exception):
+    """A resource limit reached while reading an archive: what was read so far is kept."""
+
+
+def read_supportconfig(data: bytes, wanted: Iterable[str] = WANTED, max_member: Optional[int] = None,
+                       max_members: Optional[int] = None, max_total: Optional[int] = None) -> SupportConfig:
     """Stream a supportconfig .txz held in memory; keep only the wanted files (by base name). The
     tar headers are walked directly (tarfile's own stream mode is several times slower on the
-    gigabytes of a large boot.txt, which is skipped unread)."""
+    gigabytes of a large boot.txt, which is skipped unread). GNU long name / long link and pax
+    headers (path, size) are applied to the next member. An unsafe member name or an unreadable
+    stream refuses the archive (UnsafeArchive); a resource limit (a kept file above max_member, more
+    than max_members members, more than max_total decompressed bytes) keeps what was read and is
+    recorded in SupportConfig.problems as (error code, message)."""
     if len(data) > MAX_ARCHIVE:
         raise UnsafeArchive("supportconfig archive above %d MiB" % (MAX_ARCHIVE // 1048576))
     wanted = set(wanted)
+    max_member = MAX_MEMBER if max_member is None else max_member
+    max_members = MAX_MEMBERS if max_members is None else max_members
     files: Dict[str, str] = {}
-    stream = _XzStream(data)
-    long_name: Optional[str] = None
+    problems: List[Tuple[str, str]] = []
+    stream = _XzStream(data, MAX_DECOMPRESSED if max_total is None else max_total)
+    pending: Dict[str, str] = {}  # extended header values for the next member
     try:
         for count in range(max_members + 1):
             header = stream.read(512)
             if len(header) < 512 or header == b"\0" * 512:
                 break
             if count >= max_members:
-                raise UnsafeArchive("supportconfig archive with more than %d members" % max_members)
+                raise _Budget("supportconfig archive with more than %d members, the rest not read" % max_members)
             info = tarfile.TarInfo.frombuf(header, "utf-8", "surrogateescape")
-            if info.type in (tarfile.GNUTYPE_LONGNAME, tarfile.XHDTYPE):
+            if info.size < 0:
+                raise UnsafeArchive("unreadable supportconfig archive: negative member size")
+            if info.type in (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK, tarfile.XHDTYPE):
                 if info.size > 65536:
                     raise UnsafeArchive("supportconfig archive with an oversized extended header")
                 raw = stream.read(_padded(info.size))[:info.size]
-                long_name = raw.rstrip(b"\0").decode("utf-8", "replace") if info.type == tarfile.GNUTYPE_LONGNAME \
-                    else _pax_path(raw)
-                continue
+                if info.type == tarfile.GNUTYPE_LONGNAME:
+                    pending["path"] = raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+                elif info.type == tarfile.XHDTYPE:
+                    pending.update(_pax_records(raw))
+                continue  # a long link name is not needed: only regular files are kept
             if info.type == tarfile.XGLTYPE:
                 stream.skip(_padded(info.size))
                 continue
-            name, long_name = long_name or info.name, None
+            name, size = pending.get("path") or info.name, info.size
+            if "size" in pending:
+                if not pending["size"].isdigit():
+                    raise UnsafeArchive("unreadable supportconfig archive: invalid pax size %r" % pending["size"][:20])
+                size = int(pending["size"])
+            pending = {}
             if not safe_name(name):
                 raise UnsafeArchive("unsafe member name in supportconfig archive: %r" % name[:120])
             base = name.rstrip("/").rsplit("/", 1)[-1]
-            size = info.size if info.isreg() else 0
+            # data follows regular files and unknown types only (as tarfile reads them)
+            if not (info.isreg() or info.type not in tarfile.SUPPORTED_TYPES):
+                size = 0
             if info.isreg() and base in wanted and base not in files:
                 if size > max_member:
-                    raise UnsafeArchive("supportconfig member %s above %d MiB" % (base, max_member // 1048576))
+                    problems.append(("host_files_too_large", "supportconfig member %s above the %d byte limit, skipped"
+                                     % (base, max_member)))
+                    stream.skip(_padded(size))
+                    continue
                 files[base] = stream.read(_padded(size))[:size].decode("utf-8", "replace")
             else:
                 stream.skip(_padded(size))
+    except _Budget as exc:
+        problems.append(("host_files_too_large", str(exc)))
     except (tarfile.TarError, EOFError, lzma.LZMAError, ValueError) as exc:
         raise UnsafeArchive("unreadable supportconfig archive: %s" % (str(exc) or type(exc).__name__))
-    return SupportConfig(files)
+    sc = SupportConfig(files)
+    sc.problems = problems
+    return sc
 
 
 def _kv(text: str, sep: str = ":") -> Dict[str, str]:
@@ -568,6 +616,7 @@ EVENTS = (
 CLOCKSOURCE_RE = re.compile(r"clocksource: Switched to clocksource (\S+)")
 SWITCHED = b"Switched to clocksource"
 KERNEL_CHUNK = 8 * 1024 * 1024
+MAX_LINE = 1024 * 1024  # a run without newline longer than this is cut: the carried buffer stays bounded
 
 
 def _stamp(line: str, year: int) -> Optional[str]:
@@ -580,30 +629,64 @@ def _stamp(line: str, year: int) -> Optional[str]:
     return None
 
 
-def _chunks(source) -> Iterable[bytes]:
-    """Whole lines in large blocks from an iterable of str or bytes pieces (lines or blocks)."""
+def _chunks(source) -> Iterable[Tuple[bytes, int]]:
+    """(block, end) pairs from an iterable of str or bytes pieces (lines or blocks): block[:end] holds
+    whole lines (end is not copied out). The part after the last newline is carried to the next block;
+    when it is longer than MAX_LINE it is cut there instead, so the carried buffer never grows."""
     carry, pending, size = b"", [], 0
+
+    def flush(block, final=False):
+        cut = block.rfind(b"\n") + 1
+        if final or len(block) - cut > MAX_LINE:
+            return block if block.endswith(b"\n") else block + b"\n", len(block) + (not block.endswith(b"\n")), b""
+        return block, cut, block[cut:]
     for piece in source:
         if isinstance(piece, str):
             piece = piece.encode("utf-8", "replace")
         pending.append(piece)
         size += len(piece)
         if size >= KERNEL_CHUNK:
-            block = carry + b"".join(pending)
-            cut = block.rfind(b"\n") + 1
-            if cut:
-                carry = block[cut:]
-                yield block[:cut]
-            else:
-                carry = block
+            if carry:
+                pending.insert(0, carry)
+            block, end, carry = flush(b"".join(pending) if len(pending) > 1 else pending[0])
             pending, size = [], 0
-    rest = carry + b"".join(pending)
-    if rest:
-        yield rest if rest.endswith(b"\n") else rest + b"\n"
+            if end:
+                yield block, end
+    if carry:
+        pending.insert(0, carry)
+    if pending:
+        block, end, _ = flush(b"".join(pending), final=True)
+        if end:
+            yield block, end
 
 
 def _line_at(block: bytes, i: int) -> str:
     return block[block.rfind(b"\n", 0, i) + 1:block.find(b"\n", i)].decode("utf-8", "replace")
+
+
+def _first_lines(block: bytes, end: int, n: int = 20) -> Iterable[bytes]:
+    start = 0
+    for _ in range(n):
+        if start >= end:
+            return
+        stop = block.find(b"\n", start, end)
+        stop = end if stop < 0 else stop
+        yield block[start:stop]
+        start = stop + 1
+
+
+def _last_line(block: bytes, end: int, blank: int = 64) -> bytes:
+    """The last non-empty line of block[:end] (which ends with a newline), looking back over at most
+    `blank` empty lines; b"" when there is none."""
+    stop = end - 1
+    for _ in range(blank):
+        start = block.rfind(b"\n", 0, stop) + 1
+        if stop > start:
+            return block[start:stop]
+        if start == 0:
+            return b""
+        stop = start - 1
+    return b""
 
 
 def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> dict:
@@ -625,28 +708,28 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
     clocksource = None
     for src in (source,) + more_sources:
         first_block, last_line = True, b""
-        for block in _chunks(src):
+        for block, end in _chunks(src):
             if first_block:
-                for line in block.split(b"\n", 20)[:20]:
+                for line in _first_lines(block, end):
                     ts = stamp(line.decode("utf-8", "replace"))
                     if ts:
                         window.append(ts)
                         break
                 first_block = False
-            tail = block.rstrip(b"\n")
-            last_line = tail[tail.rfind(b"\n") + 1:] or last_line
+            last_line = _last_line(block, end) or last_line
             for kind, needles in EVENTS:
                 for needle in needles:
-                    n = block.count(needle)
+                    n = block.count(needle, 0, end)
                     if not n:
                         continue
                     ev = events.setdefault(kind, {"count": 0, "first": "", "last": ""})
                     ev["count"] += n
-                    for ts in (stamp(_line_at(block, block.find(needle))), stamp(_line_at(block, block.rfind(needle)))):
+                    for ts in (stamp(_line_at(block, block.find(needle, 0, end))),
+                               stamp(_line_at(block, block.rfind(needle, 0, end)))):
                         if ts:
                             ev["first"] = ts if not ev["first"] or ts < ev["first"] else ev["first"]
                             ev["last"] = ts if ts > ev["last"] else ev["last"]
-            i = block.rfind(SWITCHED)
+            i = block.rfind(SWITCHED, 0, end)
             if i >= 0:
                 cm = CLOCKSOURCE_RE.search(_line_at(block, i))
                 if cm:
@@ -759,8 +842,8 @@ def node_trees(path: str, errors: List[dict], opened: List[zipfile.ZipFile]) -> 
         return trees
     for entry in sorted(os.listdir(root)):
         full = os.path.join(root, entry)
-        if entry.endswith(".zip") and os.path.isfile(full):
-            size = os.path.getsize(full)
+        if entry.endswith(".zip") and _regular_size(full) is not None:
+            size = _regular_size(full)
             if size > MAX_NODE_ZIP:
                 errors.append(make_error("host_files_too_large", "%s: node archive above %d MiB"
                                          % (entry, MAX_NODE_ZIP // 1048576), kind="HostFiles"))
@@ -778,12 +861,36 @@ def node_trees(path: str, errors: List[dict], opened: List[zipfile.ZipFile]) -> 
             hit = _host_of(rel_parts + [name])
             if hit:
                 full = os.path.join(dirpath, name)
-                try:
-                    size = os.path.getsize(full)
-                except OSError:
+                size = _regular_size(full)
+                if size is None:  # a symlink, device, FIFO or socket is never opened
+                    if os.path.lexists(full):
+                        errors.append(make_error("host_files_unsafe", "%s: %s is not a regular file, skipped"
+                                                 % (hit[0], hit[1]), kind="HostFiles", target=hit[0]))
                     continue
-                trees.setdefault(hit[0], NodeTree(hit[0])).add(hit[1], size, lambda full=full: open(full, "rb"))
+                trees.setdefault(hit[0], NodeTree(hit[0])).add(hit[1], size, lambda full=full: _open_regular(full))
     return trees
+
+
+def _regular_size(path: str) -> Optional[int]:
+    """Size of a regular file, None for anything else (symlinks are not followed)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return st.st_size if stat.S_ISREG(st.st_mode) else None
+
+
+def _open_regular(path: str):
+    """Open a file that was a regular file when listed, refusing it if it has since become a symlink
+    or a special file (O_NOFOLLOW, O_NONBLOCK: a FIFO swapped in does not block)."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("%s is not a regular file" % os.path.basename(path))
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def _read_small(tree: NodeTree, rel: str) -> Optional[str]:
@@ -797,20 +904,27 @@ def _read_small(tree: NodeTree, rel: str) -> Optional[str]:
         return None
 
 
+def _bounded_blocks(tree: NodeTree, rel: str):
+    """Byte blocks of one file, never past the size recorded when the bundle was listed."""
+    size, opener = tree.files[rel]
+    with opener() as fh:
+        left = size
+        while left > 0:
+            block = fh.read(min(KERNEL_CHUNK, left))
+            if not block:
+                return
+            left -= len(block)
+            yield block
+
+
 def _kernel_sources(tree: NodeTree, rels: List[str]):
-    """One byte-block iterator per kernel log, oldest first (kernel.log.2, kernel.log.1, kernel.log)."""
+    """(one byte-block iterator per kernel log read, oldest first: kernel.log.2, kernel.log.1, kernel.log;
+    the logs left out for their size)."""
     def rank(rel):
         m = re.search(r"\.(\d+)$", rel)
         return -int(m.group(1)) if m else 0
-
-    def blocks(rel):
-        with tree.files[rel][1]() as fh:
-            while True:
-                block = fh.read(KERNEL_CHUNK)
-                if not block:
-                    return
-                yield block
-    return [blocks(rel) for rel in sorted(rels, key=rank) if tree.files[rel][0] <= MAX_KERNEL_LOG]
+    kept = [rel for rel in sorted(rels, key=rank) if tree.files[rel][0] <= MAX_KERNEL_LOG]
+    return [_bounded_blocks(tree, rel) for rel in kept], [rel for rel in sorted(rels) if rel not in kept]
 
 
 def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]:
@@ -831,7 +945,12 @@ def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]
             try:
                 with opener() as fh:
                     data = fh.read(MAX_ARCHIVE + 1)
-                facts.update(parse_supportconfig(read_supportconfig(data)))
+                sc = read_supportconfig(data)
+                del data
+                for code, message in sc.problems:
+                    err(code, message)
+                facts.update(parse_supportconfig(sc))
+                del sc
                 facts["bundle_parts"].append("supportconfig")
             except UnsafeArchive as exc:
                 err("host_files_unsafe" if "unsafe" in str(exc) else "host_files_unreadable", str(exc))
@@ -839,14 +958,23 @@ def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]
                 err("host_files_unreadable", "supportconfig: %s" % exc)
     logs = [r for r in tree.files if KERNEL_LOG_RE.search(r)]
     if logs:
+        sources, skipped = _kernel_sources(tree, logs)
+        for rel in skipped:
+            err("host_files_too_large", "%s above %d MiB, not read" % (rel, MAX_KERNEL_LOG // 1048576))
+        current = [r for r in logs if re.search(r"(^|/)kernel\.log$", r)]
+        if not current:
+            facts["kernel_log_incomplete"] = "current kernel.log absent (only rotated logs)"
+        elif current[0] in skipped:
+            facts["kernel_log_incomplete"] = "current kernel.log not read (above %d MiB)" % (MAX_KERNEL_LOG // 1048576)
         try:
-            sources = _kernel_sources(tree, logs)
-            kernel = parse_kernel_log(sources[0], capture, *sources[1:]) if sources else {}
-            if "clocksource" in kernel and "clocksource" in facts:
-                kernel.pop("clocksource")
-            facts.update(kernel)
-            facts["bundle_parts"].append("kernel log")
+            if sources:
+                kernel = parse_kernel_log(sources[0], capture, *sources[1:])
+                if "clocksource" in kernel and "clocksource" in facts:
+                    kernel.pop("clocksource")
+                facts.update(kernel)
+                facts["bundle_parts"].append("kernel log")
         except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+            facts.pop("kernel_events", None)
             err("host_files_unreadable", "kernel log: %s" % exc)
     oem = []
     for rel in sorted(r for r in tree.files if OEM_RE.search(r)):

@@ -15,7 +15,8 @@ BUNDLE_FIELDS = ("cpu_model", "cpu_flags", "sockets", "cores_per_socket", "threa
                  "cmdline", "clocksource", "governor", "cstates", "thp", "hugepages_total", "hugepages_free",
                  "hugepage_size_kib", "swap_total_gib", "sysctl", "iscsi_initiator", "iscsi_sessions",
                  "iscsi_session_count", "iscsi_node_paths", "iscsi_timeouts", "oem_files", "disks", "dm_schedulers",
-                 "kernel_events", "kernel_log_window", "ntp_synchronized", "kubelet_reserved", "harvester_version")
+                 "kernel_events", "kernel_log_window", "kernel_log_incomplete", "ntp_synchronized", "kubelet_reserved",
+                 "harvester_version")
 NO_BUNDLE = "no support bundle given (host files come from a bundle: Harvester UI, Support page)"
 NOT_IN_BUNDLE = "this node was not collected in the support bundle"
 PROMETHEUS_NOT_CONFIGURED = "Prometheus not configured (--prometheus)"

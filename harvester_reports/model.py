@@ -188,6 +188,7 @@ class HostRecord:
     dm_schedulers: Dict[str, int] = field(default_factory=dict)
     kernel_events: Optional[Dict[str, dict]] = None  # kind -> {"count", "first", "last"}
     kernel_log_window: List[str] = field(default_factory=list)
+    kernel_log_incomplete: str = ""  # why the kernel log is partial (current log too large or absent)
     ntp_synchronized: Optional[bool] = None
     ntp_offset_seconds: Optional[float] = None
     vms_running: Optional[int] = None
