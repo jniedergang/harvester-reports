@@ -29,6 +29,9 @@ FILES = {
 }
 FILE_NAMES = {name for name, _ in FILES}
 STAMP_RE = re.compile(r"(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)Z")
+# metadata.yaml at the root of a bundle (support bundle kit): bundlecreatedat: "2026-03-17T13:56:01Z"
+METADATA = "metadata.yaml"
+CREATED_RE = re.compile(r"^bundle_?created_?at:\s*[\"']?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", re.I | re.M)
 # metadata, spec and status keys kept from a virt-launcher pod (see slim_launcher_pod)
 # metadata.managedFields of a list item in block style: about half of the lines of a bundle file,
 # never used; removed before parsing to halve the YAML load time
@@ -107,6 +110,16 @@ def _collected_at(path: str):
     return "%sT%s:%s:%sZ" % m.groups() if m else None
 
 
+def _metadata_time(yamls: str):
+    """bundlecreatedat of the metadata.yaml next to yamls/ (a renamed bundle keeps it)."""
+    try:
+        with open(os.path.join(os.path.dirname(yamls), METADATA), encoding="utf-8") as fh:
+            m = CREATED_RE.search(fh.read(65536))
+    except (OSError, UnicodeDecodeError):
+        return None
+    return m.group(1) + "Z" if m else None
+
+
 def _load_dir(root: str, groups=None, stamp_source=None) -> Snapshot:
     try:
         import yaml
@@ -117,7 +130,7 @@ def _load_dir(root: str, groups=None, stamp_source=None) -> Snapshot:
     yamls = _find_yamls(root)
     if yamls is None:
         raise SourceError("no yamls/ directory found in the bundle", code="bundle_no_yamls")
-    snap.collected_at = _collected_at(stamp_source or yamls)
+    snap.collected_at = _collected_at(stamp_source or yamls) or _metadata_time(yamls)
     seen_groups = set(groups or ())
     for dirpath, _, files in os.walk(yamls):
         rel = os.path.relpath(dirpath, yamls)
@@ -173,8 +186,9 @@ def load_bundle(path: str) -> Snapshot:
             with zipfile.ZipFile(path) as zf:
                 names = zf.namelist()
                 for member in names:
-                    if ("/yamls/" in "/" + member and member.endswith(".yaml")
-                            and os.path.basename(member) in FILE_NAMES):
+                    if (("/yamls/" in "/" + member and member.endswith(".yaml")
+                            and os.path.basename(member) in FILE_NAMES)
+                            or (os.path.basename(member) == METADATA and member.count("/") <= 1)):
                         zf.extract(member, tmp)
             stamp = next((n for n in names if STAMP_RE.search(n)), None) or os.path.basename(path)
             return _load_dir(tmp, groups=_zip_groups(names), stamp_source=stamp)

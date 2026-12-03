@@ -462,7 +462,8 @@ Where some rules get their data:
 - The storage rules follow each VM disk through its volume claim to the storage class and, for
   Longhorn, to the Longhorn volume (replica count, robustness); CD-ROMs are ignored.
   `BACKUP-COVERAGE` and `SNAPSHOT-ACCUMULATION` measure ages from the capture time (the time in
-  the support bundle name, or the time of the live read) using Harvester `VirtualMachineBackup`
+  the support bundle name, else `bundlecreatedat` in its `metadata.yaml`, or the time of the live
+  read; shown in the Summary) using Harvester `VirtualMachineBackup`
   objects; a bundle without the backup file but with other `harvesterhci.io` files means no
   backup. Disks on a CSI driver other than Longhorn are reported once for the whole fleet (how
   many VMs, which drivers), not per VM, under the target `fleet/external-storage`. Longhorn's own

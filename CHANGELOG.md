@@ -49,6 +49,10 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 
 ### Changed
 
+- A support bundle whose name has no time stamp (renamed, or an extracted directory) takes its
+  capture time from `bundlecreatedat` in its `metadata.yaml`: the Summary said "captured unknown"
+  and the age-based rules measured from now.
+
 - The report stays one self-contained file readable without JavaScript (every tab stacked in
   order); the script and stylesheet add about 24 KB and build every node with `textContent`, never
   from report data as markup. Printing shows every tab with details expanded. The file is about

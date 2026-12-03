@@ -1,0 +1,7 @@
+bundlename: supportbundle_demo
+bundleversion: 0.1.0
+kubernetesversion: v1.33.5+rke2r1
+projectnamespaceuuid: 00000000-0000-0000-0000-000000000000
+bundlecreatedat: "2026-11-30T09:15:00Z"
+issueurl: ""
+issuedescription: synthetic test fixture
