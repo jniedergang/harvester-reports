@@ -7,12 +7,14 @@ files the host rules need are kept, and only their needed sections are parsed (l
 `# <command or file>` header). Secrets of the node configuration (harvester.config, tokens) are
 never read: OEM files are reduced to their name and the categories of what they configure.
 """
+import bisect
 import io
 import lzma
 import os
 import re
 import stat
 import tarfile
+import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
@@ -29,7 +31,9 @@ MAX_DECOMPRESSED = 32 * 1024 ** 3  # all members of one archive, uncompressed (a
 MAX_MEMBERS = 20000
 MAX_KERNEL_LOG = 512 * 1024 * 1024  # each kernel.log* file
 MAX_SMALL = 1024 * 1024  # an OEM or configuration file
-WORKERS = 8
+# nodes read in parallel (lzma and zlib release the GIL; each worker holds one archive and its kept
+# files); HARVESTER_REPORTS_NODE_WORKERS overrides it
+WORKERS = 3
 HEADER_RE = re.compile(r"^#==\[ [^\]]* \]=*#\s*$")
 SCC_RE = re.compile(r"(^|/)scc_supportconfig_[^/]*\.(txz|tar\.xz)$")
 KERNEL_LOG_RE = re.compile(r"(^|/)logs/kernel\.log(\.\d+)?$")
@@ -330,6 +334,9 @@ def parse_sysctl(text: str) -> Dict[str, str]:
     return {k: kv[k] for k in SYSCTL_KEPT if k in kv}
 
 
+WORD_RE = re.compile(r"\S+")
+
+
 def _columns(header: str):
     return [(m.group(0), m.start(), m.end()) for m in re.finditer(r"\S+", header)]
 
@@ -342,19 +349,23 @@ def parse_lsblk(text: str) -> Tuple[List[dict], Dict[str, int]]:
     if not lines or "NAME" not in lines[0]:
         return [], {}
     cols = _columns(lines[0])
+    starts = [c[1] for c in cols]
     disks, dm = [], {}
     for line in lines[1:]:
         cells = {}
-        for m in re.finditer(r"\S+", line):
+        for m in WORD_RE.finditer(line):
             s, e = m.start(), m.end()
-            best, overlap = None, -1
-            for name, cs, ce in cols:
-                ov = min(e, ce) - max(s, cs)
-                if ov > overlap:
-                    best, overlap = name, ov
-            if overlap <= 0:  # no overlap: the nearest header on the left
-                left = [c for c in cols if c[1] <= s]
-                best = (left[-1] if left else cols[0])[0]
+            # headers are sorted and disjoint: only those starting before e and ending after s overlap
+            best, overlap = None, 0
+            j = bisect.bisect_left(starts, e) - 1
+            while j >= 0 and cols[j][2] > s:
+                ov = min(e, cols[j][2]) - max(s, cols[j][1])
+                if ov >= overlap:  # ties go to the leftmost header
+                    best, overlap = cols[j][0], ov
+                j -= 1
+            if best is None:  # no overlap: the nearest header on the left
+                j = bisect.bisect_right(starts, s) - 1
+                best = cols[max(j, 0)][0]
             cells.setdefault(best, []).append(m.group(0))
         cell = {k: " ".join(v) for k, v in cells.items()}
         name, kname = cell.get("NAME", ""), cell.get("KNAME", "")
@@ -806,9 +817,12 @@ def _open_nested_zip(data: bytes, label: str, errors: List[dict]) -> Optional[zi
         return None
 
 
-def node_trees(path: str, errors: List[dict], opened: List[zipfile.ZipFile]) -> Dict[str, NodeTree]:
+def node_trees(path: str, errors: List[dict], opened: List[zipfile.ZipFile],
+               nested: Optional[list] = None) -> Dict[str, NodeTree]:
     """Every node found under nodes/ of a bundle directory or zip, plain or as nested node zips.
-    Zip files opened on disk are appended to opened: the caller closes them."""
+    Zip files opened on disk are appended to opened: the caller closes them. Node zips nested in a
+    zipped bundle are read into memory: with a `nested` list they are not read here but appended to
+    it as (outer zip, member, label), for the caller to read one at a time (read_nested)."""
     trees: Dict[str, NodeTree] = {}
     if zipfile.is_zipfile(path):
         outer = zipfile.ZipFile(path)
@@ -825,6 +839,9 @@ def node_trees(path: str, errors: List[dict], opened: List[zipfile.ZipFile]) -> 
                     if info.file_size > MAX_NODE_ZIP:
                         errors.append(make_error("host_files_too_large", "%s: node archive above %d MiB"
                                                  % (rest, MAX_NODE_ZIP // 1048576), kind="HostFiles"))
+                        continue
+                    if nested is not None:
+                        nested.append((outer, info, rest))
                         continue
                     inner = _open_nested_zip(outer.read(info), rest, errors)
                     if inner is not None:
@@ -999,24 +1016,57 @@ def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]
     return facts, errors
 
 
-def load_bundle_hosts(path: str, capture: Optional[str] = None, workers: int = WORKERS) -> Tuple[Dict[str, dict], List[dict]]:
-    """{host name as in the bundle: facts} and partial errors, for every node of the bundle."""
+def _workers(workers: Optional[int]) -> int:
+    if workers is None:
+        try:
+            workers = int(os.environ.get("HARVESTER_REPORTS_NODE_WORKERS", WORKERS))
+        except ValueError:
+            workers = WORKERS
+    return max(1, workers)
+
+
+def load_bundle_hosts(path: str, capture: Optional[str] = None,
+                      workers: Optional[int] = None) -> Tuple[Dict[str, dict], List[dict]]:
+    """{host name as in the bundle: facts} and partial errors, for every node of the bundle. Nodes are
+    read by a few worker threads (WORKERS); a node zip nested in a zipped bundle is loaded by the
+    worker that reads it and released after, never all of them at once."""
     errors: List[dict] = []
     opened: List[zipfile.ZipFile] = []
-    hosts: Dict[str, dict] = {}
+    nested: list = []
+    results: Dict[str, Tuple[dict, List[dict]]] = {}
     try:
-        trees = node_trees(path, errors, opened)
-        if not trees:
-            return hosts, errors
-        # lzma releases the GIL while decompressing: one thread per node runs the archives in parallel
-        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(trees)))) as pool:
-            results = list(pool.map(lambda t: (t.host, read_node(t, capture)), trees.values()))
+        trees = node_trees(path, errors, opened, nested)
+        pool_size = _workers(workers)
+        lock = threading.Lock()
+
+        def read_nested(item):
+            outer, info, label = item
+            inner = _open_nested_zip(outer.read(info), label, errors)
+            local: Dict[str, NodeTree] = {}
+            if inner is not None:
+                _add_zip(local, inner, "", errors, label)
+            out = []
+            for host, tree in local.items():
+                with lock:  # plain files of the same host in the outer zip complete it
+                    plain = trees.pop(host, None)
+                for rel, entry in (plain.files.items() if plain else ()):
+                    tree.add(rel, *entry)
+                out.append((host, read_node(tree, capture)))
+            return out
+        with ThreadPoolExecutor(max_workers=max(1, min(pool_size, len(nested) or 1))) as pool:
+            for out in pool.map(read_nested, nested):
+                for host, res in out:
+                    results.setdefault(host, res)
+        with ThreadPoolExecutor(max_workers=max(1, min(pool_size, len(trees) or 1))) as pool:
+            for host, res in pool.map(lambda t: (t.host, read_node(t, capture)), list(trees.values())):
+                results.setdefault(host, res)
     except (OSError, zipfile.BadZipFile) as exc:
         return {}, errors + [make_error("host_files_unreadable", "nodes of the bundle: %s" % exc, kind="HostFiles")]
     finally:
         for zf in opened:
             zf.close()
-    for host, (facts, errs) in results:
-        hosts[host] = facts
+    hosts: Dict[str, dict] = {}
+    for host in sorted(results):
+        hosts[host], errs = results[host]
         errors.extend(errs)
     return hosts, errors

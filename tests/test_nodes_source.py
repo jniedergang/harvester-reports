@@ -343,3 +343,32 @@ def test_partial_archive_problems_reach_the_node_errors(tmp_path, monkeypatch):
     assert hosts["node-a"]["ntp_synchronized"] is True
     assert {e["code"] for e in errors} == {"host_files_too_large"} and all(e["target"] == "node-a" for e in errors)
 
+
+def _zipped_bundle(path, hosts):
+    with zipfile.ZipFile(str(path), "w") as z:
+        z.writestr("supportbundle_x/yamls/cluster/v1/nodes.yaml", "items: []\n")
+        for h in hosts:
+            inner = io.BytesIO()
+            with zipfile.ZipFile(inner, "w") as zi:
+                zi.writestr("%s/logs/kernel.log" % h, kernel_log())
+            z.writestr("supportbundle_x/nodes/%s.zip" % h, inner.getvalue())
+
+
+def test_nested_node_zips_are_loaded_one_at_a_time(tmp_path, monkeypatch):
+    _zipped_bundle(tmp_path / "sb.zip", ["node-a", "node-b", "node-c"])
+    log, real_open, real_read = [], nodes._open_nested_zip, nodes.read_node
+    monkeypatch.setattr(nodes, "_open_nested_zip", lambda data, label, errors: log.append("open") or
+                        real_open(data, label, errors))
+    monkeypatch.setattr(nodes, "read_node", lambda tree, capture: log.append("read") or real_read(tree, capture))
+    hosts, errors = load_bundle_hosts(str(tmp_path / "sb.zip"), workers=1)
+    assert sorted(hosts) == ["node-a", "node-b", "node-c"] and errors == []
+    assert log == ["open", "read"] * 3
+
+
+def test_node_workers_default_and_override(monkeypatch):
+    monkeypatch.delenv("HARVESTER_REPORTS_NODE_WORKERS", raising=False)
+    assert nodes._workers(None) == nodes.WORKERS <= 3
+    monkeypatch.setenv("HARVESTER_REPORTS_NODE_WORKERS", "1")
+    assert nodes._workers(None) == 1 and nodes._workers(5) == 5
+    monkeypatch.setenv("HARVESTER_REPORTS_NODE_WORKERS", "lots")
+    assert nodes._workers(None) == nodes.WORKERS and nodes._workers(0) == 1
