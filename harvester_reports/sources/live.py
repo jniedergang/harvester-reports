@@ -5,7 +5,7 @@ import os
 import re
 import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable, List, Optional
 
 from harvester_reports.drivers import parse_guest_devices
@@ -228,11 +228,13 @@ _OUTCOMES = {"failed": ("guest_drivers_failed", "guest agent command failed"),
              "invalid": ("guest_drivers_failed", "invalid guest agent reply")}
 
 
-def collect_guest_drivers(snap: Snapshot, exec_runner: Callable[[List[str]], str], workers: int = EXEC_WORKERS) -> None:
+def collect_guest_drivers(snap: Snapshot, exec_runner: Callable[[List[str]], str], workers: int = EXEC_WORKERS,
+                          progress: Optional[Callable[[int, int], None]] = None) -> None:
     """Ask the guest agent of each running Windows VM for its PCI device drivers (guest-get-devices),
     through `kubectl exec` in the compute container of its virt-launcher pod. Never fatal: a failure
     is a partial error and a reason for that VM; a Forbidden on the first call of a namespace stops
-    only that namespace (another namespace, for instance with its own RoleBinding, is still tried)."""
+    only that namespace (another namespace, for instance with its own RoleBinding, is still tried).
+    progress(done, total) is called each time VMs are done (a forbidden namespace counts all its VMs)."""
     snap.drivers_collection = True
     pods = snap.objects.get("LauncherPod", [])
     targets = []
@@ -265,8 +267,15 @@ def collect_guest_drivers(snap: Snapshot, exec_runner: Callable[[List[str]], str
     for target in targets:
         by_ns.setdefault(target[0][0], []).append(target)
 
+    done = [0]
+
+    def tick(n=1):
+        done[0] += n
+        if progress:
+            progress(done[0], len(targets))
+
     outcomes = {}
-    remaining = []
+    order, remaining = [], []
     for ns, ns_targets in by_ns.items():
         first_target = ns_targets[0]
         first = run(first_target)
@@ -277,16 +286,23 @@ def collect_guest_drivers(snap: Snapshot, exec_runner: Callable[[List[str]], str
                 kind="VirtualMachineInstance", target="%s/%s" % (ns, vm)))
             for key, _ in ns_targets:
                 snap.drivers_reason[key] = REASON_FORBIDDEN
+            tick(len(ns_targets))
             continue
         outcomes[first_target[0]] = first
+        order.append(first_target[0])
+        tick()
         remaining.extend(ns_targets[1:])
 
     if remaining:
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-            for (key, _), outcome in zip(remaining, pool.map(run, remaining)):
-                outcomes[key] = outcome
+            futures = {pool.submit(run, target): target[0] for target in remaining}
+            for future in as_completed(futures):
+                outcomes[futures[future]] = future.result()
+                tick()
+        order.extend(key for key, _ in remaining)
 
-    for key, outcome in outcomes.items():
+    for key in order:
+        outcome = outcomes[key]
         if outcome[0] == "ok":
             snap.drivers[key] = outcome[1]
             continue
@@ -299,11 +315,11 @@ def collect_guest_drivers(snap: Snapshot, exec_runner: Callable[[List[str]], str
 def load_live(kubeconfig: Optional[str] = None, context: Optional[str] = None, guest: bool = True,
               runner: Optional[Callable[[List[str]], str]] = None, timeout: float = 60,
               collect_drivers: bool = False, exec_runner: Optional[Callable[[List[str]], str]] = None,
-              workers: int = EXEC_WORKERS) -> Snapshot:
+              workers: int = EXEC_WORKERS, progress: Optional[Callable[[int, int], None]] = None) -> Snapshot:
     if runner is not None:
         snap = _read(runner, guest)
         if collect_drivers:
-            collect_guest_drivers(snap, exec_runner or runner, workers)
+            collect_guest_drivers(snap, exec_runner or runner, workers, progress)
         return snap
     if not kubeconfig:
         raise ConfigError("a kubeconfig path is required for a live audit")
@@ -312,5 +328,5 @@ def load_live(kubeconfig: Optional[str] = None, context: Optional[str] = None, g
         if collect_drivers:
             exec_timeout = min(timeout, GUEST_EXEC_TIMEOUT_SECONDS)
             collect_guest_drivers(snap, make_runner(kubeconfig, context, cache_dir, exec_timeout, verbs=("exec",)),
-                                  workers)
+                                  workers, progress)
         return snap

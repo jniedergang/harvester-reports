@@ -241,7 +241,8 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
         if not os.path.isfile(kubeconfig):
             raise ConfigError("kubeconfig not found: %s" % kubeconfig)
         notify("read", "reading the cluster through kubectl")
-        snap = load_live(kubeconfig, context, guest=guest, timeout=timeout, collect_drivers=collect_guest_drivers)
+        snap = load_live(kubeconfig, context, guest=guest, timeout=timeout, collect_drivers=collect_guest_drivers,
+                         progress=lambda done, total: notify("drivers", "guest drivers: %d/%d" % (done, total)))
 
     notify("model", "normalising %d VM objects" % len(snap.objects.get("VirtualMachine", [])))
     vms, facts = build_model(snap, cfg)

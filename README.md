@@ -400,8 +400,9 @@ text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
   `{"name", "version", "date", "vendor_id", "device_id", "source"}` and `drivers_reason` says why it
   is empty; entries of a report written before 0.6.0 get `""`/`None` defaults and source `csv`. `config` is `None`
   (defaults), a dict merged over the defaults, or the path of a YAML file. `progress(step,
-  message)` is called with the steps `read`, `model`, `metrics` (only with `prometheus_url`),
-  `rules` and `done`; an exception raised by it stops the audit. `timeout` (seconds) applies to
+  message)` is called with the steps `read`, `drivers` (only with `collect_guest_drivers`, once per
+  VM queried, message `guest drivers: <done>/<total>`), `model`, `metrics` (only with
+  `prometheus_url`), `rules` and `done`; an exception raised by it stops the audit. `timeout` (seconds) applies to
   each kubectl call and to each Prometheus query. In live mode, `kubectl` is always run with a
   minimal environment (only `PATH` and a private temporary `HOME`) and an explicit
   `--kubeconfig <path>`: a kubeconfig whose `exec` credential plugin needs other environment

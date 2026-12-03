@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 import warnings
 from typing import List, Optional
@@ -48,6 +49,33 @@ def write_reports(out_dir: str, result: AuditResult) -> None:
             fh.write(text)
 
 
+class DriverProgress:
+    """Progress of --collect-guest-drivers on stderr: one line updated in place on a terminal, one
+    line every 10 % otherwise (a log file or a CI job). Other audit steps are not printed."""
+
+    COUNTS = re.compile(r"(\d+)/(\d+)")
+
+    def __init__(self, stream=None, tty=None):
+        self.stream = stream if stream is not None else sys.stderr
+        self.tty = self.stream.isatty() if tty is None else tty
+        self.decile = 0
+
+    def __call__(self, step: str, message: str) -> None:
+        m = self.COUNTS.search(message) if step == "drivers" else None
+        if not m:
+            return
+        done, total = int(m.group(1)), int(m.group(2))
+        if self.tty:
+            self.stream.write("\r" + message + ("\n" if done >= total else ""))
+        else:
+            decile = done * 10 // max(total, 1)
+            if decile <= self.decile and done < total:
+                return
+            self.decile = decile
+            self.stream.write(message + "\n")
+        self.stream.flush()
+
+
 def _read_text(path: str, what: str) -> str:
     try:
         with open(path, encoding="utf-8") as fh:
@@ -63,7 +91,8 @@ def _audit(args) -> int:
         result = audit(kubeconfig=args.kubeconfig, bundle=args.bundle, cluster_name=args.cluster_name,
                        config=args.config, context=args.context, guest=not args.no_guest,
                        drivers_csv=args.drivers_csv, prometheus_url=args.prometheus, prometheus_token=token,
-                       window=args.window, collect_guest_drivers=args.collect_guest_drivers)
+                       window=args.window, collect_guest_drivers=args.collect_guest_drivers,
+                       progress=DriverProgress())
     for w in caught:
         print("warning: %s" % w.message, file=sys.stderr)
     write_reports(args.out, result)
