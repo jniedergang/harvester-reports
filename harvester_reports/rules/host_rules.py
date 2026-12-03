@@ -921,7 +921,8 @@ HOST_RULES = [
           [HV_TROUBLESHOOT], _kernel_errors),
     _rule("HOST-NTP", "Host clock not synchronised", "warning",
           "An unsynchronised host clock drifts, and a VM's clock is set from its host after every live migration; "
-          "certificates and etcd suffer too.",
+          "certificates and etcd suffer too. The node-exporter offset is the kernel's pending adjustment "
+          "(node_timex_offset_seconds), not the offset from the NTP server.",
           "Set the ntp-servers setting and check that every host reaches the servers (timedatectl, chronyc).",
           [CHRONY, HV_ADVANCED], _ntp),
 ]

@@ -42,6 +42,30 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   with the first audit.
 - Partial error codes `host_files_unreadable`, `host_files_unsafe`, `host_files_too_large`,
   `host_files_no_match`.
+- Host file reading is bounded against hostile or oversized bundles: kernel logs are read only
+  from regular files (symlinks, FIFOs and devices skipped), up to their recorded size, with a line
+  cut every 1 MiB without newline; a supportconfig archive stops after 32 GiB decompressed; GNU
+  long name / long link and pax (path, size) headers are applied and negative sizes refused; a
+  file above its cap is skipped (`host_files_too_large`) instead of dropping the host's
+  supportconfig. A kernel log above 512 MiB is reported, and when the current `kernel.log` was not
+  read `HOST-KERNEL-ERRORS`, `HOST-DISK-ERRORS` and `HOST-CLOCKSOURCE` are not evaluable instead
+  of passing on rotated logs.
+- `HOST-MULTIPATH-PROFILE` reads `/etc/multipath/conf.d/*.conf` drop-ins after
+  `/etc/multipath.conf`, as multipathd does.
+- `HOST-RESERVED-LOW` uses the tiered kube-reserved formula of GKE and AKS (configuration keys
+  `host_reserved_tiers`, `host_reserved_above_percent`; `host_reserved_min_percent` is now a flat
+  override, 0 by default). `HOST-DISK-ERRORS` grades by evidence (new key
+  `host_disk_io_error_lines_warn`). `HOST-POWER-PROFILE` reads the cpupower driver and both idle
+  state formats, and no longer reports powersave under `intel_pstate` alone.
+- `HOST-CPU-MISMATCH` compares only nodes labelled `kubevirt.io/schedulable=true` and treats an
+  empty CPU model label list as unknown (no false critical on witness nodes); bundle hosts that
+  match no node of the cluster are left out of every comparison between hosts; an empty iSCSI
+  InitiatorName is a finding.
+- Bundle hosts are read by three workers (`HARVESTER_REPORTS_NODE_WORKERS`), nested node zips one
+  per worker, archive data released after parsing: a seven-node bundle (638 MB of node zips)
+  audits in about 15.5 s with a 400 MB peak, from 18.0 s and 621 MB.
+- JSON: hosts gain `kernel_log_incomplete`, `cpufreq_driver`, `kubevirt_schedulable` and
+  `in_cluster` (additive).
 
 ### Changed
 

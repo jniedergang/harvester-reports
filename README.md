@@ -271,17 +271,30 @@ captured:
 - **Support bundle host files**: for each collected node, its supportconfig archive
   (`nodes/<host>/scc/scc_supportconfig_*.txz`: lscpu and NUMA, kernel command line, meminfo,
   transparent and static huge pages, swap, lsblk with model and scheduler, SMART health, iSCSI
-  initiator, sessions and timeouts, `/etc/multipath.conf`, timedatectl, Harvester release), the
+  initiator, sessions and timeouts, `/etc/multipath.conf` merged with its
+  `/etc/multipath/conf.d/*.conf` drop-ins in name order as multipathd does, cpupower governor,
+  driver and idle states when present, timedatectl, Harvester release), the
   names of its OEM files (`configs/oem/*.yaml`, classified as multipath, udev, iSCSI, NVMe...),
   its kubelet reserved arguments and its kernel logs (`logs/kernel.log*`: machine checks, lockups,
   hung tasks, OOM kills, I/O errors, "beyond end of device", clocksource). The archive is read in
-  memory, never extracted: member names with an absolute path or `..` are refused, sizes are
-  capped, and only the files the rules need are kept (a multi-gigabyte `boot.txt` is skipped
-  unread). Node secrets (`harvester.config`, tokens) are never read; OEM files are reduced to
-  their name and categories.
+  memory, never extracted: member names with an absolute path or `..` are refused, GNU long name
+  and pax headers are applied, sizes are capped (a kept file above 96 MiB is skipped, an archive
+  stops after 32 GiB decompressed, keeping what was read, with a `host_files_too_large` error),
+  and only the files the rules need are kept (a multi-gigabyte `boot.txt` is skipped unread).
+  Kernel logs are read up to the size recorded when the bundle was listed, only from regular files
+  (a symlink, FIFO or device is skipped with `host_files_unsafe`), in blocks; a log above 512 MiB
+  is skipped with `host_files_too_large`, and when the current `kernel.log` was not read the
+  kernel log rules are not evaluable rather than passing on the rotated logs alone. Nodes are read
+  by three worker threads (`HARVESTER_REPORTS_NODE_WORKERS` changes it), each holding one archive
+  or nested node zip at a time. Node secrets (`harvester.config`, tokens) are never read; OEM
+  files are reduced to their name and categories.
 - **Prometheus node-exporter** (`--prometheus`): interface MTU, speed, carrier, error and drop
   rates, bond members, time synchronisation and offset, CPU frequency governor, swap, disk
-  latency. A series is matched to a node by `node_uname_info`, a node label or the node IP.
+  latency. A series is matched to a node by `node_uname_info`, a node label or the node IP. The
+  offset is `node_timex_offset_seconds`, the kernel's pending clock adjustment (the `offset` of
+  `adjtimex`): the correction the kernel is still slewing in, not the offset from the NTP server
+  (`chronyc tracking` gives that). A large value still means the clock is far from where the
+  time daemon wants it.
 
 A bundle alone gives the API objects and the host files as captured; for the current state, give
 it together with a live audit (the API and Prometheus for the current state, the bundle for the
@@ -294,7 +307,18 @@ harvester-reports audit --kubeconfig ./audit.yaml --bundle supportbundle_xxx.zip
 
 A check whose data is missing for a host is "not evaluable", with the missing source named (no
 bundle given, node not collected in the bundle, section absent from the supportconfig, no
-node-exporter series); a host out of a rule's scope (no iSCSI, no SAN, no running VM) passes.
+node-exporter series); a host out of a rule's scope (no iSCSI, no SAN, no running VM, a witness
+node without the `kubevirt.io/schedulable=true` label for `HOST-CPU-MISMATCH`) passes. A host of
+the bundle that matches no node of the cluster (removed or renamed since the capture) is shown,
+but left out of the rules that compare hosts (not evaluable there).
+`HOST-RESERVED-LOW` compares capacity minus allocatable memory with the kube-reserved memory that
+managed Kubernetes services size by tiers ([GKE](https://cloud.google.com/kubernetes-engine/docs/concepts/plan-node-sizes#memory_reservations),
+AKS): 25 % of the first 4 GiB, 20 % of the next 4 GiB, 10 % of the next 8 GiB, 6 % of the next
+112 GiB and 2 % above 128 GiB (about 27 GiB for 1 TiB; `host_reserved_tiers`,
+`host_reserved_above_percent`, or a flat `host_reserved_min_percent`). `HOST-DISK-ERRORS` is
+information for a few I/O error lines, a warning from `host_disk_io_error_lines_warn` lines (100)
+or any "beyond end of device", critical for a failing SMART health. `HOST-POWER-PROFILE` does not
+report the powersave governor under `intel_pstate`, its normal mode.
 Thresholds are configuration keys (`host_*` and `longhorn_disk_min_available_percentage` in
 `examples/config.yaml`). `HOST-MULTIPATH-PROFILE` compares the multipath device section with the
 published values of the storage vendor (first profile: Pure Storage / Everpure FlashArray, from
@@ -686,8 +710,8 @@ Partial errors (the audit goes on, the affected rules become "not evaluable") ar
 | `guest_drivers_failed` | the guest agent of one VM did not return its device drivers (`collect_guest_drivers`) |
 | `exec_forbidden` | `pods/exec` is not granted: guest driver collection stopped after the first attempt |
 | `host_files_unreadable` | a node archive, supportconfig archive or kernel log of the bundle could not be read (target: the host) |
-| `host_files_unsafe` | an archive member with an absolute path or `..` was refused |
-| `host_files_too_large` | a node archive or file above its size cap was skipped |
+| `host_files_unsafe` | an archive member with an absolute path or `..` was refused, or a host file of a bundle directory is not a regular file (symlink, FIFO, device) |
+| `host_files_too_large` | a node archive or file above its size cap was skipped, or a supportconfig archive stopped at its member count or decompressed-size budget (what was read is kept) |
 | `host_files_no_match` | with a kubeconfig and a bundle, no node of the cluster matches a host of the bundle |
 
 Stability: the names and signatures above, the `to_dict` layout and the error codes follow

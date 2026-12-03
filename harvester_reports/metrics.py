@@ -71,6 +71,8 @@ HOST_QUERIES = {
     "bond_active": "node_bonding_active",
     "bond_slaves": "node_bonding_slaves",
     "timex_sync": "node_timex_sync_status",
+    # the kernel's pending clock adjustment (adjtimex offset), not the offset from the NTP server:
+    # what the time daemon is still slewing in; chronyc tracking gives the server offset
     "timex_offset": "node_timex_offset_seconds",
     "governor": "count by (instance, governor) (node_cpu_scaling_governor == 1)",
     "frequency": "avg by (instance) (node_cpu_scaling_frequency_hertz)",
