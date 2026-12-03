@@ -25,6 +25,15 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 - Merged reports get a cluster selector that filters every tab.
 - The open tab, cluster and VM are kept in the address (`#tab=vms&vm=<namespace>/<name>`): links
   can be shared and the back button works.
+- `harvester-reports access create | check | remove`: sets up the read-only audit account from an
+  administrator kubeconfig (plan, confirmation, `--yes` required without a terminal), with
+  `--guest-drivers` the exec RoleBinding in every namespace that has VMs, writes `audit.yaml`
+  (mode 0600, token never printed nor on a command line) and checks every right the audit needs
+  (`auth can-i` per kind, `--subresource=exec` per VM namespace, `get secrets` must be `no`, token
+  expiry); `remove` deletes everything, idempotent. A Rancher proxy URL is refused without
+  `--server https://<VIP>:6443`. Field feedback: the manual steps were adapted wrongly (RoleBindings
+  without their ClusterRole, a wrong exec check, a role older than 0.4.0). The Collection tab
+  hints and the QUICKSTART now use these commands; the manual steps stay documented.
 - `--collect-guest-drivers` shows its progress on stderr (`guest drivers: 57/190`), in place on a
   terminal, one line every 10 % otherwise; the library reports it as the `drivers` step of the
   `progress` callback.

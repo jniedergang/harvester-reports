@@ -98,6 +98,10 @@ def test_collection_tab_lists_kinds_and_the_rbac_hints(hostile):
     assert "auth can-i list settings.harvesterhci.io -A" in col
     assert "examples/rbac-guest-drivers.yaml" in col
     assert "auth can-i create pods --subresource=exec -n " in col
+    # the access assistant does the same in one command
+    assert "harvester-reports access create --admin-kubeconfig" in col
+    assert "--guest-drivers" in col
+    assert "harvester-reports access check --kubeconfig ./audit.yaml" in col
     assert "Guest agent" in col
 
 

@@ -474,15 +474,21 @@ def _collection_block(c, vm_items) -> str:
     if forbidden:
         resources = dict(KINDS)
         out.append("<div class='hint'><p><b>Permission denied on %s.</b> The read-only role is missing or older than "
-                   "this version (each version may read new kinds). Re-apply it, then check each kind with the audit "
-                   "kubeconfig:</p><pre>kubectl apply -f examples/rbac-readonly.yaml\n%s</pre></div>" % (
+                   "this version (each version may read new kinds). Re-create it and check it with the access "
+                   "assistant:</p><pre>harvester-reports access create --admin-kubeconfig ./admin.yaml\n"
+                   "harvester-reports access check --kubeconfig ./audit.yaml</pre><p>Or by hand: re-apply the role, "
+                   "then check each kind with the audit kubeconfig:</p>"
+                   "<pre>kubectl apply -f examples/rbac-readonly.yaml\n%s</pre></div>" % (
                        ", ".join(e(k) for k in forbidden),
                        "\n".join("kubectl --kubeconfig ./audit.yaml auth can-i list %s -A" % e(resources[k])
                                  for k in forbidden)))
     exec_ns = sorted({_exec_namespace(x) for x in c.errors if x.get("code") == "exec_forbidden"})
     if exec_ns:
         out.append("<div class='hint'><p><b>Exec forbidden in %s.</b> Guest driver collection needs "
-                   "<code>create</code> on <code>pods/exec</code> in each VM namespace: apply "
+                   "<code>create</code> on <code>pods/exec</code> in each VM namespace. The access assistant creates "
+                   "the ClusterRole and one RoleBinding per VM namespace, then checks them:</p>"
+                   "<pre>harvester-reports access create --admin-kubeconfig ./admin.yaml --guest-drivers\n"
+                   "harvester-reports access check --kubeconfig ./audit.yaml --guest-drivers</pre><p>Or by hand: apply "
                    "<code>examples/rbac-guest-drivers.yaml</code> (it creates the ClusterRole), add its RoleBinding in "
                    "each namespace, then check:</p><pre>kubectl apply -f examples/rbac-guest-drivers.yaml\n%s</pre></div>"
                    % (_plural(len(exec_ns), "namespace"), "\n".join(

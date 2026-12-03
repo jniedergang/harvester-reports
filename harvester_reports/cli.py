@@ -36,7 +36,34 @@ def parser() -> argparse.ArgumentParser:
     m = sub.add_parser("merge", help="combine report.json files of several clusters into one report")
     m.add_argument("reports", nargs="+", help="report.json files written by audit (or merge)")
     m.add_argument("--out", required=True, help="output directory")
+    _access_parser(sub)
     return p
+
+
+def _access_parser(sub) -> None:
+    ac = sub.add_parser("access", help="create, check or remove the read-only audit account")
+    asub = ac.add_subparsers(dest="access_command", required=True)
+    c = asub.add_parser("create", help="create the audit account and write its kubeconfig (administrator kubeconfig)")
+    c.add_argument("--admin-kubeconfig", required=True, help="administrator kubeconfig of the cluster (explicit path)")
+    c.add_argument("--context", help="context of the administrator kubeconfig")
+    c.add_argument("--namespace", default="default", help="namespace of the ServiceAccount (default: default)")
+    c.add_argument("--duration", default="24h", help="token lifetime, e.g. 24h (the API server may cap it)")
+    c.add_argument("--guest-drivers", action="store_true",
+                   help="also grant exec for --collect-guest-drivers: one RoleBinding per namespace that has VMs")
+    c.add_argument("--server", help="API server for the audit kubeconfig, e.g. https://<cluster VIP>:6443 "
+                                    "(required when the administrator kubeconfig goes through Rancher)")
+    c.add_argument("--certificate-authority", help="CA file of --server (default: the administrator kubeconfig's)")
+    c.add_argument("--out", default="audit.yaml", help="audit kubeconfig to write (default: audit.yaml, mode 0600)")
+    c.add_argument("--yes", action="store_true", help="apply without asking (required without a terminal)")
+    k = asub.add_parser("check", help="check the rights of an audit kubeconfig (read-only)")
+    k.add_argument("--kubeconfig", required=True, help="audit kubeconfig")
+    k.add_argument("--context", help="kubeconfig context")
+    k.add_argument("--guest-drivers", action="store_true", help="also check exec in every namespace that has VMs")
+    r = asub.add_parser("remove", help="delete the audit account, its roles and bindings (administrator kubeconfig)")
+    r.add_argument("--admin-kubeconfig", required=True, help="administrator kubeconfig of the cluster (explicit path)")
+    r.add_argument("--context", help="context of the administrator kubeconfig")
+    r.add_argument("--namespace", default="default", help="namespace of the ServiceAccount (default: default)")
+    r.add_argument("--yes", action="store_true", help="delete without asking (required without a terminal)")
 
 
 def write_reports(out_dir: str, result: AuditResult) -> None:
@@ -124,10 +151,124 @@ def _merge(args) -> int:
     return 0
 
 
+class Refused(Exception):
+    """The operator did not confirm, or could not be asked (no terminal and no --yes)."""
+
+
+def _confirm(args, question: str, stdin=None) -> bool:
+    if args.yes:
+        return True
+    stdin = stdin or sys.stdin
+    if not stdin.isatty():
+        raise Refused("refusing to change the cluster without confirmation: run it in a terminal or add --yes")
+    sys.stdout.write(question + " [y/N] ")
+    sys.stdout.flush()
+    return stdin.readline().strip().lower() in ("y", "yes")
+
+
+def _object(a: dict) -> str:
+    return "%s/%s" % (a["namespace"], a["name"]) if a.get("namespace") else a["name"]
+
+
+def _print_actions(actions) -> None:
+    width = max(len(a["kind"]) for a in actions)
+    for a in actions:
+        print("  %-8s %-*s  %s" % (a["action"], width, a["kind"], _object(a)))
+
+
+def _expiry(expires_at: Optional[str]) -> str:
+    return "expires %s" % expires_at if expires_at else "expiry unknown (not a JWT)"
+
+
+def print_check(check, kubeconfig: str) -> None:
+    print("Rights of %s%s, token %s:" % (kubeconfig, " (%s)" % check.user if check.user else "",
+                                         _expiry(check.expires_at)))
+    for i in check.items:
+        what = "%s %s%s" % (i["verb"], i["resource"], " --subresource=" + i["subresource"] if i["subresource"] else "")
+        status = "ok" if i["ok"] else ("MISSING" if i["expected"] == "yes" else "TOO WIDE")
+        print("  %-8s %-5s %s (%s)" % (status, i["answer"], what,
+                                       "namespace " + i["namespace"] if i["namespace"] else "all namespaces"))
+    for err in check.errors:
+        print("error: " + err, file=sys.stderr)
+    bad = sum(1 for i in check.items if not i["ok"])
+    if check.ok:
+        print("All %d checks passed." % len(check.items))
+    else:
+        print("%d of %d checks failed." % (bad or len(check.errors), len(check.items)))
+
+
+def _access_create(args) -> int:
+    from harvester_reports.access import access_create
+    print("Administrator kubeconfig: %s%s" % (args.admin_kubeconfig, " (context %s)" % args.context
+                                              if args.context else ""))
+
+    def confirm(plan):
+        print("Audit kubeconfig API server: %s" % plan.server)
+        if args.guest_drivers:
+            print("VM namespaces for exec: %s" % (", ".join(plan.vm_namespaces) or "none"))
+        print("Plan:")
+        _print_actions(plan.actions)
+        print("  (token valid %s, file mode 0600)" % args.duration)
+        for w in plan.warnings:
+            print("warning: " + w, file=sys.stderr)
+        return _confirm(args, "Apply this plan?")
+
+    result = access_create(args.admin_kubeconfig, out=args.out, context=args.context, namespace=args.namespace,
+                           duration=args.duration, guest_drivers=args.guest_drivers, server=args.server,
+                           certificate_authority=args.certificate_authority, confirm=confirm)
+    if not result.done:
+        print("Cancelled, nothing changed.")
+        return 2
+    print("Applied:")
+    for a in result.applied:
+        print("  %-10s %s %s" % (a["status"], a["kind"], _object(a)))
+    print("Wrote %s (mode 0600, token %s)." % (result.kubeconfig, _expiry(result.expires_at)))
+    print_check(result.check, result.kubeconfig)
+    if not result.check.ok:
+        return 1
+    print("Next:\n  harvester-reports audit --kubeconfig %s%s --cluster-name <name> --out report-<name>"
+          % (result.kubeconfig, " --collect-guest-drivers" if args.guest_drivers else ""))
+    print("Afterwards: harvester-reports access remove --admin-kubeconfig %s" % args.admin_kubeconfig)
+    return 0
+
+
+def _access_check(args) -> int:
+    from harvester_reports.access import access_check
+    check = access_check(args.kubeconfig, context=args.context, guest_drivers=args.guest_drivers)
+    print_check(check, args.kubeconfig)
+    return 0 if check.ok else 1
+
+
+def _access_remove(args) -> int:
+    from harvester_reports.access import access_remove
+
+    def confirm(actions):
+        print("Plan:")
+        _print_actions(actions)
+        return _confirm(args, "Delete these objects?")
+
+    actions, done = access_remove(args.admin_kubeconfig, context=args.context, namespace=args.namespace,
+                                  confirm=confirm)
+    if not actions:
+        print("Nothing to remove.")
+        return 0
+    if not done:
+        print("Cancelled, nothing changed.")
+        return 2
+    print("Deleted %d objects; the tokens of the ServiceAccount are no longer valid." % len(actions))
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
     try:
+        if args.command == "access":
+            return {"create": _access_create, "check": _access_check,
+                    "remove": _access_remove}[args.access_command](args)
         return _merge(args) if args.command == "merge" else _audit(args)
+    except Refused as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 2
     except HarvesterReportsError as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 1
