@@ -19,7 +19,7 @@ self-contained HTML report, plus JSON and CSV files for scripting.
 More screenshots: [Guest drivers](docs/images/report-drivers.png), [Cluster](docs/images/report-cluster.png),
 [Collection](docs/images/report-collection.png).
 
-See [QUICKSTART.md](QUICKSTART.md) for a five-step walkthrough.
+See [QUICKSTART.md](QUICKSTART.md) for a six-step walkthrough.
 
 ## What it does, and what it never does
 
@@ -28,12 +28,15 @@ It reads a cluster through `kubectl` (live mode) or an offline Harvester support
 and writes the report. Optional inputs (a guest driver CSV, a Prometheus URL) add a few more
 rules; everything else works without them.
 
-It never changes anything on the cluster, never runs a command inside a guest, and never reads
-secrets or configmaps. In live mode every call made to the cluster is a `kubectl get`; any other
+The audit never changes anything on the cluster, never runs a command inside a guest, and never
+reads secrets or configmaps. In live mode every call made to the cluster is a `kubectl get`; any other
 verb is refused by the code before it reaches `kubectl` (see `harvester_reports/sources/live.py`
 and the read-only `ClusterRole` in `examples/rbac-readonly.yaml`). The single, opt-in exception is
 `--collect-guest-drivers` (see [Guest drivers](#guest-drivers)): one fixed, read-only `virsh`
 query to the guest agent per VM, run in the VM's virt-launcher pod, never in the guest OS.
+Only the separate `access create` and `access remove` commands (see
+[Setting up access](#setting-up-access)) write to a cluster, with an administrator kubeconfig
+given explicitly and after a confirmation.
 
 ## Requirements
 
@@ -55,7 +58,59 @@ Two ways to run it:
   PyYAML as well, so `--bundle` and `--config` work out of the box), or install the wheel
   attached to a release (`pip install harvester_reports-X.Y.Z-py3-none-any.whl`).
 
-## Live audit
+## Setting up access
+
+The audit runs with a dedicated, read-only ServiceAccount. `harvester-reports access` sets it up,
+checks it and removes it; it needs an administrator kubeconfig only for `create` and `remove`.
+
+```bash
+harvester-reports access create --admin-kubeconfig ./admin.yaml [--guest-drivers]
+harvester-reports audit --kubeconfig ./audit.yaml --cluster-name prod --out report-prod
+harvester-reports access remove --admin-kubeconfig ./admin.yaml
+```
+
+![access create: plan, objects applied, kubeconfig written and every right checked](docs/images/access-create.png)
+
+- `access create --admin-kubeconfig FILE [--context C] [--namespace default] [--duration 24h]
+  [--guest-drivers] [--server URL] [--certificate-authority FILE] [--out audit.yaml] [--yes]`:
+  reads the administrator kubeconfig (explicit path; `KUBECONFIG` and `~/.kube` are ignored, as in
+  the audit), prints the API server and the plan (each object created or updated, the namespaces
+  that get an exec RoleBinding) and asks for confirmation. Without a terminal it refuses unless
+  `--yes` is given. It then applies the objects of `examples/rbac-readonly.yaml` (plus, with
+  `--guest-drivers`, the ClusterRole of `examples/rbac-guest-drivers.yaml` and its RoleBinding in
+  every namespace that has VMs; the manifests are embedded in the tool and a test keeps them
+  identical to the example files), reports `created` / `configured` / `unchanged` per object,
+  creates a token (`kubectl create token`), writes the kubeconfig (mode 0600, written atomically)
+  and runs `access check` on it. The token is read from kubectl's output and written by Python:
+  it never appears on a command line, in the output or in an error message.
+- An administrator kubeconfig that goes through Rancher (`/k8s/clusters/` in the URL) is refused
+  without `--server https://<cluster VIP>:6443`: the Rancher proxy authenticates Rancher users and
+  may not accept a ServiceAccount token. The CA comes from the administrator kubeconfig, or from
+  `--certificate-authority` (`certificate-authority-data` of `/etc/rancher/rke2/rke2.yaml` on a
+  control-plane node).
+- `access check --kubeconfig FILE [--context C] [--guest-drivers]` (read-only): `kubectl auth
+  can-i list` for every kind the audit reads (all namespaces), `get` on the `guestosinfo`
+  subresource, `create pods --subresource=exec` in each VM namespace with `--guest-drivers` (the
+  form `create pods/exec` would check a pod named `exec`), and `get secrets`, which must answer
+  `no`; plus the identity (`kubectl auth whoami`, when the server supports it) and the token expiry
+  read from the token itself (JWT `exp`, the API server may shorten the requested duration).
+- `access remove --admin-kubeconfig FILE [--context C] [--namespace default] [--yes]`: deletes
+  the exec RoleBindings in every namespace, the two ClusterRoles, the ClusterRoleBinding and the
+  ServiceAccount (its tokens stop working), after the same plan and confirmation. Running it
+  again is harmless.
+- Exit codes: 0 done and every check passed; 1 an error, or a check failed (`create` still writes
+  the kubeconfig and prints which right is missing); 2 a usage error, or the confirmation was
+  refused (no terminal without `--yes`, or not answered `y`).
+
+The administrator runner accepts only the calls these commands need: `kubectl apply` of the
+embedded objects, `create token` for the audit ServiceAccount, `delete` of the objects listed
+above, and reads. The library exposes the same steps as `access_create`, `access_check` and
+`access_remove` in `harvester_reports.access` (structured results, `confirm` callback); they are
+not part of the stable API yet.
+
+### By hand
+
+The same account without the tool, with the administrator kubeconfig as `KUBECONFIG`:
 
 ```bash
 kubectl apply -f examples/rbac-readonly.yaml
@@ -70,7 +125,12 @@ kubectl --kubeconfig ./audit.yaml config set-cluster cluster \
 kubectl --kubeconfig ./audit.yaml config set-credentials harvester-reports --token="$TOKEN"
 kubectl --kubeconfig ./audit.yaml config set-context audit --cluster=cluster --user=harvester-reports
 kubectl --kubeconfig ./audit.yaml config use-context audit
+unset TOKEN; rm -f ca.crt; chmod 600 audit.yaml
+```
 
+## Live audit
+
+```bash
 harvester-reports audit --kubeconfig ./audit.yaml --cluster-name prod --out report-prod
 ```
 
@@ -99,7 +159,8 @@ fleet, at the cost of the guest OS name when the VMI status does not already car
 ### Guest drivers
 
 ```bash
-kubectl apply -f examples/rbac-guest-drivers.yaml   # in addition to rbac-readonly.yaml
+harvester-reports access create --admin-kubeconfig ./admin.yaml --guest-drivers
+# or by hand: kubectl apply -f examples/rbac-guest-drivers.yaml, plus its RoleBinding per namespace
 harvester-reports audit --kubeconfig ./audit.yaml --collect-guest-drivers --cluster-name prod --out report-prod
 ```
 
@@ -219,8 +280,9 @@ six tabs:
 - **Cluster**: nodes (capacity, allocatable, OS image, kernel, labels of interest), the settings
   read and the networks (network attachment definitions, VLAN configs, cluster networks).
 - **Collection**: per kind, whether it was read, forbidden, absent or failed, with the message;
-  for a `Forbidden` the RBAC fix (re-apply `examples/rbac-readonly.yaml`, or the guest-drivers
-  RoleBinding per namespace) and the `kubectl auth can-i` command to check it; guest agent
+  for a `Forbidden` the RBAC fix (`access create`, with `--guest-drivers` for exec, or by hand
+  re-apply `examples/rbac-readonly.yaml` or the guest-drivers RoleBinding per namespace) and the
+  command to check it (`access check`, or `kubectl auth can-i`); guest agent
   coverage and the guest driver collection errors per namespace.
 
 Every table sorts by clicking a column header (numbers, quantities and versions compare as such,

@@ -1,7 +1,8 @@
 # Quickstart
 
 Six steps to a first report. Steps 3 and 6 need an administrator kubeconfig of the cluster (to
-create and remove a dedicated read-only account); the audit itself runs with that account.
+create and remove a dedicated read-only account, with `harvester-reports access`); the audit
+itself runs with that account and changes nothing.
 
 ## 1. Check the prerequisites
 
@@ -34,6 +35,46 @@ pin them. From a clone, `scripts/build-pyz.sh` writes `dist/harvester-reports.py
 
 ## 3. Create the read-only account and its kubeconfig
 
+One command, with the administrator kubeconfig (it is read only by this command and never used
+by the audit):
+
+```bash
+python3 harvester-reports.pyz access create --admin-kubeconfig ./admin.yaml
+```
+
+It shows the API server and the plan (ServiceAccount, read-only ClusterRole and its binding,
+created or updated), asks for confirmation (`--yes` to skip it in a script; without a terminal
+and without `--yes` it refuses), applies the same objects as `examples/rbac-readonly.yaml`,
+writes `audit.yaml` (mode 0600, a 24-hour token, never printed) and checks every right the audit
+needs (each kind it reads, the guest OS info, and `get secrets`, which must be `no`). Exit code 0
+when every check passes. Options: `--duration 8h`, `--namespace` for the ServiceAccount,
+`--out FILE`, `--context`.
+
+If the administrator kubeconfig goes through Rancher (`.../k8s/clusters/...`), the command stops:
+the Rancher proxy authenticates Rancher users and may refuse the ServiceAccount token. Give the
+cluster API instead, with its CA if it differs from the one of the administrator kubeconfig
+(`certificate-authority-data` in `/etc/rancher/rke2/rke2.yaml` on a control-plane node):
+
+```bash
+python3 harvester-reports.pyz access create --admin-kubeconfig ./admin.yaml \
+  --server https://<cluster VIP>:6443 --certificate-authority ./ca.crt
+```
+
+Check an existing audit kubeconfig at any time (read-only, also prints when its token expires):
+
+```bash
+python3 harvester-reports.pyz access check --kubeconfig ./audit.yaml
+```
+
+After upgrading the tool, run `access create` again: new versions may read new kinds (0.4.0
+added migrations, PVCs, StorageClasses, backups, VLAN configs, Longhorn and the virt-launcher
+pods), and an older role answers `Forbidden` for them; `access check` shows which.
+
+A missing permission does not stop the audit: the rules that need it are reported as "not
+evaluable" and the report's Collection tab lists what could not be read.
+
+### 3b. Alternative: by hand with kubectl
+
 Run this with the administrator kubeconfig (`export KUBECONFIG=./admin.yaml`).
 `examples/rbac-readonly.yaml` can be applied as-is (get and list only, no Secrets, no
 ConfigMaps); only change the ServiceAccount namespace (`default`) if your policy requires another
@@ -56,12 +97,9 @@ kubectl --kubeconfig ./audit.yaml config use-context audit
 unset TOKEN; rm -f ca.crt; chmod 600 audit.yaml
 ```
 
-If `SERVER` is a Rancher URL (`.../k8s/clusters/...`), the administrator kubeconfig goes
-through the Rancher proxy, which authenticates Rancher users and may refuse the ServiceAccount
-token. Use the cluster API instead: `SERVER=https://<cluster VIP>:6443`, with the CA found in
-`/etc/rancher/rke2/rke2.yaml` on a control-plane node (`certificate-authority-data`).
-
-Check the account before auditing (every line should say `yes`, the last one `no`):
+If `SERVER` is a Rancher URL, use `SERVER=https://<cluster VIP>:6443` with the CA from
+`/etc/rancher/rke2/rke2.yaml` as explained above. Check the account (every line should say
+`yes`, the last one `no`), or run `access check`:
 
 ```bash
 for r in virtualmachines.kubevirt.io virtualmachineinstances.kubevirt.io nodes pods \
@@ -71,12 +109,7 @@ done
 kubectl --kubeconfig ./audit.yaml auth can-i get secrets -A   # no: the account reads no secret
 ```
 
-After upgrading the tool, apply `examples/rbac-readonly.yaml` again: new versions may read new
-kinds (0.4.0 added migrations, PVCs, StorageClasses, backups, VLAN configs, Longhorn and the
-virt-launcher pods), and an older role answers `Forbidden` for them.
-
-A missing permission does not stop the audit: the rules that need it are reported as "not
-evaluable" and the report header lists what could not be read.
+After upgrading the tool, apply `examples/rbac-readonly.yaml` again.
 
 ## 4. Run the audit
 
@@ -90,8 +123,22 @@ python3 harvester-reports.pyz audit --kubeconfig ./audit.yaml --cluster-name pro
 
 `--collect-guest-drivers` asks the guest agent of each running Windows VM for its driver list
 (see [README.md](README.md#guest-drivers)). It needs exec in the namespaces of the VMs, on top of
-the read-only role. `examples/rbac-guest-drivers.yaml` grants it in `default` only: **adapt it**
-by creating the same RoleBinding in every namespace that has VMs (administrator kubeconfig):
+the read-only role. `access create --guest-drivers` adds it: the exec ClusterRole of
+`examples/rbac-guest-drivers.yaml` and one RoleBinding in each namespace that has VMs (listed in
+the plan), then checks exec in each of them:
+
+```bash
+python3 harvester-reports.pyz access create --admin-kubeconfig ./admin.yaml --guest-drivers
+
+python3 harvester-reports.pyz audit --kubeconfig ./audit.yaml --collect-guest-drivers \
+  --cluster-name prod --out report-prod
+```
+
+VMs created later in a new namespace: run `access create --guest-drivers` again (it only adds
+what is missing). Without the binding the audit still runs: one warning per namespace without
+exec, no driver data there.
+
+By hand instead (administrator kubeconfig):
 
 ```bash
 kubectl apply -f examples/rbac-guest-drivers.yaml
@@ -102,13 +149,7 @@ for ns in $(kubectl get vm -A -o jsonpath='{range .items[*]}{.metadata.namespace
     --dry-run=client -o yaml | kubectl apply -f -
 done
 kubectl --kubeconfig ./audit.yaml auth can-i create pods --subresource=exec -n <a VM namespace>   # yes
-
-python3 harvester-reports.pyz audit --kubeconfig ./audit.yaml --collect-guest-drivers \
-  --cluster-name prod --out report-prod
 ```
-
-Without the binding the audit still runs: one warning per namespace without exec, no driver data
-there.
 
 If `auth can-i` answers `no - RBAC: clusterrole ... "harvester-reports-guest-drivers" not found`,
 the RoleBindings exist but the role does not: run the `kubectl apply` above with the
@@ -151,6 +192,18 @@ Audited several clusters? `python3 harvester-reports.pyz merge report-prod/repor
 With the administrator kubeconfig, once the audits are done:
 
 ```bash
+python3 harvester-reports.pyz access remove --admin-kubeconfig ./admin.yaml
+rm -f audit.yaml
+```
+
+It lists what it will delete (the exec RoleBindings in every namespace, the two ClusterRoles,
+the ClusterRoleBinding and the ServiceAccount, whose deletion invalidates its tokens), asks for
+confirmation (`--yes` in a script) and can be run again safely. The token also expires by itself
+(24 hours by default).
+
+By hand instead:
+
+```bash
 for ns in $(kubectl get rolebinding -A --field-selector metadata.name=harvester-reports-guest-drivers \
             -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}'); do
   kubectl -n "$ns" delete rolebinding harvester-reports-guest-drivers
@@ -158,5 +211,3 @@ done
 kubectl delete -f examples/rbac-guest-drivers.yaml -f examples/rbac-readonly.yaml --ignore-not-found
 rm -f audit.yaml
 ```
-
-The token also expires by itself (24 hours above).
