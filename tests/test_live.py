@@ -174,3 +174,14 @@ def test_stderr_lines_with_password_bearer_secret_are_redacted(monkeypatch, tmp_
     assert "hunter2" not in msg and "xyz.abc" not in msg and "s3cr3t" not in msg
     for word in ("password", "bearer", "secret"):
         assert word not in msg.lower()
+
+
+def test_host_analysis_kinds_are_read_and_optional():
+    lh_node = {"metadata": {"name": "n1"}, "spec": {"disks": {}}}
+    responses = {"get nodes.longhorn.io": {"items": [lh_node]},
+                 "get vlanstatuses.network.harvesterhci.io": KubectlError(
+                     'error: the server doesn\'t have a resource type "vlanstatuses"'),
+                 "get nodes": {"items": []}}
+    snap = load_live(guest=False, runner=fake_runner_factory(responses, []))
+    assert snap.objects["LonghornNode"] == [lh_node]
+    assert "VlanStatus" not in snap.collected and not [e for e in snap.errors if e.get("kind") == "VlanStatus"]

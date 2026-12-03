@@ -42,6 +42,7 @@ KINDS = (
     ("VirtualMachineBackup", "virtualmachinebackups.harvesterhci.io"), ("LonghornVolume", "volumes.longhorn.io"),
     ("LonghornSetting", "settings.longhorn.io"), ("VlanConfig", "vlanconfigs.network.harvesterhci.io"),
     ("ClusterNetwork", "clusternetworks.network.harvesterhci.io"), ("LauncherPod", "pods"),
+    ("LonghornNode", "nodes.longhorn.io"), ("VlanStatus", "vlanstatuses.network.harvesterhci.io"),
 )
 LONG_COLUMNS = ("os_name", "cpu_model", "drivers")  # cut with an ellipsis, full text in the title
 DRIVER_ERRORS = ("exec_forbidden", "guest_drivers_failed")

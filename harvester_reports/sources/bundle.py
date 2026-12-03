@@ -26,6 +26,9 @@ FILES = {
     ("vlanconfigs.yaml", "network.harvesterhci.io"): "VlanConfig",
     ("clusternetworks.yaml", "network.harvesterhci.io"): "ClusterNetwork",
     ("pods.yaml", "v1"): "LauncherPod",
+    # 0.8.0: host analysis
+    ("nodes.yaml", "longhorn.io"): "LonghornNode",
+    ("vlanstatuses.yaml", "network.harvesterhci.io"): "VlanStatus",
 }
 FILE_NAMES = {name for name, _ in FILES}
 STAMP_RE = re.compile(r"(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)Z")
@@ -178,7 +181,8 @@ def _zip_groups(names):
     return groups
 
 
-def load_bundle(path: str) -> Snapshot:
+def load_bundle(path: str, host_files: bool = True) -> Snapshot:
+    """The Kubernetes objects of a bundle, and (host_files) the host files of each node."""
     if not os.path.exists(path):
         raise SourceError("bundle not found: %s" % path, code="bundle_no_yamls")
     if zipfile.is_zipfile(path):
@@ -191,5 +195,35 @@ def load_bundle(path: str) -> Snapshot:
                             or (os.path.basename(member) == METADATA and member.count("/") <= 1)):
                         zf.extract(member, tmp)
             stamp = next((n for n in names if STAMP_RE.search(n)), None) or os.path.basename(path)
-            return _load_dir(tmp, groups=_zip_groups(names), stamp_source=stamp)
-    return _load_dir(path)
+            snap = _load_dir(tmp, groups=_zip_groups(names), stamp_source=stamp)
+    else:
+        snap = _load_dir(path)
+    if host_files:
+        attach_host_files(snap, path, snap.collected_at)
+    return snap
+
+
+def bundle_time(path: str):
+    """Capture time of a bundle (its name, else metadata.yaml), without reading its objects."""
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as zf:
+            names = zf.namelist()
+            stamp = next((n for n in names if STAMP_RE.search(n)), None)
+            if stamp or _collected_at(path):
+                return _collected_at(stamp or path)
+            meta = next((n for n in names if os.path.basename(n) == METADATA and n.count("/") <= 1), None)
+            if meta:
+                m = CREATED_RE.search(zf.read(meta)[:65536].decode("utf-8", "replace"))
+                return m.group(1) + "Z" if m else None
+        return None
+    yamls = _find_yamls(path)
+    return _collected_at(yamls or path) or (_metadata_time(yamls) if yamls else None)
+
+
+def attach_host_files(snap: Snapshot, path: str, capture=None) -> None:
+    """Read the host files of every node of a bundle into the snapshot (live + bundle combined
+    mode calls this on a live snapshot); partial errors are added to the snapshot errors."""
+    from harvester_reports.sources.nodes import load_bundle_hosts
+    hosts, errors = load_bundle_hosts(path, capture)
+    snap.host_files, snap.host_files_at, snap.host_files_read = hosts, capture, True
+    snap.errors.extend(errors)

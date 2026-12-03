@@ -1,0 +1,894 @@
+"""Host data of a support bundle: the supportconfig archive, OEM files and kernel logs of each node.
+
+Everything is read in memory and read-only: a supportconfig archive (.txz) is streamed with
+tarfile, nothing is ever extracted to disk, member names that are absolute or contain ".." are
+refused, and sizes are capped (a nested node zip, an archive, a member, a kernel log). Only the
+files the host rules need are kept, and only their needed sections are parsed (lazily, by their
+`# <command or file>` header). Secrets of the node configuration (harvester.config, tokens) are
+never read: OEM files are reduced to their name and the categories of what they configure.
+"""
+import io
+import lzma
+import os
+import re
+import tarfile
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
+
+from harvester_reports.errors import make_error
+
+# supportconfig files the host rules read; every other member of the archive is skipped unread
+WANTED = ("basic-environment.txt", "hardware.txt", "memory.txt", "fs-diskio.txt", "fs-iscsi.txt",
+          "fs-smartmon.txt", "systemd.txt", "etc.txt")
+MAX_NODE_ZIP = 1024 * 1024 * 1024  # a node zip read from inside a zipped bundle
+MAX_ARCHIVE = 512 * 1024 * 1024  # a compressed supportconfig archive
+MAX_MEMBER = 96 * 1024 * 1024  # one kept supportconfig file, uncompressed
+MAX_MEMBERS = 20000
+MAX_KERNEL_LOG = 512 * 1024 * 1024  # each kernel.log* file
+MAX_SMALL = 1024 * 1024  # an OEM or configuration file
+WORKERS = 8
+HEADER_RE = re.compile(r"^#==\[ [^\]]* \]=*#\s*$")
+SCC_RE = re.compile(r"(^|/)scc_supportconfig_[^/]*\.(txz|tar\.xz)$")
+KERNEL_LOG_RE = re.compile(r"(^|/)logs/kernel\.log(\.\d+)?$")
+OEM_RE = re.compile(r"(^|/)configs/oem/([^/]+\.ya?ml)$")
+RESERVED_RE = re.compile(r"(^|/)configs/etc/rancher/rke2/config\.yaml\.d/[^/]*reserved[^/]*\.ya?ml$")
+RELEASE_RE = re.compile(r"(^|/)configs/etc/harvester-release\.yaml$")
+NODE_PARTS = ("scc", "configs", "logs")
+# OEM files are classified by keywords; their content is never kept
+OEM_CATEGORIES = (("multipath", ("multipath",)), ("udev", ("udev", "rules.d")), ("iscsi", ("iscsi",)),
+                  ("nvme", ("nvme",)), ("kernel-args", ("grub", "cmdline", "kernel_args", "kernelargs")),
+                  ("sysctl", ("sysctl",)))
+OEM_IGNORED = ("99_settings.yaml", "99_settings.yaml.bak")
+KUBELET_RESERVED = ("system-reserved", "kube-reserved", "eviction-hard", "eviction-soft")
+
+
+class UnsafeArchive(Exception):
+    """An archive member with an absolute path or a .. component, or above a size cap."""
+
+
+def safe_name(name: str) -> bool:
+    if not name or name.startswith("/") or name.startswith("\\") or re.match(r"^[A-Za-z]:", name):
+        return False
+    return ".." not in re.split(r"[\\/]+", name)
+
+
+# --- supportconfig ---------------------------------------------------------------------------
+
+class SupportConfig:
+    """The kept files of one supportconfig archive; sections are indexed on first use."""
+
+    def __init__(self, files: Dict[str, str]):
+        self.files = files
+        self._index: Dict[str, Dict[str, str]] = {}
+
+    def sections(self, name: str) -> Dict[str, str]:
+        """{header line without "# ": body} of one file, the first body when a header repeats."""
+        if name not in self._index:
+            out: Dict[str, str] = {}
+            text = self.files.get(name)
+            if text:
+                lines = text.split("\n")
+                i = 0
+                while i < len(lines):
+                    if HEADER_RE.match(lines[i]) and i + 1 < len(lines) and lines[i + 1].startswith("# "):
+                        head = lines[i + 1][2:].strip()
+                        j = i + 2
+                        while j < len(lines) and not HEADER_RE.match(lines[j]):
+                            j += 1
+                        out.setdefault(head, "\n".join(lines[i + 2:j]))
+                        i = j
+                    else:
+                        i += 1
+            self._index[name] = out
+        return self._index[name]
+
+    def section(self, name: str, head: str, prefix: bool = False) -> Optional[str]:
+        secs = self.sections(name)
+        if not prefix:
+            return secs.get(head)
+        return next((body for h, body in secs.items() if h.startswith(head)), None)
+
+
+class _XzStream:
+    """Sequential reader over a compressed archive held in memory: read(n) returns bytes, skip(n)
+    discards them without keeping them (a supportconfig boot.txt can expand to gigabytes)."""
+
+    CHUNK = 4 * 1024 * 1024
+
+    def __init__(self, data: bytes):
+        self.data, self.pos, self.buf = data, 0, b""
+        self.dec = lzma.LZMADecompressor()
+
+    def _more(self) -> bytes:
+        if self.dec.eof:
+            return b""
+        if self.dec.needs_input:
+            if self.pos >= len(self.data):
+                raise EOFError("compressed stream ended early")
+            chunk, self.pos = self.data[self.pos:self.pos + self.CHUNK], self.pos + self.CHUNK
+            return self.dec.decompress(chunk, max_length=self.CHUNK)
+        return self.dec.decompress(b"", max_length=self.CHUNK)
+
+    def read(self, n: int) -> bytes:
+        parts, have = [self.buf], len(self.buf)
+        while have < n:
+            more = self._more()
+            if not more and self.dec.eof:
+                break
+            parts.append(more)
+            have += len(more)
+        data = b"".join(parts)
+        self.buf = data[n:]
+        return data[:n]
+
+    def skip(self, n: int) -> None:
+        if len(self.buf) >= n:
+            self.buf = self.buf[n:]
+            return
+        n -= len(self.buf)
+        self.buf = b""
+        while n > 0:
+            more = self._more()
+            if not more and self.dec.eof:
+                raise EOFError("archive member truncated")
+            if len(more) > n:
+                self.buf = more[n:]
+                return
+            n -= len(more)
+
+
+def _padded(size: int) -> int:
+    return (size + 511) // 512 * 512
+
+
+def _pax_path(data: bytes) -> Optional[str]:
+    for rec in data.decode("utf-8", "replace").split("\n"):
+        _, _, kv = rec.partition(" ")
+        key, sep, value = kv.partition("=")
+        if sep and key == "path":
+            return value
+    return None
+
+
+def read_supportconfig(data: bytes, wanted: Iterable[str] = WANTED, max_member: int = MAX_MEMBER,
+                       max_members: int = MAX_MEMBERS) -> SupportConfig:
+    """Stream a supportconfig .txz held in memory; keep only the wanted files (by base name). The
+    tar headers are walked directly (tarfile's own stream mode is several times slower on the
+    gigabytes of a large boot.txt, which is skipped unread)."""
+    if len(data) > MAX_ARCHIVE:
+        raise UnsafeArchive("supportconfig archive above %d MiB" % (MAX_ARCHIVE // 1048576))
+    wanted = set(wanted)
+    files: Dict[str, str] = {}
+    stream = _XzStream(data)
+    long_name: Optional[str] = None
+    try:
+        for count in range(max_members + 1):
+            header = stream.read(512)
+            if len(header) < 512 or header == b"\0" * 512:
+                break
+            if count >= max_members:
+                raise UnsafeArchive("supportconfig archive with more than %d members" % max_members)
+            info = tarfile.TarInfo.frombuf(header, "utf-8", "surrogateescape")
+            if info.type in (tarfile.GNUTYPE_LONGNAME, tarfile.XHDTYPE):
+                if info.size > 65536:
+                    raise UnsafeArchive("supportconfig archive with an oversized extended header")
+                raw = stream.read(_padded(info.size))[:info.size]
+                long_name = raw.rstrip(b"\0").decode("utf-8", "replace") if info.type == tarfile.GNUTYPE_LONGNAME \
+                    else _pax_path(raw)
+                continue
+            if info.type == tarfile.XGLTYPE:
+                stream.skip(_padded(info.size))
+                continue
+            name, long_name = long_name or info.name, None
+            if not safe_name(name):
+                raise UnsafeArchive("unsafe member name in supportconfig archive: %r" % name[:120])
+            base = name.rstrip("/").rsplit("/", 1)[-1]
+            size = info.size if info.isreg() else 0
+            if info.isreg() and base in wanted and base not in files:
+                if size > max_member:
+                    raise UnsafeArchive("supportconfig member %s above %d MiB" % (base, max_member // 1048576))
+                files[base] = stream.read(_padded(size))[:size].decode("utf-8", "replace")
+            else:
+                stream.skip(_padded(size))
+    except (tarfile.TarError, EOFError, lzma.LZMAError, ValueError) as exc:
+        raise UnsafeArchive("unreadable supportconfig archive: %s" % (str(exc) or type(exc).__name__))
+    return SupportConfig(files)
+
+
+def _kv(text: str, sep: str = ":") -> Dict[str, str]:
+    out = {}
+    for line in (text or "").splitlines():
+        if sep in line:
+            k, _, v = line.partition(sep)
+            out.setdefault(k.strip(), v.strip())
+    return out
+
+
+def _cpu_list_count(spec: str) -> int:
+    n = 0
+    for part in spec.split(","):
+        part = part.strip()
+        if "-" in part:
+            a, _, b = part.partition("-")
+            if a.isdigit() and b.isdigit():
+                n += int(b) - int(a) + 1
+        elif part.isdigit():
+            n += 1
+    return n
+
+
+def _int(value) -> Optional[int]:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_lscpu(text: str) -> dict:
+    kv = _kv(text)
+    out = {}
+    if kv.get("Model name"):
+        out["cpu_model"] = kv["Model name"]
+    for key, field in (("CPU(s)", "threads"), ("Socket(s)", "sockets"), ("Core(s) per socket", "cores_per_socket"),
+                       ("Thread(s) per core", "threads_per_core"), ("NUMA node(s)", "numa_nodes")):
+        if _int(kv.get(key)) is not None:
+            out[field] = _int(kv[key])
+    if kv.get("Flags"):
+        out["cpu_flags"] = sorted(set(kv["Flags"].split()))
+    per_node = []
+    for k, v in kv.items():
+        m = re.match(r"NUMA node(\d+) CPU\(s\)$", k)
+        if m:
+            per_node.append((int(m.group(1)), _cpu_list_count(v)))
+    if per_node:
+        out["numa_cpus"] = [n for _, n in sorted(per_node)]
+    return out
+
+
+def parse_meminfo(text: str) -> dict:
+    kv = _kv(text)
+
+    def kib(key):
+        v = kv.get(key, "").split()
+        return int(v[0]) if v and v[0].isdigit() else None
+
+    out = {}
+    if kib("MemTotal") is not None:
+        out["meminfo_total_gib"] = round(kib("MemTotal") / 1048576, 2)
+    if kib("SwapTotal") is not None:
+        out["swap_total_gib"] = round(kib("SwapTotal") / 1048576, 2)
+    for key, field in (("HugePages_Total", "hugepages_total"), ("HugePages_Free", "hugepages_free")):
+        if _int(kv.get(key)) is not None:
+            out[field] = _int(kv[key])
+    if kib("Hugepagesize") is not None:
+        out["hugepage_size_kib"] = kib("Hugepagesize")
+    return out
+
+
+def selected(text: Optional[str]) -> Optional[str]:
+    """The bracketed choice of a sysfs selector ("always [madvise] never" -> madvise)."""
+    m = re.search(r"\[([^\]]+)\]", text or "")
+    return m.group(1) if m else None
+
+
+SYSCTL_KEPT = ("vm.swappiness", "vm.overcommit_memory", "vm.overcommit_ratio", "vm.min_free_kbytes",
+               "vm.dirty_ratio", "vm.dirty_background_ratio", "vm.zone_reclaim_mode", "vm.nr_hugepages",
+               "kernel.numa_balancing")
+
+
+def parse_sysctl(text: str) -> Dict[str, str]:
+    kv = _kv(text, "=")
+    return {k: kv[k] for k in SYSCTL_KEPT if k in kv}
+
+
+def _columns(header: str):
+    return [(m.group(0), m.start(), m.end()) for m in re.finditer(r"\S+", header)]
+
+
+def parse_lsblk(text: str) -> Tuple[List[dict], Dict[str, int]]:
+    """Top-level disks (not loop devices) and a count of schedulers of device-mapper devices,
+    from `lsblk -i -o NAME,KNAME,...,MODEL,SIZE,...,ROTA,SCHED,...` (fixed-width columns: each word
+    goes to the header it overlaps, so a model name with spaces stays in one cell)."""
+    lines = [l for l in (text or "").splitlines() if l.strip()]
+    if not lines or "NAME" not in lines[0]:
+        return [], {}
+    cols = _columns(lines[0])
+    disks, dm = [], {}
+    for line in lines[1:]:
+        cells = {}
+        for m in re.finditer(r"\S+", line):
+            s, e = m.start(), m.end()
+            best, overlap = None, -1
+            for name, cs, ce in cols:
+                ov = min(e, ce) - max(s, cs)
+                if ov > overlap:
+                    best, overlap = name, ov
+            if overlap <= 0:  # no overlap: the nearest header on the left
+                left = [c for c in cols if c[1] <= s]
+                best = (left[-1] if left else cols[0])[0]
+            cells.setdefault(best, []).append(m.group(0))
+        cell = {k: " ".join(v) for k, v in cells.items()}
+        name, kname = cell.get("NAME", ""), cell.get("KNAME", "")
+        top = not re.match(r"^[|`\s-]", line)
+        sched = cell.get("SCHED", "")
+        if kname.startswith("dm-"):
+            if sched:
+                dm[sched] = dm.get(sched, 0) + 1
+            continue
+        if not top or name.startswith("loop") or name.startswith("zram") or name.startswith("sr"):
+            continue
+        rota = cell.get("ROTA")
+        disks.append({"name": name, "model": cell.get("MODEL", ""), "size": cell.get("SIZE", ""),
+                      "rotational": None if rota not in ("0", "1") else rota == "1", "scheduler": sched,
+                      "smart": ""})
+    return disks, dm
+
+
+SMART_OK = ("PASSED", "OK")
+
+
+def group_disks(disks: List[dict], names: int = 5) -> List[dict]:
+    """One entry per (model, rotational, scheduler): a SAN shows one disk per path and LUN,
+    hundreds of them. The SMART result kept is the worst one stated in the group."""
+    groups: Dict[tuple, dict] = {}
+    for d in disks:
+        g = groups.setdefault((d["model"], d["rotational"], d["scheduler"]), {
+            "model": d["model"], "rotational": d["rotational"], "scheduler": d["scheduler"], "count": 0,
+            "names": [], "size": d["size"], "smart": ""})
+        g["count"] += 1
+        if len(g["names"]) < names:
+            g["names"].append(d["name"])
+        if d.get("smart") and (not g["smart"] or g["smart"] in SMART_OK):
+            g["smart"] = d["smart"]
+    return list(groups.values())
+
+
+def parse_smart(sc: SupportConfig) -> Dict[str, str]:
+    """{device: PASSED / OK / FAILED... } for each smartctl output that states a health result."""
+    out = {}
+    for head, body in sc.sections("fs-smartmon.txt").items():
+        m = re.match(r"\S*smartctl --all (/dev/\S+)", head)
+        if not m:
+            continue
+        h = re.search(r"(?:SMART overall-health self-assessment test result|SMART Health Status):\s*(\S+)", body)
+        if h:
+            out[m.group(1).rsplit("/", 1)[-1]] = h.group(1).rstrip(".")
+    return out
+
+
+SESSION_RE = re.compile(r"^\S+:\s*\[(\d+)\]\s+(\S+?)(?:,\S+)?\s+(iqn\.\S+|eui\.\S+|naa\.\S+)")
+NODE_RE = re.compile(r"^\s*(\S+?:\d+)(?:,\S+)?\s+(iqn\.\S+|eui\.\S+|naa\.\S+)\s*$")
+
+
+def parse_iscsi(sc: SupportConfig) -> dict:
+    out = {}
+    init = sc.section("fs-iscsi.txt", "/etc/iscsi/initiatorname.iscsi")
+    if init is not None:
+        m = re.search(r"^\s*InitiatorName\s*=\s*(\S+)", init, re.M)
+        out["iscsi_initiator"] = m.group(1) if m else ""
+    sessions = sc.section("fs-iscsi.txt", "/sbin/iscsiadm -m session")
+    if sessions is not None:
+        per_target, numbers = {}, set()
+        for line in sessions.splitlines():
+            m = SESSION_RE.match(line)
+            if m:
+                per_target[m.group(3)] = per_target.get(m.group(3), 0) + 1
+            for n in re.findall(r"/sys/class/iscsi_session/session(\d+)/", line):
+                numbers.add(n)
+        if per_target:
+            out["iscsi_sessions"] = per_target
+        elif numbers:
+            # iscsiadm could not read the sessions (permission denied in the supportconfig
+            # container) but named them in its errors: the total is known, not the targets
+            out["iscsi_session_count"] = len(numbers)
+        elif "No active sessions" in sessions:
+            out["iscsi_sessions"] = {}
+    nodes = sc.section("fs-iscsi.txt", "/sbin/iscsiadm -m node")
+    if nodes is not None:
+        per_target = {}
+        for line in nodes.splitlines():
+            m = NODE_RE.match(line)
+            if m:
+                per_target[m.group(2)] = per_target.get(m.group(2), 0) + 1
+        out["iscsi_node_paths"] = per_target
+    conf = sc.section("fs-iscsi.txt", "/etc/iscsi/iscsid.conf") or sc.section("etc.txt", "/etc/iscsi/iscsid.conf")
+    if conf is not None:
+        timeouts = {}
+        for line in conf.splitlines():
+            m = re.match(r"^\s*(node\.session\.timeo\.replacement_timeout|node\.conn\[0\]\.timeo\.noop_out_interval|"
+                         r"node\.conn\[0\]\.timeo\.noop_out_timeout|node\.session\.err_timeo\.\w+)\s*=\s*(\S+)", line)
+            if m:
+                timeouts[m.group(1)] = m.group(2)
+        out["iscsi_timeouts"] = timeouts
+    return out
+
+
+def _strip(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        value = value[1:-1]
+    return " ".join(value.split())
+
+
+def parse_multipath(text: str) -> dict:
+    """defaults and device stanzas of a multipath.conf: {"defaults": {...}, "devices": [{...}]}."""
+    out = {"defaults": {}, "devices": [], "blacklist_exceptions": []}
+    stack: List[str] = []
+    current: Optional[dict] = None
+    for raw in (text or "").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.endswith("{"):
+            name = line[:-1].strip()
+            stack.append(name)
+            if name == "device" and stack[:1] == ["devices"]:
+                current = {}
+            elif name == "device" and stack[:1] == ["blacklist_exceptions"]:
+                current = {"_exception": "1"}
+            continue
+        if line == "}":
+            if stack and stack[-1] == "device" and current is not None:
+                if current.pop("_exception", None):
+                    out["blacklist_exceptions"].append(current)
+                else:
+                    out["devices"].append(current)
+                current = None
+            if stack:
+                stack.pop()
+            continue
+        key, _, value = line.partition(" ")
+        if not value:
+            key, _, value = line.partition("\t")
+        if current is not None:
+            current[key] = _strip(value)
+        elif stack == ["defaults"]:
+            out["defaults"][key] = _strip(value)
+    return out
+
+
+def parse_timedatectl(text: str) -> dict:
+    kv = _kv(text)
+    out = {}
+    sync = kv.get("System clock synchronized") or kv.get("NTP synchronized")
+    if sync in ("yes", "no"):
+        out["ntp_synchronized"] = sync == "yes"
+    if kv.get("NTP service"):
+        out["ntp_service"] = kv["NTP service"]
+    return out
+
+
+def parse_cpupower(freq: Optional[str], idle: Optional[str]) -> dict:
+    out = {}
+    if freq and "not found" not in freq.lower():
+        m = re.search(r'governor "([^"]+)"', freq) or re.search(r"governor:\s*(\S+)", freq)
+        if m:
+            out["governor"] = m.group(1)
+    if idle and "not found" not in idle.lower():
+        states, current = [], None
+        for line in idle.splitlines():
+            m = re.match(r"^(\S+):\s*$", line.strip())
+            if m and not line.strip().startswith("Available") and m.group(1) not in ("Flags/Description",):
+                current = m.group(1)
+            if current and "Disabled: no" in line.replace("\t", " "):
+                states.append(current)
+                current = None
+        if states:
+            out["cstates"] = states
+    return out
+
+
+def parse_basic_environment(sc: SupportConfig) -> dict:
+    out = {}
+    rel = sc.section("basic-environment.txt", "/etc/harvester-release.yaml")
+    if rel:
+        m = re.search(r"^harvester:\s*['\"]?([^'\"\s]+)", rel, re.M)
+        if m:
+            out["harvester_version"] = m.group(1)
+    return out
+
+
+def parse_supportconfig(sc: SupportConfig) -> dict:
+    """Host facts from one supportconfig; a missing section leaves its facts out (rules say na)."""
+    out: dict = {"sections": {}}
+
+    def note(key, present):
+        out["sections"][key] = bool(present)
+
+    lscpu = sc.section("hardware.txt", "/bin/lscpu") or sc.section("hardware.txt", "lscpu", prefix=True)
+    note("lscpu", lscpu)
+    if lscpu:
+        out.update(parse_lscpu(lscpu))
+    cmdline = sc.section("hardware.txt", "/proc/cmdline")
+    note("cmdline", cmdline is not None)
+    if cmdline is not None:
+        out["cmdline"] = cmdline.strip().splitlines()[0].strip() if cmdline.strip() else ""
+    out.update(parse_cpupower(sc.section("hardware.txt", "cpupower frequency-info"),
+                              sc.section("hardware.txt", "cpupower idle-info")))
+    note("cpupower", "governor" in out or "cstates" in out)
+    meminfo = sc.section("memory.txt", "/proc/meminfo")
+    note("meminfo", meminfo)
+    if meminfo:
+        out.update(parse_meminfo(meminfo))
+    thp = sc.section("memory.txt", "/sys/kernel/mm/transparent_hugepage/enabled")
+    note("thp", thp is not None)
+    if selected(thp):
+        out["thp"] = selected(thp)
+    sysctl = sc.section("memory.txt", "/sbin/sysctl -a", prefix=True)
+    note("sysctl", sysctl)
+    if sysctl:
+        out["sysctl"] = parse_sysctl(sysctl)
+    lsblk = sc.section("fs-diskio.txt", "/bin/lsblk", prefix=True)
+    note("lsblk", lsblk)
+    if lsblk:
+        disks, out["dm_schedulers"] = parse_lsblk(lsblk)
+        smart = parse_smart(sc)
+        for d in disks:
+            d["smart"] = smart.get(d["name"], "")
+        out["disks"] = group_disks(disks)
+    note("iscsi", "fs-iscsi.txt" in sc.files)
+    if "fs-iscsi.txt" in sc.files:
+        out.update(parse_iscsi(sc))
+    mp = sc.section("etc.txt", "/etc/multipath.conf")
+    note("etc", "etc.txt" in sc.files)
+    if "etc.txt" in sc.files:
+        out["multipath"] = parse_multipath(mp) if mp is not None and "File not found" not in mp[:200] else None
+    td = sc.section("systemd.txt", "/bin/timedatectl", prefix=True)
+    note("timedatectl", td)
+    if td:
+        out.update(parse_timedatectl(td))
+    out.update(parse_basic_environment(sc))
+    return out
+
+
+# --- kernel log ------------------------------------------------------------------------------
+
+MONTHS = {m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
+                                       "Dec"), 1)}
+SYSLOG_TS = re.compile(r"^([A-Z][a-z]{2}) +(\d{1,2}) (\d\d:\d\d:\d\d)")
+ISO_TS = re.compile(r"^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)")
+# kind -> substrings that mark one event line. Lines are counted per substring with bytes.count
+# (a bundle can hold hundreds of MB of kernel log, over a million matching lines on a node with
+# stale multipath devices): "mce" counts every hardware error line, "mce_uncorrected" the
+# uncorrected ones among them.
+EVENTS = (
+    ("mce_uncorrected", (b"ncorrected error", b"Processor context corrupt")),
+    ("mce", (b"[Hardware Error]",)),
+    ("hung_task", (b"blocked for more than",)),
+    ("soft_lockup", (b"soft lockup",)),
+    ("hard_lockup", (b"hard LOCKUP",)),
+    ("rcu_stall", (b"detected stall",)),
+    ("oom_kill", (b"Out of memory: Killed process",)),
+    ("cgroup_oom_kill", (b"Memory cgroup out of memory: Killed process",)),
+    ("beyond_end", (b"beyond end of device",)),
+    ("io_error", (b"I/O error", b"critical medium error")),
+    ("clocksource_unstable", (b"Marking clocksource",)),
+)
+CLOCKSOURCE_RE = re.compile(r"clocksource: Switched to clocksource (\S+)")
+SWITCHED = b"Switched to clocksource"
+KERNEL_CHUNK = 8 * 1024 * 1024
+
+
+def _stamp(line: str, year: int) -> Optional[str]:
+    m = ISO_TS.match(line)
+    if m:
+        return "%sT%sZ" % (m.group(1), m.group(2))
+    m = SYSLOG_TS.match(line)
+    if m and m.group(1) in MONTHS:
+        return "%04d-%02d-%02dT%sZ" % (year, MONTHS[m.group(1)], int(m.group(2)), m.group(3))
+    return None
+
+
+def _chunks(source) -> Iterable[bytes]:
+    """Whole lines in large blocks from an iterable of str or bytes pieces (lines or blocks)."""
+    carry, pending, size = b"", [], 0
+    for piece in source:
+        if isinstance(piece, str):
+            piece = piece.encode("utf-8", "replace")
+        pending.append(piece)
+        size += len(piece)
+        if size >= KERNEL_CHUNK:
+            block = carry + b"".join(pending)
+            cut = block.rfind(b"\n") + 1
+            if cut:
+                carry = block[cut:]
+                yield block[:cut]
+            else:
+                carry = block
+            pending, size = [], 0
+    rest = carry + b"".join(pending)
+    if rest:
+        yield rest if rest.endswith(b"\n") else rest + b"\n"
+
+
+def _line_at(block: bytes, i: int) -> str:
+    return block[block.rfind(b"\n", 0, i) + 1:block.find(b"\n", i)].decode("utf-8", "replace")
+
+
+def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> dict:
+    """Event counts by kind with first and last time, the window covered and the last clocksource,
+    from one or more kernel logs (each an iterable of lines or byte blocks, oldest log first).
+    Syslog lines carry no year: the capture year is used, minus one for months after the capture."""
+    cap_year, cap_month = 2000, 12
+    m = re.match(r"(\d{4})-(\d\d)", capture or "")
+    if m:
+        cap_year, cap_month = int(m.group(1)), int(m.group(2))
+
+    def stamp(line: str) -> Optional[str]:
+        sm = SYSLOG_TS.match(line)
+        year = cap_year - 1 if sm and MONTHS.get(sm.group(1), 0) > cap_month else cap_year
+        return _stamp(line, year)
+
+    events: Dict[str, dict] = {}
+    window: List[str] = []
+    clocksource = None
+    for src in (source,) + more_sources:
+        first_block, last_line = True, b""
+        for block in _chunks(src):
+            if first_block:
+                for line in block.split(b"\n", 20)[:20]:
+                    ts = stamp(line.decode("utf-8", "replace"))
+                    if ts:
+                        window.append(ts)
+                        break
+                first_block = False
+            tail = block.rstrip(b"\n")
+            last_line = tail[tail.rfind(b"\n") + 1:] or last_line
+            for kind, needles in EVENTS:
+                for needle in needles:
+                    n = block.count(needle)
+                    if not n:
+                        continue
+                    ev = events.setdefault(kind, {"count": 0, "first": "", "last": ""})
+                    ev["count"] += n
+                    for ts in (stamp(_line_at(block, block.find(needle))), stamp(_line_at(block, block.rfind(needle)))):
+                        if ts:
+                            ev["first"] = ts if not ev["first"] or ts < ev["first"] else ev["first"]
+                            ev["last"] = ts if ts > ev["last"] else ev["last"]
+            i = block.rfind(SWITCHED)
+            if i >= 0:
+                cm = CLOCKSOURCE_RE.search(_line_at(block, i))
+                if cm:
+                    clocksource = cm.group(1)
+        ts = stamp(last_line.decode("utf-8", "replace")) if last_line else None
+        if ts:
+            window.append(ts)
+    out = {"kernel_events": events, "kernel_log_window": [min(window), max(window)] if window else ["", ""]}
+    if clocksource:
+        out["clocksource"] = clocksource
+    return out
+
+
+# --- OEM and configuration files -------------------------------------------------------------
+
+def oem_categories(text: str) -> List[str]:
+    low = text.lower()
+    return [cat for cat, needles in OEM_CATEGORIES if any(n in low for n in needles)]
+
+
+def parse_reserved(text: str) -> Dict[str, str]:
+    """kubelet reserved resources and eviction thresholds from an rke2 config.yaml.d file."""
+    out = {}
+    for m in re.finditer(r"[\"']?(%s)=([^\"'\s]+)" % "|".join(KUBELET_RESERVED), text or ""):
+        out[m.group(1)] = m.group(2)
+    return out
+
+
+# --- bundle walking --------------------------------------------------------------------------
+
+class NodeTree:
+    """The files of one node in a bundle: relative path -> (size, opener)."""
+
+    def __init__(self, host: str):
+        self.host = host
+        self.files: Dict[str, Tuple[int, Callable[[], io.BufferedIOBase]]] = {}
+
+    def add(self, rel: str, size: int, opener) -> None:
+        self.files.setdefault(rel, (size, opener))
+
+    def has_scc(self) -> bool:
+        return any(SCC_RE.search(r) for r in self.files)
+
+
+def _host_of(parts: List[str]) -> Optional[Tuple[str, str]]:
+    """(host, path inside the host) for path parts under nodes/: <host>/(scc|configs|logs)/..., with
+    any number of leading directories (a bundle extracted by hand adds one)."""
+    for i in range(len(parts) - 1):
+        if parts[i + 1] in NODE_PARTS and i + 2 < len(parts):
+            return parts[i], "/".join(parts[i + 1:])
+    return None
+
+
+def _add_zip(trees: Dict[str, NodeTree], zf: zipfile.ZipFile, prefix: str, errors: List[dict], label: str) -> None:
+    for info in zf.infolist():
+        name = info.filename
+        if info.is_dir() or not name.startswith(prefix):
+            continue
+        if not safe_name(name):
+            errors.append(make_error("host_files_unsafe", "%s: unsafe member name refused: %r" % (label, name[:120]),
+                                     kind="HostFiles"))
+            continue
+        hit = _host_of(name[len(prefix):].split("/"))
+        if hit:
+            trees.setdefault(hit[0], NodeTree(hit[0])).add(hit[1], info.file_size,
+                                                           lambda zf=zf, info=info: zf.open(info))
+
+
+def _open_nested_zip(data: bytes, label: str, errors: List[dict]) -> Optional[zipfile.ZipFile]:
+    try:
+        return zipfile.ZipFile(io.BytesIO(data))  # in memory: nothing to close
+    except (zipfile.BadZipFile, OSError, ValueError) as exc:
+        errors.append(make_error("host_files_unreadable", "%s: %s" % (label, exc), kind="HostFiles"))
+        return None
+
+
+def node_trees(path: str, errors: List[dict], opened: List[zipfile.ZipFile]) -> Dict[str, NodeTree]:
+    """Every node found under nodes/ of a bundle directory or zip, plain or as nested node zips.
+    Zip files opened on disk are appended to opened: the caller closes them."""
+    trees: Dict[str, NodeTree] = {}
+    if zipfile.is_zipfile(path):
+        outer = zipfile.ZipFile(path)
+        opened.append(outer)
+        names = outer.namelist()
+        roots = sorted({n[:n.index("nodes/") + 6] for n in names if "nodes/" in n
+                        and (n.index("nodes/") == 0 or n[n.index("nodes/") - 1] == "/")}, key=len)
+        for root in roots[:1]:
+            for info in outer.infolist():
+                rest = info.filename[len(root):]
+                if info.filename.startswith(root) and rest.endswith(".zip") and "/" not in rest:
+                    if not safe_name(info.filename):
+                        continue
+                    if info.file_size > MAX_NODE_ZIP:
+                        errors.append(make_error("host_files_too_large", "%s: node archive above %d MiB"
+                                                 % (rest, MAX_NODE_ZIP // 1048576), kind="HostFiles"))
+                        continue
+                    inner = _open_nested_zip(outer.read(info), rest, errors)
+                    if inner is not None:
+                        _add_zip(trees, inner, "", errors, rest)
+            _add_zip(trees, outer, root, errors, "bundle")
+        return trees
+    root = None
+    for dirpath, dirnames, _ in os.walk(path):
+        if "nodes" in dirnames and "yamls" in dirnames:
+            root = os.path.join(dirpath, "nodes")
+            break
+    if root is None and os.path.isdir(os.path.join(path, "nodes")):
+        root = os.path.join(path, "nodes")
+    if root is None:
+        return trees
+    for entry in sorted(os.listdir(root)):
+        full = os.path.join(root, entry)
+        if entry.endswith(".zip") and os.path.isfile(full):
+            size = os.path.getsize(full)
+            if size > MAX_NODE_ZIP:
+                errors.append(make_error("host_files_too_large", "%s: node archive above %d MiB"
+                                         % (entry, MAX_NODE_ZIP // 1048576), kind="HostFiles"))
+                continue
+            try:
+                inner = zipfile.ZipFile(full)
+            except (zipfile.BadZipFile, OSError) as exc:
+                errors.append(make_error("host_files_unreadable", "%s: %s" % (entry, exc), kind="HostFiles"))
+                continue
+            opened.append(inner)
+            _add_zip(trees, inner, "", errors, entry)
+    for dirpath, _, files in os.walk(root):
+        rel_parts = os.path.relpath(dirpath, root).split(os.sep)
+        for name in files:
+            hit = _host_of(rel_parts + [name])
+            if hit:
+                full = os.path.join(dirpath, name)
+                try:
+                    size = os.path.getsize(full)
+                except OSError:
+                    continue
+                trees.setdefault(hit[0], NodeTree(hit[0])).add(hit[1], size, lambda full=full: open(full, "rb"))
+    return trees
+
+
+def _read_small(tree: NodeTree, rel: str) -> Optional[str]:
+    size, opener = tree.files[rel]
+    if size > MAX_SMALL:
+        return None
+    try:
+        with opener() as fh:
+            return fh.read(MAX_SMALL).decode("utf-8", "replace")
+    except (OSError, zipfile.BadZipFile, RuntimeError):
+        return None
+
+
+def _kernel_sources(tree: NodeTree, rels: List[str]):
+    """One byte-block iterator per kernel log, oldest first (kernel.log.2, kernel.log.1, kernel.log)."""
+    def rank(rel):
+        m = re.search(r"\.(\d+)$", rel)
+        return -int(m.group(1)) if m else 0
+
+    def blocks(rel):
+        with tree.files[rel][1]() as fh:
+            while True:
+                block = fh.read(KERNEL_CHUNK)
+                if not block:
+                    return
+                yield block
+    return [blocks(rel) for rel in sorted(rels, key=rank) if tree.files[rel][0] <= MAX_KERNEL_LOG]
+
+
+def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]:
+    """Facts of one node and its partial errors (kind HostFiles, target the host)."""
+    facts: dict = {"bundle_parts": []}
+    errors: List[dict] = []
+    host = tree.host
+
+    def err(code, message):
+        errors.append(make_error(code, "%s: %s" % (host, message), kind="HostFiles", target=host))
+
+    scc = sorted(r for r in tree.files if SCC_RE.search(r))
+    if scc:
+        size, opener = tree.files[scc[0]]
+        if size > MAX_ARCHIVE:
+            err("host_files_too_large", "supportconfig archive above %d MiB" % (MAX_ARCHIVE // 1048576))
+        else:
+            try:
+                with opener() as fh:
+                    data = fh.read(MAX_ARCHIVE + 1)
+                facts.update(parse_supportconfig(read_supportconfig(data)))
+                facts["bundle_parts"].append("supportconfig")
+            except UnsafeArchive as exc:
+                err("host_files_unsafe" if "unsafe" in str(exc) else "host_files_unreadable", str(exc))
+            except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+                err("host_files_unreadable", "supportconfig: %s" % exc)
+    logs = [r for r in tree.files if KERNEL_LOG_RE.search(r)]
+    if logs:
+        try:
+            sources = _kernel_sources(tree, logs)
+            kernel = parse_kernel_log(sources[0], capture, *sources[1:]) if sources else {}
+            if "clocksource" in kernel and "clocksource" in facts:
+                kernel.pop("clocksource")
+            facts.update(kernel)
+            facts["bundle_parts"].append("kernel log")
+        except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+            err("host_files_unreadable", "kernel log: %s" % exc)
+    oem = []
+    for rel in sorted(r for r in tree.files if OEM_RE.search(r)):
+        name = OEM_RE.search(rel).group(2)
+        if name in OEM_IGNORED or rel.count("/") > 2:
+            continue
+        text = _read_small(tree, rel)
+        oem.append({"name": name, "categories": oem_categories(text) if text is not None else []})
+    if any(OEM_RE.search(r) or r.startswith("configs/") for r in tree.files):
+        facts["oem_files"] = oem
+        facts["bundle_parts"].append("OEM files")
+    for rel in tree.files:
+        if RESERVED_RE.search(rel):
+            text = _read_small(tree, rel)
+            if text:
+                facts.setdefault("kubelet_reserved", {}).update(parse_reserved(text))
+        elif RELEASE_RE.search(rel) and "harvester_version" not in facts:
+            text = _read_small(tree, rel)
+            m = re.search(r"^harvester:\s*['\"]?([^'\"\s]+)", text or "", re.M)
+            if m:
+                facts["harvester_version"] = m.group(1)
+    return facts, errors
+
+
+def load_bundle_hosts(path: str, capture: Optional[str] = None, workers: int = WORKERS) -> Tuple[Dict[str, dict], List[dict]]:
+    """{host name as in the bundle: facts} and partial errors, for every node of the bundle."""
+    errors: List[dict] = []
+    opened: List[zipfile.ZipFile] = []
+    hosts: Dict[str, dict] = {}
+    try:
+        trees = node_trees(path, errors, opened)
+        if not trees:
+            return hosts, errors
+        # lzma releases the GIL while decompressing: one thread per node runs the archives in parallel
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(trees)))) as pool:
+            results = list(pool.map(lambda t: (t.host, read_node(t, capture)), trees.values()))
+    except (OSError, zipfile.BadZipFile) as exc:
+        return {}, errors + [make_error("host_files_unreadable", "nodes of the bundle: %s" % exc, kind="HostFiles")]
+    finally:
+        for zf in opened:
+            zf.close()
+    for host, (facts, errs) in results:
+        hosts[host] = facts
+        errors.extend(errs)
+    return hosts, errors

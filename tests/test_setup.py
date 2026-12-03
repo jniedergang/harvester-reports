@@ -88,7 +88,7 @@ def test_happy_path_in_admin_mode(env):
     text = out.getvalue()
     for n in range(1, 6):
         assert "[%d/5]" % n in text
-    assert "API server reachable" in text and "All 19 checks passed" in text
+    assert "API server reachable" in text and "All 21 checks passed" in text
     assert stat.S_IMODE(os.stat("audit.yaml").st_mode) == 0o600
     assert os.path.isfile("report-demo/report.html")
     assert "5 VMs" in text and "access remove --admin-kubeconfig" in text
@@ -121,7 +121,7 @@ def test_read_only_mode_skips_the_account(env, tmp_path):
     # admin? n, audit kubeconfig (default audit.yaml), guest drivers N, first audit n
     wiz, out, _ = scripted(["n", None, None, "n"])
     assert wiz.run() == 0, out.getvalue()
-    assert "Read-only mode" in out.getvalue() and "All 18 checks passed" in out.getvalue()
+    assert "Read-only mode" in out.getvalue() and "All 20 checks passed" in out.getvalue()
     assert changing_calls(env.calls()) == []
 
 
@@ -154,7 +154,7 @@ def test_missing_cluster_role_is_detected_and_fixed_on_y(env, tmp_path):
     text = out.getvalue()
     assert "MISSING" in text and "The ClusterRole %s does not exist" % GUEST_ROLE in text
     assert "clusterrole//%s" % GUEST_ROLE in env.state()["existing"]
-    assert "All 19 checks passed" in text
+    assert "All 21 checks passed" in text
 
 
 def test_ctrl_c_prints_what_was_changed(env):

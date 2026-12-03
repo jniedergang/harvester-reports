@@ -17,6 +17,11 @@ ERROR_CODES = (
     "metrics_timeout",         # a Prometheus query timed out
     "guest_drivers_failed",    # the guest agent of one VM did not return its device drivers
     "exec_forbidden",          # pods/exec is not granted: guest driver collection stopped
+    # 0.8.0: host files of a support bundle
+    "host_files_unreadable",   # a node archive, supportconfig or kernel log could not be read
+    "host_files_unsafe",       # an archive member with an absolute path or "..", refused
+    "host_files_too_large",    # a node archive or file above its size cap, skipped
+    "host_files_no_match",     # no node of the cluster matches a host of the bundle (combined mode)
 )
 
 

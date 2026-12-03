@@ -35,10 +35,10 @@ rules:
   resources: [settings, virtualmachinebackups]
   verbs: [get, list]
 - apiGroups: ["network.harvesterhci.io"]
-  resources: [vlanconfigs, clusternetworks]
+  resources: [vlanconfigs, clusternetworks, vlanstatuses]
   verbs: [get, list]
 - apiGroups: ["longhorn.io"]
-  resources: [volumes, settings]
+  resources: [volumes, settings, nodes]
   verbs: [get, list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

@@ -25,4 +25,5 @@ def test_stable_codes():
     assert set(ERROR_CODES) == {"kubectl_missing", "read_failed", "read_timeout", "guest_info_failed",
                                 "guest_drivers_failed", "exec_forbidden",
                                 "bundle_no_yamls", "bundle_file_unreadable", "vm_parse_failed",
-                                "metrics_failed", "metrics_timeout"}
+                                "metrics_failed", "metrics_timeout", "host_files_unreadable", "host_files_unsafe",
+                                "host_files_too_large", "host_files_no_match"}

@@ -7,6 +7,8 @@ KINDS = (
     # 0.4.0
     "VirtualMachineInstanceMigration", "PersistentVolumeClaim", "StorageClass", "VirtualMachineBackup",
     "LonghornVolume", "LonghornSetting", "VlanConfig", "ClusterNetwork", "LauncherPod",
+    # 0.8.0
+    "LonghornNode", "VlanStatus",
 )
 
 # Only these fields of a virt-launcher pod are kept (never its containers, env or volumes).
@@ -45,6 +47,11 @@ class Snapshot:
     drivers_collection: bool = False
     drivers: Dict[Tuple[str, str], List[dict]] = field(default_factory=dict)
     drivers_reason: Dict[Tuple[str, str], str] = field(default_factory=dict)
+    # 0.8.0: host files of a support bundle (supportconfig, OEM files, kernel log) per host name as
+    # written in the bundle, their capture time, and whether a bundle was given for them at all
+    host_files: Dict[str, dict] = field(default_factory=dict)
+    host_files_at: Optional[str] = None
+    host_files_read: bool = False
 
     def add(self, kind: str, items: List[dict]) -> None:
         self.objects.setdefault(kind, []).extend(items)

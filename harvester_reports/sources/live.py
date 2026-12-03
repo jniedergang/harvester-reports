@@ -30,11 +30,14 @@ RESOURCES = {
     "VlanConfig": "vlanconfigs.network.harvesterhci.io",
     "ClusterNetwork": "clusternetworks.network.harvesterhci.io",
     "LauncherPod": "pods",
+    # 0.8.0: host analysis
+    "LonghornNode": "nodes.longhorn.io",
+    "VlanStatus": "vlanstatuses.network.harvesterhci.io",
 }
 # kind -> label selector: only virt-launcher pods are listed, and only their scheduling fields kept
 SELECTORS = {"LauncherPod": "kubevirt.io=virt-launcher"}
-# kinds whose API may not exist on a cluster (Longhorn not installed): absence is not an error
-OPTIONAL = ("LonghornVolume", "LonghornSetting")
+# kinds whose API may not exist on a cluster (Longhorn not installed, older Harvester): absence is not an error
+OPTIONAL = ("LonghornVolume", "LonghornSetting", "LonghornNode", "VlanStatus")
 NO_RESOURCE = "the server doesn't have a resource type"
 GUEST_PATH = "/apis/subresources.kubevirt.io/v1/namespaces/%s/virtualmachineinstances/%s/%s"
 KUBECTL_NOT_FOUND = "kubectl not found in PATH: install kubectl or use --bundle"
