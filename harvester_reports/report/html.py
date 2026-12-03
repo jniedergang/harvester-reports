@@ -409,6 +409,7 @@ def _host_topics(h):
             ("Huge pages", "%s total, %s free" % (h.hugepages_total, h.hugepages_free)
              if h.hugepages_total is not None else "", "hugepages_total"),
             ("Swap GiB", _fmt(h.swap_total_gib), "swap_total_gib"), ("Governor", h.governor, "governor"),
+            ("CPU frequency driver", h.cpufreq_driver, "cpufreq_driver"),
             ("C-states enabled", _fmt(h.cstates), "cstates"), ("CPU frequency MHz", _fmt(h.cpu_frequency_mhz),
                                                                 "cpu_frequency_mhz"),
             ("Clocksource", h.clocksource, "clocksource"), ("Kernel command line", _fmt(h.cmdline), "cmdline")]),

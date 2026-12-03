@@ -405,3 +405,55 @@ def test_drop_ins_without_multipath_conf():
                             ("/etc/multipath/conf.d/99-longhorn.conf", LONGHORN_DROPIN))
     mp = parse_supportconfig(read_supportconfig(txz(files)))["multipath"]
     assert mp["files"] == ["/etc/multipath/conf.d/99-longhorn.conf"] and mp["devices"] == []
+
+
+# --- cpupower ----------------------------------------------------------------------------------
+
+IDLE_INFO = """CPUidle driver: intel_idle
+CPUidle governor: menu
+analyzing CPU 0:
+
+Number of idle states: 4
+Available idle states: POLL C1 C1E C6
+POLL:
+Flags/Description: CPUIDLE CORE POLL IDLE
+Latency: 0
+Usage: 1000
+Duration: 2000
+C1:
+Flags/Description: MWAIT 0x00
+Latency: 2
+Usage: 3000
+Duration: 4000
+C1E (DISABLED) :
+Flags/Description: MWAIT 0x01
+Latency: 10
+Usage: 0
+Duration: 0
+C6:
+Flags/Description: MWAIT 0x20
+Latency: 133
+Usage: 5
+Duration: 6
+analyzing CPU 1:
+C9:
+Latency: 1
+"""
+FREQ_INFO = """analyzing CPU 0:
+  driver: intel_pstate
+  CPUs which run at the same hardware frequency: 0
+  available cpufreq governors: performance powersave
+  current policy: frequency should be within 1000 MHz and 3.70 GHz.
+                  The governor "powersave" may decide which speed to use
+                  within this range.
+"""
+
+
+def test_cpupower_idle_info_disabled_marker_on_the_state_line():
+    from harvester_reports.sources.nodes import parse_cpupower
+    out = parse_cpupower(FREQ_INFO, IDLE_INFO)
+    assert out == {"governor": "powersave", "cpufreq_driver": "intel_pstate", "cstates": ["POLL", "C1", "C6"]}
+    disabled_line = "C1:\nLatency: 2\nDisabled: no\nC6:\nLatency: 133\nDisabled: yes\n"
+    assert parse_cpupower(None, disabled_line) == {"cstates": ["C1"]}
+    assert parse_cpupower("ERROR: Command not found or not executable", "ERROR: Command not found") == {}
+    assert parse_cpupower("", "analyzing CPU 0:\nNumber of idle states: 0\n") == {}

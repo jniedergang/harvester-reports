@@ -168,6 +168,7 @@ class HostRecord:
     cmdline: Optional[str] = None
     clocksource: str = ""
     governor: str = ""
+    cpufreq_driver: str = ""  # cpupower frequency-info driver (intel_pstate, acpi-cpufreq...)
     cstates: Optional[List[str]] = None
     thp: str = ""
     hugepages_total: Optional[int] = None

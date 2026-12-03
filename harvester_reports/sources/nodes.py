@@ -548,23 +548,44 @@ def parse_timedatectl(text: str) -> dict:
     return out
 
 
+IDLE_STATE_RE = re.compile(r"^([A-Za-z][\w-]*)\s*(\(DISABLED\))?\s*:\s*$")
+DISABLED_RE = re.compile(r"^Disabled:\s*(yes|no|1|0)\b", re.I)
+PSTATE_DRIVERS = ("intel_pstate", "amd-pstate-epp", "amd_pstate_epp")  # powersave is their normal mode
+
+
 def parse_cpupower(freq: Optional[str], idle: Optional[str]) -> dict:
+    """Governor and driver of `cpupower frequency-info`, enabled idle states of the first CPU of
+    `cpupower idle-info`. A disabled state is marked on its line ("C6 (DISABLED) :"), or by a
+    "Disabled: yes" line after it in other outputs; supportconfig often has neither (command not
+    found in its container)."""
     out = {}
     if freq and "not found" not in freq.lower():
         m = re.search(r'governor "([^"]+)"', freq) or re.search(r"governor:\s*(\S+)", freq)
         if m:
             out["governor"] = m.group(1)
+        m = re.search(r"^\s*driver:\s*(\S+)", freq, re.M)
+        if m:
+            out["cpufreq_driver"] = m.group(1)
     if idle and "not found" not in idle.lower():
-        states, current = [], None
+        enabled: Dict[str, bool] = {}
+        current, cpus = None, 0
         for line in idle.splitlines():
-            m = re.match(r"^(\S+):\s*$", line.strip())
-            if m and not line.strip().startswith("Available") and m.group(1) not in ("Flags/Description",):
+            text = line.strip()
+            if text.startswith("analyzing CPU"):
+                cpus += 1
+                if cpus > 1:
+                    break
+                continue
+            m = IDLE_STATE_RE.match(text)
+            if m:
                 current = m.group(1)
-            if current and "Disabled: no" in line.replace("\t", " "):
-                states.append(current)
-                current = None
-        if states:
-            out["cstates"] = states
+                enabled[current] = not m.group(2)
+                continue
+            m = DISABLED_RE.match(text)
+            if m and current:
+                enabled[current] = m.group(1).lower() in ("no", "0")
+        if enabled:
+            out["cstates"] = [name for name, on in enabled.items() if on]
     return out
 
 

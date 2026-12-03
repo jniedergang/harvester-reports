@@ -226,7 +226,7 @@ def test_clocksource_power_thp_swap():
     assert "unstable 1 time(s)" in got["b"][1] and got["c"][1] == "clocksource hpet"
     assert counts == {"pass": 1, "finding": 2, "na": 1}
     got, counts = run("HOST-POWER-PROFILE", hosts)
-    assert got["b"][1] == "CPU frequency governor powersave; deep C-states enabled: C6" and counts["na"] == 2
+    assert got["b"][1] == "deep C-states enabled: C6" and counts["na"] == 2
     got, counts = run("HOST-THP-HUGEPAGES", hosts)
     assert got["b"][1] == "1024 huge pages (2.0 GiB) reserved and none in use; THP madvise" and counts["na"] == 2
     got, counts = run("HOST-SWAP", hosts)
@@ -343,3 +343,13 @@ def test_disk_errors_severity_and_what_was_not_checked():
     na = {f: d for f, d in [(h.name, RULES["HOST-DISK-ERRORS"].check_fleet([], ClusterFacts(hosts=[h]), CFG))
                             for h in hosts[4:]]}
     assert na["klog-only"][1]["na"] == 1 and na["disks-ok"][1]["na"] == 1
+
+
+def test_powersave_under_intel_pstate_is_not_flagged_alone():
+    hosts = [host("pstate", governor="powersave", cpufreq_driver="intel_pstate", cstates=["POLL", "C1"]),
+             host("unknown", governor="powersave", cstates=["POLL", "C1"]),
+             host("acpi", governor="powersave", cpufreq_driver="acpi-cpufreq", cstates=["POLL", "C1"]),
+             host("deep", governor="powersave", cpufreq_driver="intel_pstate", cstates=["C1", "C6"])]
+    got, counts = run("HOST-POWER-PROFILE", hosts)
+    assert set(got) == {"acpi", "deep"} and got["deep"][1] == "deep C-states enabled: C6"
+    assert "powersave" in got["acpi"][1] and "acpi-cpufreq" in got["acpi"][1]

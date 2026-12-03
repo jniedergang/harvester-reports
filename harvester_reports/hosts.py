@@ -12,8 +12,8 @@ CPU_MODEL_PREFIX = "cpu-model.node.kubevirt.io/"
 CPU_FEATURE_PREFIX = "cpu-feature.node.kubevirt.io/"
 HOST_MODEL_PREFIX = "host-model-cpu.node.kubevirt.io/"
 BUNDLE_FIELDS = ("cpu_model", "cpu_flags", "sockets", "cores_per_socket", "threads_per_core", "numa_nodes", "numa_cpus",
-                 "cmdline", "clocksource", "governor", "cstates", "thp", "hugepages_total", "hugepages_free",
-                 "hugepage_size_kib", "swap_total_gib", "sysctl", "iscsi_initiator", "iscsi_sessions",
+                 "cmdline", "clocksource", "governor", "cpufreq_driver", "cstates", "thp", "hugepages_total",
+                 "hugepages_free", "hugepage_size_kib", "swap_total_gib", "sysctl", "iscsi_initiator", "iscsi_sessions",
                  "iscsi_session_count", "iscsi_node_paths", "iscsi_timeouts", "oem_files", "disks", "dm_schedulers",
                  "kernel_events", "kernel_log_window", "kernel_log_incomplete", "ntp_synchronized", "kubelet_reserved",
                  "harvester_version")

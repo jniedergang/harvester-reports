@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 
 from harvester_reports.rules.base import Finding, Rule
 from harvester_reports.rules.common import counts
+from harvester_reports.sources.nodes import PSTATE_DRIVERS
 
 HV_HOST = "https://docs.harvesterhci.io/v1.8/host/"
 HV_ADVANCED = "https://docs.harvesterhci.io/v1.8/advanced/index"
@@ -670,12 +671,17 @@ def _power(vms, cluster, cfg):
             return ("na", "governor and C-states unknown (cpupower absent from the supportconfig, no node-exporter "
                           "cpufreq series)")
         issues = []
-        if h.governor == "powersave":
-            issues.append("CPU frequency governor powersave")
+        # powersave is the normal mode of intel_pstate (and amd-pstate-epp): it still reaches the
+        # maximum frequency. Only with another driver (acpi-cpufreq, intel_cpufreq) does it pin the
+        # CPUs low; with the driver unknown (node-exporter) it is not judged.
+        if h.governor == "powersave" and h.cpufreq_driver and h.cpufreq_driver not in PSTATE_DRIVERS:
+            issues.append("CPU frequency governor powersave with the %s driver" % h.cpufreq_driver)
         deep = [c for c in h.cstates or [] if any(c.upper().startswith(d) for d in DEEP_CSTATES)]
         if deep:
             issues.append("deep C-states enabled: %s" % ", ".join(deep))
-        return ("finding", "; ".join(issues)) if issues else ("pass", h.governor)
+        if issues:
+            return ("finding", "; ".join(issues))
+        return ("pass", " ".join(x for x in (h.governor, h.cpufreq_driver and "(%s)" % h.cpufreq_driver) if x))
     return _run("HOST-POWER-PROFILE", "info", hosts, check)
 
 
@@ -868,8 +874,9 @@ HOST_RULES = [
           "Check BIOS power and TSC settings and firmware, then reboot; investigate why the TSC was marked unstable.",
           [KERNEL_TIMEKEEPING], _clocksource, restart=True),
     _rule("HOST-POWER-PROFILE", "CPU power saving favours energy over latency", "info",
-          "The powersave governor and deep C-states save energy at the cost of wake-up latency and jitter for "
-          "latency-sensitive VMs: a trade-off to choose, not an error.",
+          "Deep C-states, and the powersave governor with a driver other than intel_pstate (which keeps the "
+          "lowest frequencies), save energy at the cost of wake-up latency and jitter for latency-sensitive "
+          "VMs: a trade-off to choose, not an error. powersave under intel_pstate is its normal mode.",
           "For latency-sensitive workloads select a performance profile in the BIOS (or cpupower), and limit "
           "C-states.",
           [KERNEL_CPUFREQ, KERNEL_CPUIDLE], _power, restart=True),
