@@ -29,6 +29,7 @@ ol.top{padding-left:1.4rem} ol.top li{margin:.3rem 0} ol.top .n{color:var(--mute
 #p-vms .scroll,#p-hosts .scroll,#p-drivers details .scroll{max-height:calc(100vh - 12rem)}
 .scroll.fit{display:inline-block;max-width:100%;vertical-align:top} .scroll.fit+h3{margin-top:.6rem}
 #vms td,#hosts td{white-space:nowrap} #vms td.long,#hosts td.long{max-width:18rem;overflow:hidden;text-overflow:ellipsis}
+#hosts td.long{max-width:11rem}
 .vmpanel .src{color:var(--muted);font-size:.78rem;display:block}
 table{border-collapse:separate;border-spacing:0;width:100%;font-size:.84rem}
 .scroll>table{margin:0} table.compact{width:auto;min-width:24rem}
@@ -244,10 +245,10 @@ function openHost(i){var h=HOSTS_DATA[i];if(!opener)opener=d.activeElement;while
 var close=el('button',{type:'button',cls:'close',text:'Close'});close.addEventListener('click',function(){go({vm:null,host:null});});
 panel.appendChild(el('div',{cls:'top'},[el('div',{},[el('h2',{id:'vmp-title',text:h.n}),
 el('p',{cls:'meta',text:'Host'+(MULTI?', cluster '+DATA.clusters[h.c]:'')})]),close]));
-findingsList($$('#rules td[data-host="'+i+'"]'));
-h.t.forEach(function(topic){if(!topic[1].length)return;panel.appendChild(el('h3',{text:topic[0]}));var x=el('dl',{cls:'hw'});
+function topicDl(topic){if(!topic[1].length)return;panel.appendChild(el('h3',{text:topic[0]}));var x=el('dl',{cls:'hw'});
 topic[1].forEach(function(r){x.appendChild(el('dt',{text:r[0]}));var dd=el('dd',{text:r[1]});
-if(r[2]&&r[2].length)dd.appendChild(el('span',{cls:'src',text:r[2][0]+(r[2][1]?', '+r[2][1]:'')}));x.appendChild(dd);});panel.appendChild(x);});
+if(r[2]&&r[2].length)dd.appendChild(el('span',{cls:'src',text:r[2][0]+(r[2][1]?', '+r[2][1]:'')}));x.appendChild(dd);});panel.appendChild(x);}
+topicDl(h.t[0]);findingsList($$('#rules td[data-host="'+i+'"]'));h.t.slice(1).forEach(topicDl);
 panel.appendChild(el('h3',{text:'Sources'}));panel.appendChild(dl(h.s.map(function(r){return [r[0],r[1]+(r[2]?': '+r[2]:'')+(r[3]?' ('+r[3]+')':'')];})));
 panel.classList.remove('hide');back.classList.remove('hide');close.focus();}
 function closeVm(){panel.classList.add('hide');back.classList.add('hide');if(opener&&d.contains(opener))opener.focus();opener=null;}
