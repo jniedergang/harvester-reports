@@ -6,6 +6,53 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
 changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
 
+## [0.8.0] - unreleased
+
+### Added
+
+- Host analysis: one record per node from the Kubernetes API, the host files of a support bundle
+  and Prometheus node-exporter, each value with its source and capture time. Twenty-three rules
+  with scope `host`, each from a real incident class: `HOST-CPU-OVERCOMMIT`,
+  `HOST-MEM-OVERCOMMIT`, `HOST-RESERVED-LOW`, `HOST-NUMA-FIT` (overallocation);
+  `HOST-ISCSI-INITIATOR-DUP`, `HOST-ISCSI-PATHS`, `HOST-MULTIPATH-PROFILE`,
+  `HOST-VENDOR-RULES-MISSING`, `HOST-DISK-ERRORS`, `HOST-DISK-SCHEDULER`,
+  `LONGHORN-DISK-PRESSURE` (storage); `HOST-MTU`, `HOST-LINK`, `HOST-BOND-DEGRADED`,
+  `HOST-NIC-ERRORS` (network); `HOST-CPU-MISMATCH`, `HOST-VERSION-SKEW` (homogeneity);
+  `HOST-CLOCKSOURCE`, `HOST-POWER-PROFILE`, `HOST-THP-HUGEPAGES`, `HOST-SWAP`,
+  `HOST-KERNEL-ERRORS` (tuning); `HOST-NTP` (time). Missing data is "not evaluable" with the
+  missing source named; thresholds are new configuration keys (`host_*`,
+  `longhorn_disk_min_available_percentage`).
+- `HOST-MULTIPATH-PROFILE` checks the multipath device section against the storage vendor's
+  published values; first profile Pure Storage / Everpure FlashArray.
+- Support bundle host files: each node's supportconfig archive is read in memory (never
+  extracted, unsafe member names refused, sizes capped, only the needed files kept), with its OEM
+  file names and categories, kubelet reserved arguments and kernel logs. Node archives nested in
+  the bundle (`nodes/<host>.zip`) and extracted node directories are both read.
+- Combined mode: `--kubeconfig` and `--bundle` together (library: `audit(kubeconfig=...,
+  bundle=...)`): the current state from the API and Prometheus, the host files from the bundle.
+  A bundle alone or a kubeconfig alone behave as before.
+- Report: a Hosts tab (sortable, filterable), a host side panel (data by topic with source and
+  date, findings with their fix), host targets clickable in the findings, hosts in the Summary key
+  figures, per-host source availability in the Collection tab, and `hosts.csv`.
+- New kinds read (read-only, added to the role of `access create` and to
+  `examples/rbac-readonly.yaml`): Longhorn nodes (`nodes.longhorn.io`) and VLAN statuses
+  (`vlanstatuses.network.harvesterhci.io`). Re-run `access create` (or re-apply the example) to
+  grant them; without them the dependent checks are not evaluable.
+- `setup` explains which checks need a support bundle or Prometheus and offers to combine a bundle
+  with the first audit.
+- Partial error codes `host_files_unreadable`, `host_files_unsafe`, `host_files_too_large`,
+  `host_files_no_match`.
+
+### Changed
+
+- `NODE-HYGIENE` ("Node state differences") no longer reports kernel and OS image differences:
+  `HOST-VERSION-SKEW` reports them per host, with the kubelet, container runtime and Harvester
+  versions. The rule id is kept.
+- JSON: `clusters[].cluster.hosts` and `clusters[].cluster.vlan_status` are new keys,
+  `cluster.nodes[]` gains `kubelet`, `container_runtime`, `addresses` and `taints`,
+  `cluster.vlanconfigs[]` gains `nics` and `node_selector` (additive, `schema_version` stays 1;
+  older reports load).
+
 ## [0.7.0] - 2026-12-03
 
 ### Added

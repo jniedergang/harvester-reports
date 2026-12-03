@@ -206,12 +206,26 @@ agent cannot report: rule `DRIVER-NOT-WHQL` uses it.
 python3 harvester-reports.pyz audit --bundle supportbundle_xxx.zip --cluster-name prod --out report-prod
 ```
 
+### 4e. Host checks (optional): add a support bundle and Prometheus
+
+The host checks (CPU, NUMA, iSCSI and multipath, disks, kernel errors, swap, clocksource) read the
+host files of a support bundle (Harvester UI, Support page, Generate a support bundle), the network
+and time checks read node-exporter. Give a recent bundle together with the live audit; without
+them those checks are "not evaluable":
+
+```bash
+python3 harvester-reports.pyz audit --kubeconfig ./audit.yaml --bundle supportbundle_xxx.zip \
+  --prometheus https://<rancher>/k8s/clusters/<id>/api/v1/namespaces/cattle-monitoring-system/services/http:rancher-monitoring-prometheus:9090/proxy \
+  --prometheus-token-file ./token --cluster-name prod --out report-prod
+```
+
 ## 5. Read the report
 
 Open `report-prod/report.html` in a browser. Start with the critical findings at the top,
 then warnings; each one lists the affected VMs, why it matters and the fix. The guest drivers
-section shows which driver versions run on how many VMs. `vms.csv`, `findings.csv` and
-`drivers.csv` are the same data in tabular form, `report.json` is for scripting.
+section shows which driver versions run on how many VMs, the Hosts tab one row per node (click a
+host for its data, each value with its source and capture date). `vms.csv`, `findings.csv`,
+`hosts.csv` and `drivers.csv` are the same data in tabular form, `report.json` is for scripting.
 
 Audited several clusters? `python3 harvester-reports.pyz merge report-prod/report.json report-dr/report.json --out report-all` combines them into one report.
 

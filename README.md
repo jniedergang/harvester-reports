@@ -5,7 +5,9 @@ Harvester or SUSE Virtualization cluster against a set of documented hardware an
 (emulated NIC or disk, missing Windows Hyper-V enlightenments and other Windows guest settings,
 domain controller sizing and restore risks, outdated or mixed guest drivers, disk policies,
 network and migration settings, live migration and maintenance readiness, backups and Longhorn
-redundancy, cluster resilience settings) and writes the result as a
+redundancy, cluster resilience settings) and the hosts under them (capacity and reservations,
+NUMA fit, iSCSI and multipath, disks, network links and MTU, CPU and version homogeneity, host
+tuning and time) and writes the result as a
 self-contained HTML report, plus JSON and CSV files for scripting.
 
 ![Summary tab: key figures, collection status and the rules that affect the most VMs](docs/images/report-summary.png)
@@ -16,8 +18,10 @@ self-contained HTML report, plus JSON and CSV files for scripting.
 
 ![VM side panel: hardware summary, findings grouped by severity with their fix, guest drivers](docs/images/report-vm-panel.png)
 
-More screenshots: [Guest drivers](docs/images/report-drivers.png), [Cluster](docs/images/report-cluster.png),
-[Collection](docs/images/report-collection.png).
+![Hosts tab: one row per node, and the host side panel with each value's source and capture date](docs/images/report-host-panel.png)
+
+More screenshots: [Hosts](docs/images/report-hosts.png), [Guest drivers](docs/images/report-drivers.png),
+[Cluster](docs/images/report-cluster.png), [Collection](docs/images/report-collection.png).
 
 See [QUICKSTART.md](QUICKSTART.md) for a six-step walkthrough.
 
@@ -255,6 +259,55 @@ guest agent connection and no live metrics, so only the rules that need those (C
 vCPU delay, RX drops) are reported as "not evaluable" instead of pass or finding. Guest drivers
 cannot be queried from a bundle: the report says so, and `--drivers-csv` supplies them.
 
+## Host analysis
+
+Since 0.8.0 the audit also checks the hosts (rules with scope `host`, Hosts tab, `hosts.csv`).
+Each host datum comes from one of three sources, and the report shows which one and when it was
+captured:
+
+- **Kubernetes API** (live or bundle): node capacity, allocatable and reserved resources, roles,
+  versions, KubeVirt CPU model and feature labels, Longhorn nodes and disks, VLAN configs and
+  statuses, and the VMs placed on each node.
+- **Support bundle host files**: for each collected node, its supportconfig archive
+  (`nodes/<host>/scc/scc_supportconfig_*.txz`: lscpu and NUMA, kernel command line, meminfo,
+  transparent and static huge pages, swap, lsblk with model and scheduler, SMART health, iSCSI
+  initiator, sessions and timeouts, `/etc/multipath.conf`, timedatectl, Harvester release), the
+  names of its OEM files (`configs/oem/*.yaml`, classified as multipath, udev, iSCSI, NVMe...),
+  its kubelet reserved arguments and its kernel logs (`logs/kernel.log*`: machine checks, lockups,
+  hung tasks, OOM kills, I/O errors, "beyond end of device", clocksource). The archive is read in
+  memory, never extracted: member names with an absolute path or `..` are refused, sizes are
+  capped, and only the files the rules need are kept (a multi-gigabyte `boot.txt` is skipped
+  unread). Node secrets (`harvester.config`, tokens) are never read; OEM files are reduced to
+  their name and categories.
+- **Prometheus node-exporter** (`--prometheus`): interface MTU, speed, carrier, error and drop
+  rates, bond members, time synchronisation and offset, CPU frequency governor, swap, disk
+  latency. A series is matched to a node by `node_uname_info`, a node label or the node IP.
+
+A bundle alone gives the API objects and the host files as captured; for the current state, give
+it together with a live audit (the API and Prometheus for the current state, the bundle for the
+host files):
+
+```bash
+harvester-reports audit --kubeconfig ./audit.yaml --bundle supportbundle_xxx.zip \
+  --prometheus URL --prometheus-token-file token --cluster-name prod --out report-prod
+```
+
+A check whose data is missing for a host is "not evaluable", with the missing source named (no
+bundle given, node not collected in the bundle, section absent from the supportconfig, no
+node-exporter series); a host out of a rule's scope (no iSCSI, no SAN, no running VM) passes.
+Thresholds are configuration keys (`host_*` and `longhorn_disk_min_available_percentage` in
+`examples/config.yaml`). `HOST-MULTIPATH-PROFILE` compares the multipath device section with the
+published values of the storage vendor (first profile: Pure Storage / Everpure FlashArray, from
+[Recommended DM-Multipath Settings](https://support.everpuredata.com/r/linux/recommended-dmmultipath-settings)
+and [iSCSI on SUSE, Multipath Configuration](https://support.everpuredata.com/r/linux/suse-iscsi-best-practices-multipath-configuration):
+`path_selector "service-time 0"`, `path_grouping_policy group_by_prio`, `prio alua`,
+`hardware_handler "1 alua"`, `failback immediate`, `path_checker tur`, `fast_io_fail_tmo 10`,
+`dev_loss_tmo 600`, `no_path_retry 0` or `fail`, `features "0"`), and the files between hosts; the
+effective values are those of `multipath -t`. Existing rules keep their ids: `NODE-OVERCOMMIT` and
+`CLUSTER-N1-HEADROOM` still report cluster-level load, `NET-MTU-CONSISTENCY` the configured MTUs,
+and `NODE-HYGIENE` cordoned and maintenance nodes, while version differences moved to
+`HOST-VERSION-SKEW`.
+
 ## Optional inputs
 
 - `--drivers-csv FILE`: a CSV with columns `namespace,vm,driver_name,driver_version` and an
@@ -274,11 +327,12 @@ cannot be queried from a bundle: the report says so, and `--drivers-csv` supplie
   cluster's row to a same-named VM; without `--cluster-name` every row is used regardless of its
   `cluster` column, keyed by `namespace,vm` only.
 - `--prometheus URL --prometheus-token-file FILE --window 24h`: reads CPU throttling, vCPU delay
-  and RX drop counters from the Prometheus of Rancher Monitoring, as instant queries whose rate or
+  and RX drop counters from the Prometheus of Rancher Monitoring, and the node-exporter series of
+  the host checks (see [Host analysis](#host-analysis)), as instant queries whose rate or
   increase is computed over the given window, with a bearer token read from `FILE`. Read-only
   queries only.
 - `--config FILE`: overrides default thresholds (domain controller name patterns and minimum
-  sizing, large VM thresholds, the memory above which single-stream migration is reported, the
+  sizing, large VM thresholds, the host checks thresholds, the memory above which single-stream migration is reported, the
   minimum Windows shutdown grace period, latest known VMDP driver versions, the maximum backup
   age, snapshot age and count, the maximum age of a failed migration still counted, the lowest
   acceptable Longhorn minimal available storage percentage, metric warning thresholds); see
@@ -295,24 +349,29 @@ harvester-reports audit --bundle supportbundle_dr.zip --cluster-name dr --out re
 harvester-reports merge report-prod/report.json report-dr/report.json --out report-all
 ```
 
-`report-all/` gets the same five files. The HTML gets a cluster selector ("All clusters" by
+`report-all/` gets the same six files. The HTML gets a cluster selector ("All clusters" by
 default) that filters every tab, a per-cluster table in the Summary, and a cluster column in the
-findings and VM tables; `vms.csv`, `findings.csv` and `drivers.csv` start with a
-`cluster` column. Cluster names must
+findings, VM and host tables; `vms.csv`, `findings.csv`, `hosts.csv` and `drivers.csv` start
+with a `cluster` column. Cluster names must
 be unique. `merge` also reads the `report.json` files written by 0.1.0.
 
 The HTML report is one self-contained file: no external script, stylesheet, font or image. It has
-six tabs:
+seven tabs:
 
-- **Summary**: key figures (VMs, Windows VMs, running VMs, findings per severity, checks not
-  evaluable), collection status (with a link to Collection when it is partial) and the five rules
+- **Summary**: key figures (VMs, Windows VMs, running VMs, hosts, hosts with findings, findings
+  per severity, checks not evaluable), collection status (with a link to Collection when it is partial) and the five rules
   that affect the most VMs.
-- **Findings**: one row per rule with its severity, scope, affected VMs and pass / finding / not
-  evaluable counts; filters by severity, scope and text; a row expands to the rationale, the fix,
+- **Findings**: one row per rule with its severity, scope (`host` for the host rules), affected
+  VMs and pass / finding / not evaluable counts; filters by severity, scope and text; a row expands to the rationale, the fix,
   whether a restart is needed, the references and the affected targets.
 - **Virtual machines**: the VM table with the number of findings per severity; clicking a VM name
   opens a side panel with its hardware summary, its findings grouped by severity with their fix,
   and its guest drivers.
+- **Hosts**: one row per node (roles, CPU, threads, memory, running VMs, vCPU and memory ratios,
+  kernel, bridge and bond MTUs, iSCSI sessions, findings per severity), sortable and filterable;
+  clicking a host opens a side panel with its findings and its data grouped by topic (overview,
+  CPU and memory, storage, network, versions, time and kernel log), each value followed by its
+  source and capture date, and the availability of each source.
 - **Guest drivers**: see below.
 - **Cluster**: nodes (capacity, allocatable, OS image, kernel, labels of interest), the settings
   read and the networks (network attachment definitions, VLAN configs, cluster networks).
@@ -320,11 +379,12 @@ six tabs:
   for a `Forbidden` the RBAC fix (`access create`, with `--guest-drivers` for exec, or by hand
   re-apply `examples/rbac-readonly.yaml` or the guest-drivers RoleBinding per namespace) and the
   command to check it (`access check`, or `kubectl auth can-i`); guest agent
-  coverage and the guest driver collection errors per namespace.
+  coverage, the guest driver collection errors per namespace, and per host which sources were
+  available (API, support bundle, Prometheus) and why not.
 
 Every table sorts by clicking a column header (numbers, quantities and versions compare as such,
-so 2.6.1.51 comes after 2.6.1.9). The open tab, the cluster and the open VM are kept in the
-address (`#tab=vms&vm=<namespace>/<name>`, prefixed with the cluster name in a merged report), so
+so 2.6.1.51 comes after 2.6.1.9). The open tab, the cluster and the open VM or host are kept in
+the address (`#tab=vms&vm=<namespace>/<name>`, `#tab=hosts&host=<node>`, prefixed with the cluster name in a merged report), so
 a link can be shared and the back button works. With scripts disabled the page is a plain document:
 every tab is shown stacked in order, with no control that would not work. Printing shows every tab
 and expands every detail.
@@ -553,17 +613,21 @@ prod = audit(kubeconfig="./prod.yaml", cluster_name="prod", timeout=60,
              progress=lambda step, message: print(step, message))
 # one cluster from a support bundle, with threshold overrides given as a dict
 dr = audit(bundle="supportbundle_dr.zip", cluster_name="dr", config={"dc_min_vcpu": 2})
+# live, with the host files of a recent support bundle for the host checks (0.8.0)
+prod = audit(kubeconfig="./prod.yaml", bundle="supportbundle_prod.zip", cluster_name="prod")
 
 both = merge([prod, dr])
 html = render_html(both)          # str
-csvs = render_csv(both)           # {"vms.csv": str, "findings.csv": str, "drivers.csv": str}
+csvs = render_csv(both)           # {"vms.csv", "findings.csv", "drivers.csv", "hosts.csv"}: str each
 text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
 ```
 
 - `audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=None, guest=True,
   drivers_csv=None, prometheus_url=None, prometheus_token=None, window="24h", progress=None,
-  timeout=60, collect_guest_drivers=False) -> AuditResult`: exactly one of `kubeconfig` or
-  `bundle`; `collect_guest_drivers=True` (live only, `ConfigError` with a bundle) queries the guest
+  timeout=60, collect_guest_drivers=False) -> AuditResult`: `kubeconfig`, `bundle`, or both
+  (since 0.8.0: the live state from the API, only the host files from the bundle; at least one is
+  required, `ConfigError` otherwise); `collect_guest_drivers=True` (needs `kubeconfig`,
+  `ConfigError` with a bundle alone) queries the guest
   agents as described in [Guest drivers](#guest-drivers). Each VM's `drivers` is a list of
   `{"name", "version", "date", "vendor_id", "device_id", "source", "signature"}` and `drivers_reason`
   says why it is empty; entries of a report written before 0.6.0 get `""`/`None` defaults and source
@@ -585,11 +649,15 @@ text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
   non-finite number is written as `null`); `AuditResult.from_dict(d)` rebuilds it exactly, also
   accepts a 0.1.0 `report.json`, and refuses a newer major `schema_version` with `ConfigError`.
 - `ClusterAudit`: `name`, `source` (`live` or `bundle`), `harvester_version`, `vms`, `cluster`,
-  `findings`, `counts` (rule id to `pass`/`finding`/`na` counts), `errors`.
+  `findings`, `counts` (rule id to `pass`/`finding`/`na` counts), `errors`, and (0.8.0) `hosts`,
+  the `HostRecord` list also found in `cluster.hosts` (JSON: `clusters[].cluster.hosts`): node
+  data with `data_sources` (field to `[source, captured_at]`, source `api`, `bundle` or
+  `prometheus`) and `sources` (per source `{"status", "detail", "captured_at"}`); `None` means
+  unknown. A report written before 0.8.0 loads with no hosts.
 - `merge(results) -> AuditResult`: concatenates the clusters, refuses duplicate cluster names
   with `ConfigError`, keeps the newest `generated_at`.
-- `render_html(result)`: one self-contained HTML page with the six tabs described in
-  [Multi-cluster report](#multi-cluster-report) (Summary, Findings, Virtual machines, Guest
+- `render_html(result)`: one self-contained HTML page with the seven tabs described in
+  [Multi-cluster report](#multi-cluster-report) (Summary, Findings, Virtual machines, Hosts, Guest
   drivers, Cluster, Collection). For several clusters (after a `merge`) a cluster selector filters
   every tab, and the findings and VM tables get a leading `cluster` column instead of being
   repeated per cluster.

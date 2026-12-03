@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Regenerate the README screenshots (docs/images/*.png) from the committed demo fixtures only.
 
-Report tabs: tests/demo_report.py (fixture bundle + tests/fixtures/guest-drivers.csv, and its
-Forbidden variant for the Collection tab), rendered with render_html and captured with Playwright
+Report tabs: tests/demo_report.py (fixture bundle with its synthetic host files, fake node-exporter
+answers + tests/fixtures/guest-drivers.csv, and its Forbidden variant for the Collection tab), rendered with render_html and captured with Playwright
 at 1440x900. Terminal images: real runs of `access create` and `setup` in a pty against the fake
 kubectl of tests/fake_kubectl.py, shown in an HTML terminal mock. Not part of the package.
 
@@ -74,7 +74,7 @@ def transcripts():
         cmd = ["access", "create", "--admin-kubeconfig", "./admin.yaml", "--guest-drivers"]
         yield ("access-create.png", "harvester-reports access create", False,
                "$ harvester-reports " + " ".join(cmd) + "\n" + run_pty(cmd, ["y"], access))
-        answers = ["", "./admin.yaml", "https://172.16.3.100:6443", "./ca.crt", "y", "", "", "y", "", "demo", ""]
+        answers = ["", "./admin.yaml", "https://172.16.3.100:6443", "./ca.crt", "y", "", "", "y", "", "demo", "", ""]
         yield ("setup.png", "harvester-reports setup", True, "$ harvester-reports setup\n" + run_pty(["setup"], answers, setup))
     finally:
         shutil.rmtree(access, ignore_errors=True)
@@ -118,6 +118,8 @@ def main():
         ("report-findings.png", "demo", "#tab=findings&rule=HW-EMULATED-NIC", False),
         ("report-vms.png", "demo", "#tab=vms", False),
         ("report-vm-panel.png", "demo", "#tab=vms&vm=demo%2Fwin-legacy", False),
+        ("report-hosts.png", "demo", "#tab=hosts", False),
+        ("report-host-panel.png", "demo", "#tab=hosts&host=node-b", False),
         ("report-drivers.png", "demo", "#tab=drivers", True),
         ("report-cluster.png", "demo", "#tab=cluster", False),
         ("report-collection.png", "forbidden", "#tab=collection", True),
