@@ -1,0 +1,847 @@
+"""0.8.0 host rules (scope "host"): overallocation, storage, network, homogeneity, tuning, time.
+
+Every check runs per HostRecord: "na" when the data it needs was not collected for that host (the
+detail says which source was missing), "pass" when the host is out of scope (no iSCSI, no SAN,
+nothing running). Thresholds come from the config (documented defaults in config.py); multipath
+values come from the storage vendor's public documentation (VENDOR_PROFILES)."""
+from collections import Counter, defaultdict
+
+from harvester_reports.rules.base import Finding, Rule
+from harvester_reports.rules.common import counts
+
+HV_HOST = "https://docs.harvesterhci.io/v1.8/host/"
+HV_ADVANCED = "https://docs.harvesterhci.io/v1.8/advanced/index"
+HV_NETWORK = "https://docs.harvesterhci.io/v1.8/networking/index"
+HV_CSI = "https://docs.harvesterhci.io/v1.8/advanced/csidriver"
+HV_TROUBLESHOOT = "https://docs.harvesterhci.io/v1.8/troubleshooting/harvester"
+KV_OVERCOMMIT = "https://kubevirt.io/user-guide/compute/node_overcommit/"
+KV_NUMA = "https://kubevirt.io/user-guide/compute/numa/"
+KV_HW = "https://kubevirt.io/user-guide/compute/virtual_hardware/"
+K8S_RESERVED = "https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/"
+K8S_SWAP = "https://kubernetes.io/docs/concepts/cluster-administration/swap-memory-management/"
+LONGHORN_SETTINGS = "https://longhorn.io/docs/1.9.0/references/settings/"
+OPEN_ISCSI = "https://github.com/open-iscsi/open-iscsi/blob/master/README"
+KERNEL_THP = "https://docs.kernel.org/admin-guide/mm/transhuge.html"
+KERNEL_CPUFREQ = "https://docs.kernel.org/admin-guide/pm/cpufreq.html"
+KERNEL_CPUIDLE = "https://docs.kernel.org/admin-guide/pm/cpuidle.html"
+KERNEL_TIMEKEEPING = "https://docs.kernel.org/timers/timekeeping.html"
+KERNEL_BLK_MQ = "https://docs.kernel.org/block/blk-mq.html"
+CHRONY = "https://chrony-project.org/doc/4.6/chrony.conf.html"
+EVERPURE_DM = "https://support.everpuredata.com/r/linux/recommended-dmmultipath-settings"
+EVERPURE_SUSE_ISCSI = "https://support.everpuredata.com/r/linux/suse-iscsi-best-practices-multipath-configuration"
+
+# Multipath device settings recommended by storage vendors (values only, from their public pages).
+# A value given as a tuple accepts any of its members ("0" and "fail" both stop queueing at once).
+VENDOR_PROFILES = {
+    "pure": {
+        "label": "Pure Storage / Everpure FlashArray (SCSI)",
+        "vendor": "PURE", "product": "FlashArray",
+        "detect": {"iscsi_target": "purestorage", "disk_model": "FlashArray"},
+        "values": {"path_selector": "service-time 0", "path_grouping_policy": "group_by_prio", "prio": "alua",
+                   "hardware_handler": "1 alua", "failback": "immediate", "path_checker": "tur",
+                   "fast_io_fail_tmo": "10", "dev_loss_tmo": "600", "no_path_retry": ("0", "fail"),
+                   "features": "0"},
+        "references": [EVERPURE_DM, EVERPURE_SUSE_ISCSI],
+    },
+}
+KERNEL_ERROR_KINDS = (("mce_uncorrected", "uncorrected hardware error"), ("mce", "hardware error (MCE)"),
+                      ("hard_lockup", "hard lockup"), ("soft_lockup", "soft lockup"), ("hung_task", "hung task"),
+                      ("rcu_stall", "RCU stall"), ("oom_kill", "kernel OOM kill"),
+                      ("cgroup_oom_kill", "memory cgroup OOM kill"))
+DEEP_CSTATES = ("C3", "C6", "C7", "C8", "C9", "C10")
+OUT_OF_SCOPE_MODELS = ("", "host-model", "host-passthrough")
+
+
+def _n(x) -> str:
+    return "{:,}".format(int(x)).replace(",", " ")
+
+
+def _day(ts: str) -> str:
+    return (ts or "")[:10]
+
+
+def _missing(h, source, what):
+    """The na detail: what is missing and why that source has nothing for this host."""
+    st = (h.sources or {}).get(source) or {}
+    why = st.get("detail") or "not collected"
+    if st.get("status") in ("ok", "partial"):
+        return "%s not collected for this host" % what
+    return "%s unknown: %s" % (what, why)
+
+
+def _run(rule_id, severity, hosts, check):
+    findings, c = [], counts()
+    for h in hosts:
+        out = check(h)
+        c[out[0]] += 1
+        if out[0] == "finding":
+            findings.append(Finding(rule_id, out[2] if len(out) > 2 else severity, h.name, out[1]))
+    return findings, c
+
+
+def _api_hosts(cluster):
+    return [h for h in cluster.hosts if (h.sources.get("api") or {}).get("status") == "ok"]
+
+
+def _no_hosts(cluster):
+    return [], counts(n=1)
+
+
+def _majority(values):
+    """The most common value and its count (ties: the smallest value, for a stable report)."""
+    counter = Counter(values)
+    top = max(counter.values())
+    return sorted(v for v, n in counter.items() if n == top)[0], top
+
+
+# --- overallocation --------------------------------------------------------------------------
+
+def _cpu_overcommit(vms, cluster, cfg):
+    hosts = _api_hosts(cluster)
+    if not hosts:
+        return _no_hosts(cluster)
+    pct = (cluster.overcommit or {}).get("cpu")
+    warn = pct / 100.0 if isinstance(pct, (int, float)) and not isinstance(pct, bool) and pct > 0 \
+        else cfg["host_cpu_overcommit_warn"]
+    origin = "overcommit-config cpu %s %%" % pct if warn != cfg["host_cpu_overcommit_warn"] or pct else "default"
+
+    def check(h):
+        if h.vcpu_running is None:
+            return ("na", "running VMs not read")
+        if not h.threads:
+            return ("na", "host threads unknown")
+        ratio = h.vcpu_running / float(h.threads)
+        detail = "%d vCPU of running VMs on %d threads (%.1fx)" % (h.vcpu_running, h.threads, ratio)
+        if ratio > warn:
+            return ("finding", "%s, above %.0fx (%s)" % (detail, warn, origin), "warning")
+        if ratio > cfg["host_cpu_overcommit_info"]:
+            return ("finding", "%s, above %gx" % (detail, cfg["host_cpu_overcommit_info"]), "info")
+        return ("pass", detail)
+    return _run("HOST-CPU-OVERCOMMIT", "warning", hosts, check)
+
+
+def _mem_overcommit(vms, cluster, cfg):
+    hosts = _api_hosts(cluster)
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        if h.memory_running_gib is None:
+            return ("na", "running VMs not read")
+        if not h.alloc_memory_gib:
+            return ("na", "allocatable memory unknown")
+        ratio = h.memory_running_gib / h.alloc_memory_gib
+        if ratio > cfg["host_memory_overcommit_warn"]:
+            return ("finding", "%.0f GiB guest memory of running VMs on %.0f GiB allocatable (%.0f%%), %.0f GiB physical"
+                    % (h.memory_running_gib, h.alloc_memory_gib, ratio * 100, h.memory_gib or 0))
+        return ("pass", "")
+    return _run("HOST-MEM-OVERCOMMIT", "warning", hosts, check)
+
+
+def _reserved_low(vms, cluster, cfg):
+    hosts = _api_hosts(cluster)
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        if h.reserved_memory_gib is None or not h.memory_gib:
+            return ("na", "capacity or allocatable memory unknown")
+        need = max(cfg["host_reserved_min_gib"], h.memory_gib * cfg["host_reserved_min_percent"] / 100.0)
+        if h.reserved_memory_gib < need:
+            args = ", ".join("%s=%s" % kv for kv in sorted(h.kubelet_reserved.items()))
+            return ("finding", "%.1f GiB of %.0f GiB kept from pods (capacity - allocatable), below %.1f GiB%s"
+                    % (h.reserved_memory_gib, h.memory_gib, need,
+                       "; kubelet %s" % args if args else ""))
+        return ("pass", "")
+    return _run("HOST-RESERVED-LOW", "warning", hosts, check)
+
+
+def _numa_fit(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    running = defaultdict(list)
+    for vm in vms:
+        if vm.running and vm.node:
+            running[vm.node].append(vm)
+
+    def check(h):
+        if not h.numa_nodes:
+            return ("na", _missing(h, "bundle", "NUMA layout (lscpu of the supportconfig)"))
+        if h.numa_nodes == 1:
+            return ("pass", "one NUMA node")
+        if h.vms_running is None:
+            return ("na", "running VMs not read")
+        threads = min(h.numa_cpus) if h.numa_cpus else (h.threads or 0) // h.numa_nodes
+        mem = h.numa_memory_gib or 0
+        big = [vm for vm in running.get(h.name, []) if not vm.numa
+               and ((threads and vm.vcpu > threads) or (mem and vm.memory_gib > mem))]
+        if not big:
+            return ("pass", "")
+        big.sort(key=lambda v: (-v.vcpu, -v.memory_gib, v.key))
+        return ("finding", "%d running VM(s) larger than one NUMA node (%d threads, %.0f GiB): %s" % (
+            len(big), threads, mem, ", ".join("%s/%s (%d vCPU, %.0f GiB)" % (v.namespace, v.name, v.vcpu, v.memory_gib)
+                                             for v in big[:5]) + (", ..." if len(big) > 5 else "")))
+    return _run("HOST-NUMA-FIT", "warning", hosts, check)
+
+
+# --- storage ---------------------------------------------------------------------------------
+
+def _initiator_dup(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    owners = defaultdict(list)
+    for h in hosts:
+        if h.iscsi_initiator:
+            owners[h.iscsi_initiator].append(h.name)
+
+    def check(h):
+        if h.iscsi_initiator is None:
+            return ("na", _missing(h, "bundle", "iSCSI initiator name"))
+        others = [n for n in owners.get(h.iscsi_initiator, []) if n != h.name] if h.iscsi_initiator else []
+        if others:
+            return ("finding", "initiator name %s also used by %s" % (h.iscsi_initiator, ", ".join(sorted(others))))
+        return ("pass", "")
+    return _run("HOST-ISCSI-INITIATOR-DUP", "critical", hosts, check)
+
+
+def _paths_of(h):
+    if h.iscsi_sessions is not None:
+        return "sessions", h.iscsi_sessions
+    if h.iscsi_node_paths is not None:
+        return "configured node records", h.iscsi_node_paths
+    return None, None
+
+
+def _iscsi_paths(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    by_basis = defaultdict(dict)
+    for h in hosts:
+        basis, paths = _paths_of(h)
+        if basis:
+            by_basis[basis][h.name] = paths
+    minimum = cfg["host_iscsi_min_paths"]
+
+    def check(h):
+        basis, paths = _paths_of(h)
+        if basis is None:
+            return ("na", _missing(h, "bundle", "iSCSI sessions"))
+        group = by_basis[basis]
+        targets = sorted({t for p in group.values() for t in p})
+        if not targets:
+            return ("pass", "no iSCSI target")
+        issues = []
+        for t in targets:
+            n = paths.get(t, 0)
+            best = max(p.get(t, 0) for p in group.values())
+            if n < best or n < minimum:
+                issues.append("%s: %d (%s %d)" % (t, n, "other nodes up to" if n < best else "minimum", max(best, minimum)
+                                                 if n < best else minimum))
+        if issues:
+            note = "" if basis == "sessions" else " (sessions not readable in the supportconfig)"
+            return ("finding", "%s per target%s: %s" % (basis, note, "; ".join(issues)))
+        return ("pass", "")
+    return _run("HOST-ISCSI-PATHS", "warning", hosts, check)
+
+
+def _norm(value) -> str:
+    return " ".join(str(value).replace('"', "").split()).lower()
+
+
+def _vendors(h):
+    found = set()
+    for key, prof in VENDOR_PROFILES.items():
+        det = prof["detect"]
+        stanzas = (h.multipath or {}).get("devices") or []
+        if any(_norm(d.get("vendor", "")) == prof["vendor"].lower() for d in stanzas):
+            found.add(key)
+        if any(det["iscsi_target"] in t for t in list((h.iscsi_sessions or {})) + list((h.iscsi_node_paths or {}))):
+            found.add(key)
+        if any(det["disk_model"].lower() in (d.get("model") or "").lower() for d in h.disks or []):
+            found.add(key)
+    return sorted(found)
+
+
+def _mp_signature(mp):
+    if mp is None:
+        return "none"
+    devices = sorted(tuple(sorted((k, _norm(v)) for k, v in d.items())) for d in mp.get("devices") or [])
+    return repr((sorted((k, _norm(v)) for k, v in (mp.get("defaults") or {}).items()), devices))
+
+
+def _multipath_profile(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    read = [h for h in hosts if h.multipath_read]
+    signatures = Counter(_mp_signature(h.multipath) for h in read)
+    majority, top = _majority([_mp_signature(h.multipath) for h in read]) if read else (None, 0)
+
+    def check(h):
+        if not h.multipath_read:
+            return ("na", _missing(h, "bundle", "multipath configuration (etc.txt of the supportconfig)"))
+        issues = []
+        for key in _vendors(h):
+            prof = VENDOR_PROFILES[key]
+            if h.multipath is None:
+                issues.append("%s storage seen, no /etc/multipath.conf: multipath-tools built-in values apply "
+                              "(check `multipath -t`)" % prof["label"])
+                continue
+            stanza = next((d for d in h.multipath.get("devices") or []
+                           if _norm(d.get("vendor", "")) == prof["vendor"].lower()
+                           and prof["product"].lower() in _norm(d.get("product", ""))), None)
+            if stanza is None:
+                issues.append("%s storage seen, no device section for vendor %s product %s"
+                              % (prof["label"], prof["vendor"], prof["product"]))
+                continue
+            wrong = []
+            for k, expected in prof["values"].items():
+                allowed = expected if isinstance(expected, tuple) else (expected,)
+                actual = stanza.get(k)
+                if actual is None or _norm(actual) not in [_norm(a) for a in allowed]:
+                    wrong.append("%s %s (vendor: %s)" % (k, actual if actual is not None else "unset",
+                                                        " or ".join(allowed)))
+            if wrong:
+                issues.append("%s device section differs from the vendor values: %s" % (prof["label"], "; ".join(wrong)))
+        if len(read) > 1 and len(signatures) > 1 and _mp_signature(h.multipath) != majority:
+            issues.append("multipath.conf differs from %d other node(s)" % top)
+        if issues:
+            return ("finding", " | ".join(issues))
+        return ("pass", "" if h.multipath or _vendors(h) else "no multipath configuration, no known SAN vendor")
+    return _run("HOST-MULTIPATH-PROFILE", "warning", hosts, check)
+
+
+def _vendor_rules(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    with_oem = [h for h in hosts if h.oem_files is not None]
+    holders = defaultdict(set)
+    cats = {}
+    for h in with_oem:
+        for f in h.oem_files:
+            if f.get("categories"):
+                holders[f["name"]].add(h.name)
+                cats[f["name"]] = f["categories"]
+
+    def check(h):
+        if h.oem_files is None:
+            return ("na", _missing(h, "bundle", "OEM files"))
+        missing, alone = [], []
+        for name, owners in sorted(holders.items()):
+            if len(owners) == len(with_oem):
+                continue
+            label = "%s (%s)" % (name, ", ".join(cats[name]))
+            if h.name not in owners and len(owners) * 2 > len(with_oem):
+                missing.append("%s, on %d of %d nodes" % (label, len(owners), len(with_oem)))
+            elif h.name in owners and len(owners) * 2 <= len(with_oem):
+                alone.append("%s, on %d of %d nodes" % (label, len(owners), len(with_oem)))
+        parts = (["missing " + "; ".join(missing)] if missing else []) + (["only here and on few nodes: " + "; ".join(alone)]
+                                                                           if alone else [])
+        return ("finding", " | ".join(parts)) if parts else ("pass", "")
+    return _run("HOST-VENDOR-RULES-MISSING", "warning", hosts, check)
+
+
+def _disk_errors(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        if h.kernel_events is None and h.disks is None:
+            return ("na", _missing(h, "bundle", "kernel log and disks"))
+        issues = []
+        for kind, label in (("io_error", "I/O error"), ("beyond_end", "\"beyond end of device\"")):
+            ev = (h.kernel_events or {}).get(kind)
+            if ev and ev.get("count"):
+                issues.append("%s %s line(s) from %s to %s" % (_n(ev["count"]), label, _day(ev.get("first")),
+                                                             _day(ev.get("last"))))
+        for d in h.disks or []:
+            if d.get("smart") and d["smart"].upper() not in ("PASSED", "OK"):
+                issues.append("SMART %s on %s (%s)" % (d["smart"], ", ".join(d.get("names") or []), d.get("model") or "?"))
+        if issues:
+            return ("finding", "; ".join(issues))
+        return ("pass", "")
+    return _run("HOST-DISK-ERRORS", "warning", hosts, check)
+
+
+def _disk_scheduler(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    allowed = set(cfg["host_disk_schedulers"])
+
+    def check(h):
+        if h.disks is None:
+            return ("na", _missing(h, "bundle", "disks (lsblk of the supportconfig)"))
+        odd = ["%s on %d %s disk(s) (%s)" % (d["scheduler"], d.get("count", 1), d.get("model") or "?",
+                                             ", ".join(d.get("names") or []))
+               for d in h.disks if d.get("rotational") is False and d.get("scheduler") and d["scheduler"] not in allowed]
+        odd += ["%s on %d device-mapper device(s)" % (s, n) for s, n in sorted(h.dm_schedulers.items())
+                if s not in allowed]
+        return ("finding", "; ".join(odd)) if odd else ("pass", "")
+    return _run("HOST-DISK-SCHEDULER", "info", hosts, check)
+
+
+def _longhorn_pressure(vms, cluster, cfg):
+    hosts = _api_hosts(cluster)
+    if not hosts:
+        return _no_hosts(cluster)
+    try:
+        minimum = float(cluster.longhorn_settings.get("storage-minimal-available-percentage"))
+        origin = "Longhorn setting"
+    except (TypeError, ValueError):
+        minimum, origin = float(cfg["longhorn_disk_min_available_percentage"]), "default"
+
+    def check(h):
+        if h.longhorn_disks is None:
+            return ("na", "Longhorn nodes not read")
+        issues = []
+        for d in h.longhorn_disks:
+            if d.get("maximum_gib") and d.get("available_gib") is not None:
+                pct = 100.0 * d["available_gib"] / d["maximum_gib"]
+                if pct < minimum:
+                    issues.append("%s: %.0f%% available (%.0f of %.0f GiB), below %.0f%% (%s)" % (
+                        d.get("path") or d.get("name"), pct, d["available_gib"], d["maximum_gib"], minimum, origin))
+            if d.get("schedulable") is False and d.get("allow_scheduling") is not False:
+                issues.append("%s: not schedulable" % (d.get("path") or d.get("name")))
+        return ("finding", "; ".join(issues)) if issues else ("pass", "" if h.longhorn_disks else "no Longhorn disk")
+    return _run("LONGHORN-DISK-PRESSURE", "warning", hosts, check)
+
+
+# --- network ---------------------------------------------------------------------------------
+
+def _uplinks(h, cluster):
+    """{vlan config name: (cluster network, MTU, uplink NIC names)} that apply to this host."""
+    by_name = {v["name"]: v for v in cluster.vlanconfigs}
+    names = {s["vlan_config"] for s in cluster.vlan_status if s.get("node") == h.name}
+    if not names:  # no VlanStatus: a VLAN config whose node selector matches the hostname label
+        for v in cluster.vlanconfigs:
+            sel = v.get("node_selector") or {}
+            if not sel or sel.get("kubernetes.io/hostname") in (h.name, h.name.split(".", 1)[0]):
+                names.add(v["name"])
+    return {n: (by_name[n]["cluster_network"], by_name[n].get("mtu"), by_name[n].get("nics") or [])
+            for n in sorted(names) if n in by_name}
+
+
+def _watched(name, uplink_nics):
+    base = name.split(".", 1)[0]
+    return base.endswith("-br") or base.endswith("-bo") or name in uplink_nics
+
+
+def _mtu(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    all_nics = {n for v in cluster.vlanconfigs for n in v.get("nics") or []}
+    values = defaultdict(list)
+    for h in hosts:
+        for nic in h.nics or []:
+            if nic.get("mtu") is not None and _watched(nic["name"], all_nics):
+                values[nic["name"]].append(nic["mtu"])
+
+    def check(h):
+        if h.nics is None:
+            return ("na", _missing(h, "prometheus", "interface MTU (node-exporter)"))
+        issues = []
+        mtus = {n["name"]: n.get("mtu") for n in h.nics}
+        for _, (cn, mtu, _nics) in _uplinks(h, cluster).items():
+            for dev in (cn + "-br", cn + "-bo"):
+                if mtus.get(dev) is not None and mtu and mtus[dev] < mtu:
+                    issues.append("%s MTU %d, below the cluster network %s MTU %d" % (dev, mtus[dev], cn, mtu))
+        for name, mtu in sorted(mtus.items()):
+            if mtu is None or name not in values or len(values[name]) < 2:
+                continue
+            common, n = _majority(values[name])
+            if mtu != common and n > 1:
+                issues.append("%s MTU %d, %d other node(s) %d" % (name, mtu, n, common))
+        return ("finding", "; ".join(issues)) if issues else ("pass", "")
+    return _run("HOST-MTU", "warning", hosts, check)
+
+
+def _link(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    speeds = defaultdict(list)
+    for h in hosts:
+        nics = {n["name"]: n for n in h.nics or []}
+        for vc, (_, _, uplinks) in _uplinks(h, cluster).items():
+            for u in uplinks:
+                if (nics.get(u) or {}).get("speed_mbps"):
+                    speeds[(vc, u)].append(nics[u]["speed_mbps"])
+
+    def check(h):
+        if h.nics is None:
+            return ("na", _missing(h, "prometheus", "link state (node-exporter)"))
+        ups = _uplinks(h, cluster)
+        if not ups:
+            return ("pass", "no VLAN config uplink on this node")
+        nics = {n["name"]: n for n in h.nics}
+        issues = []
+        for vc, (cn, _, uplinks) in ups.items():
+            seen = {u: nics[u] for u in uplinks if u in nics}
+            for u, nic in sorted(seen.items()):
+                if nic.get("carrier") == 0:
+                    issues.append("%s carrier down (uplink of %s)" % (u, vc))
+            local = {nic.get("speed_mbps") for nic in seen.values() if nic.get("speed_mbps")}
+            if len(local) > 1:
+                issues.append("uplinks of %s at different speeds: %s" % (vc, ", ".join(
+                    "%s %s Mb/s" % (u, nic.get("speed_mbps")) for u, nic in sorted(seen.items()))))
+            for u, nic in sorted(seen.items()):
+                s = nic.get("speed_mbps")
+                if s and len(speeds[(vc, u)]) > 1:
+                    common, n = _majority(speeds[(vc, u)])
+                    if s != common and n > 1:
+                        issues.append("%s at %s Mb/s, %d other node(s) %s Mb/s" % (u, s, n, common))
+        return ("finding", "; ".join(issues)) if issues else ("pass", "")
+    return _run("HOST-LINK", "warning", hosts, check)
+
+
+def _bond(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        if h.bonds is None:
+            return ("na", _missing(h, "prometheus", "bond state (node-exporter)"))
+        bad = ["%s: %s of %s members active" % (b["name"], b.get("active"), b.get("slaves")) for b in h.bonds
+               if b.get("active") is not None and b.get("slaves") is not None and b["active"] < b["slaves"]]
+        return ("finding", "; ".join(bad)) if bad else ("pass", "")
+    return _run("HOST-BOND-DEGRADED", "warning", hosts, check)
+
+
+def _nic_errors(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        if h.nics is None:
+            return ("na", _missing(h, "prometheus", "interface counters (node-exporter)"))
+        issues = []
+        for nic in h.nics:
+            errs = (nic.get("rx_errors") or 0) + (nic.get("tx_errors") or 0)
+            drops = (nic.get("rx_drops") or 0) + (nic.get("tx_drops") or 0)
+            if errs > cfg["host_nic_errors_per_second"]:
+                issues.append("%s %.1f errors/s" % (nic["name"], errs))
+            if drops > cfg["host_nic_drops_per_second"]:
+                issues.append("%s %.0f drops/s" % (nic["name"], drops))
+        return ("finding", "; ".join(issues)) if issues else ("pass", "")
+    return _run("HOST-NIC-ERRORS", "warning", hosts, check)
+
+
+# --- homogeneity -----------------------------------------------------------------------------
+
+def _cpu_mismatch(vms, cluster, cfg):
+    hosts = [h for h in cluster.hosts if h.schedulable is not False]
+    if not hosts:
+        return _no_hosts(cluster)
+    named = sorted({vm.cpu_model for vm in vms if vm.cpu_model not in OUT_OF_SCOPE_MODELS}
+                   | ({cluster.default_cpu_model} if cluster.default_cpu_model not in (None,) + OUT_OF_SCOPE_MODELS
+                      else set()))
+    models = [h.kubevirt_host_model or h.cpu_model for h in hosts if h.kubevirt_host_model or h.cpu_model]
+    common, n = _majority(models) if models else (None, 0)
+    feature_sets = [set(h.kubevirt_features) for h in hosts if h.kubevirt_features]
+    feature_count = Counter(f for s in feature_sets for f in s)
+
+    def check(h):
+        model = h.kubevirt_host_model or h.cpu_model
+        if not model and h.kubevirt_cpu_models is None:
+            return ("na", "CPU model unknown (node labels and supportconfig missing)")
+        issues, severity = [], "warning"
+        if h.kubevirt_cpu_models is not None:
+            missing = [m for m in named if m not in h.kubevirt_cpu_models]
+            if missing:
+                severity = "critical"
+                issues.append("CPU model(s) used by VMs not offered here: %s" % ", ".join(missing))
+        if model and common and model != common and n > 1:
+            issues.append("CPU %s, %d other node(s) %s" % (model, n, common))
+        if h.kubevirt_features is not None and len(feature_sets) > 1:
+            lacking = sorted(f for f, c in feature_count.items() if c * 2 > len(feature_sets)
+                             and f not in h.kubevirt_features)
+            if lacking:
+                issues.append("CPU features most nodes have and this one lacks: %s" % ", ".join(lacking[:12])
+                              + (", ..." if len(lacking) > 12 else ""))
+        return ("finding", "; ".join(issues), severity) if issues else ("pass", "")
+    return _run("HOST-CPU-MISMATCH", "warning", hosts, check)
+
+
+VERSION_FIELDS = (("kernel", "kernel"), ("os_image", "OS image"), ("kubelet_version", "kubelet"),
+                  ("container_runtime", "container runtime"), ("harvester_version", "Harvester"))
+
+
+def _version_skew(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    majors = {}
+    for key, _ in VERSION_FIELDS:
+        vals = [getattr(h, key) for h in hosts if getattr(h, key)]
+        if len(set(vals)) > 1:
+            majors[key] = _majority(vals)
+
+    def check(h):
+        if not any(getattr(h, key) for key, _ in VERSION_FIELDS):
+            return ("na", "versions unknown")
+        issues = []
+        for key, label in VERSION_FIELDS:
+            v = getattr(h, key)
+            if key in majors and v and v != majors[key][0]:
+                issues.append("%s %s, %d other node(s) %s" % (label, v, majors[key][1], majors[key][0]))
+        return ("finding", "; ".join(issues)) if issues else ("pass", "")
+    return _run("HOST-VERSION-SKEW", "info", hosts, check)
+
+
+# --- tuning ----------------------------------------------------------------------------------
+
+def _clocksource(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        unstable = ((h.kernel_events or {}).get("clocksource_unstable") or {}).get("count")
+        if not h.clocksource and not unstable:
+            return ("na", _missing(h, "bundle", "clocksource (kernel log)"))
+        if unstable:
+            return ("finding", "the kernel marked a clocksource unstable %s time(s), last %s; current %s" % (
+                unstable, _day(h.kernel_events["clocksource_unstable"].get("last")), h.clocksource or "unknown"))
+        if h.clocksource != "tsc":
+            return ("finding", "clocksource %s" % h.clocksource)
+        return ("pass", "tsc")
+    return _run("HOST-CLOCKSOURCE", "warning", hosts, check)
+
+
+def _power(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        if not h.governor and h.cstates is None:
+            return ("na", "governor and C-states unknown (cpupower absent from the supportconfig, no node-exporter "
+                          "cpufreq series)")
+        issues = []
+        if h.governor == "powersave":
+            issues.append("CPU frequency governor powersave")
+        deep = [c for c in h.cstates or [] if any(c.upper().startswith(d) for d in DEEP_CSTATES)]
+        if deep:
+            issues.append("deep C-states enabled: %s" % ", ".join(deep))
+        return ("finding", "; ".join(issues)) if issues else ("pass", h.governor)
+    return _run("HOST-POWER-PROFILE", "info", hosts, check)
+
+
+def _thp(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        if h.hugepages_total is None and not h.thp:
+            return ("na", _missing(h, "bundle", "memory settings (memory.txt of the supportconfig)"))
+        if h.hugepages_total and h.hugepages_free == h.hugepages_total:
+            size = (h.hugepage_size_kib or 2048) * h.hugepages_total / 1048576.0
+            return ("finding", "%d huge pages (%.1f GiB) reserved and none in use; THP %s"
+                    % (h.hugepages_total, size, h.thp or "unknown"))
+        return ("pass", "THP %s, %s huge pages" % (h.thp or "unknown", h.hugepages_total
+                                                   if h.hugepages_total is not None else "unknown"))
+    return _run("HOST-THP-HUGEPAGES", "info", hosts, check)
+
+
+def _swap(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        if h.swap_total_gib is None:
+            return ("na", _missing(h, "bundle", "swap (meminfo or node-exporter)"))
+        if h.swap_total_gib > 0:
+            return ("finding", "%.1f GiB of swap" % h.swap_total_gib)
+        return ("pass", "")
+    return _run("HOST-SWAP", "warning", hosts, check)
+
+
+def _kernel_errors(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        if h.kernel_events is None:
+            return ("na", _missing(h, "bundle", "kernel log"))
+        issues = []
+        for kind, label in KERNEL_ERROR_KINDS:
+            ev = h.kernel_events.get(kind)
+            if ev and ev.get("count"):
+                issues.append("%s %s line(s), last %s" % (_n(ev["count"]), label, _day(ev.get("last"))))
+        if not issues:
+            return ("pass", "window %s to %s" % tuple(_day(x) for x in (h.kernel_log_window or ["", ""])[:2])
+                    if h.kernel_log_window else "")
+        window = " (kernel log %s to %s)" % (_day(h.kernel_log_window[0]), _day(h.kernel_log_window[1])) \
+            if len(h.kernel_log_window) == 2 and h.kernel_log_window[0] else ""
+        severity = "critical" if (h.kernel_events.get("mce_uncorrected") or {}).get("count") else "warning"
+        return ("finding", "; ".join(issues) + window, severity)
+    return _run("HOST-KERNEL-ERRORS", "warning", hosts, check)
+
+
+# --- time ------------------------------------------------------------------------------------
+
+def _ntp(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    raw = (cluster.harvester_settings or {}).get("ntp-servers")
+    empty = cluster.settings_read and (not raw or '"ntpServers":[]' in raw.replace(" ", "")
+                                       or '"ntpServers":null' in raw.replace(" ", ""))
+    note = "; the ntp-servers setting is empty (see CLUSTER-RESILIENCE-SETTINGS)" if empty else ""
+
+    def check(h):
+        if h.ntp_synchronized is None and h.ntp_offset_seconds is None:
+            return ("na", "time synchronisation unknown (timedatectl of the supportconfig or node-exporter timex)")
+        issues = []
+        if h.ntp_synchronized is False:
+            issues.append("clock not synchronised")
+        if h.ntp_offset_seconds is not None and abs(h.ntp_offset_seconds) > cfg["host_ntp_max_offset_seconds"]:
+            issues.append("offset %.3f s (above %g s)" % (h.ntp_offset_seconds, cfg["host_ntp_max_offset_seconds"]))
+        return ("finding", "; ".join(issues) + note) if issues else ("pass", "")
+    return _run("HOST-NTP", "warning", hosts, check)
+
+
+def _rule(rid, title, severity, rationale, fix, refs, check, restart=False):
+    return Rule(rid, title, severity, "host", rationale, fix, restart, refs, check_fleet=check)
+
+
+HOST_RULES = [
+    _rule("HOST-CPU-OVERCOMMIT", "Host vCPU overcommit above the configured ratio", "warning",
+          "vCPUs of running VMs per host thread. Above the overcommit-config ratio (Harvester's default 1600 %, "
+          "16x) VMs wait for CPU; above 4x it is worth watching. NODE-OVERCOMMIT reports the same load against "
+          "its own lower thresholds, CLUSTER-N1-HEADROOM the loss of the busiest node.",
+          "Rebalance VMs across hosts, add hosts, or lower the vCPU count of idle VMs.",
+          [KV_OVERCOMMIT, HV_ADVANCED], _cpu_overcommit),
+    _rule("HOST-MEM-OVERCOMMIT", "Guest memory of running VMs above the host allocatable memory", "warning",
+          "Guest memory beyond what the kubelet can allocate only fits through memory overcommit: a burst of the "
+          "guests then reaches the host OOM killer or freezes the node without one.",
+          "Rebalance VMs, add memory or hosts, or reduce the memory overcommit ratio.",
+          [KV_OVERCOMMIT, HV_ADVANCED], _mem_overcommit),
+    _rule("HOST-RESERVED-LOW", "Too little memory reserved for the host system", "warning",
+          "Capacity minus allocatable is what the kubelet keeps from pods for the OS, RKE2, Longhorn and the "
+          "kubelet itself. Below max(1 GiB, 3 % of memory) a busy host has no margin: the management plane "
+          "competes with the VMs (a management cluster OOM came from this).",
+          "Set system-reserved and kube-reserved memory (and eviction thresholds) for the host size in the RKE2 "
+          "kubelet arguments, then restart the kubelet node by node.",
+          [K8S_RESERVED, HV_HOST], _reserved_low, restart=True),
+    _rule("HOST-NUMA-FIT", "Running VM larger than one NUMA node of its host", "warning",
+          "A VM with more vCPUs or memory than one NUMA node, without a guest NUMA topology, spreads over nodes: "
+          "remote memory access slows it, a frequent cause of unexplained VM slowness on large hosts.",
+          "Size the VM to fit one NUMA node, or give it dedicated CPUs with guest NUMA passthrough.",
+          [KV_NUMA, KV_HW], _numa_fit, restart=True),
+    _rule("HOST-ISCSI-INITIATOR-DUP", "Same iSCSI initiator name on several hosts", "critical",
+          "The array identifies hosts by initiator name: two hosts with the same name share LUN masks and "
+          "reservations, a direct risk of data corruption (often a cloned OS image).",
+          "Give each host a unique InitiatorName in /etc/iscsi/initiatorname.iscsi and update the array host "
+          "definitions.",
+          [OPEN_ISCSI, HV_CSI], _initiator_dup),
+    _rule("HOST-ISCSI-PATHS", "iSCSI paths per target differ between hosts or below the minimum", "warning",
+          "A host with fewer sessions to a target than the others (or below two) loses redundancy: one link or "
+          "controller failure takes its LUNs down while other hosts survive.",
+          "Log in to every portal of the target on each host (iscsiadm -m discovery / -m node -l) and check the "
+          "iSCSI interfaces.",
+          [OPEN_ISCSI, HV_CSI], _iscsi_paths),
+    _rule("HOST-MULTIPATH-PROFILE", "Multipath settings differ from the storage vendor values", "warning",
+          "multipath decides how a LUN behaves when paths fail: queueing forever (no_path_retry queue) hangs the "
+          "host on an all-paths-down event, wrong timeouts lengthen failovers. Checked against the vendor's "
+          "published values (first profile: Pure Storage / Everpure FlashArray) and between hosts.",
+          "Align the device section of /etc/multipath.conf with the vendor values on every host (through an OEM "
+          "file so it survives upgrades), then `multipathd reconfigure`; check the effective values with "
+          "`multipath -t` and `multipathd show maps status`.",
+          [EVERPURE_DM, EVERPURE_SUSE_ISCSI, HV_CSI], _multipath_profile),
+    _rule("HOST-VENDOR-RULES-MISSING", "Storage or kernel OEM files present on some hosts only", "warning",
+          "Vendor udev rules, multipath, iSCSI or NVMe settings are applied through /oem files: a host without "
+          "the file of the others behaves differently on the same storage.",
+          "Copy the missing OEM file to the host (or remove a stray one), then reboot it in a maintenance window.",
+          [HV_HOST], _vendor_rules, restart=True),
+    _rule("HOST-DISK-ERRORS", "Disk I/O errors in the kernel log or failing SMART health", "warning",
+          "I/O errors and \"beyond end of device\" lines show failing disks, lost paths or stale multipath "
+          "devices left after a volume was detached (a LUN number later reused by another volume is a data "
+          "integrity risk). A SMART health other than PASSED announces a disk failure.",
+          "Identify the devices (dmesg, multipath -ll), replace failing disks, and clean stale SCSI devices "
+          "and maps with the storage vendor.",
+          [HV_TROUBLESHOOT, EVERPURE_SUSE_ISCSI], _disk_errors),
+    _rule("HOST-DISK-SCHEDULER", "I/O scheduler other than none or mq-deadline on flash devices", "info",
+          "SSD, NVMe and multipath devices are best served by none (or mq-deadline); bfq or kyber add latency.",
+          "Set the scheduler with a udev rule in an OEM file (queue/scheduler), as storage vendors document.",
+          [KERNEL_BLK_MQ], _disk_scheduler),
+    _rule("LONGHORN-DISK-PRESSURE", "Longhorn disk short of free space or not schedulable", "warning",
+          "Below storage-minimal-available-percentage Longhorn stops scheduling replicas on the disk; a full disk "
+          "degrades volumes.",
+          "Free space (snapshots, orphan replicas), add disks, or rebalance replicas.",
+          [LONGHORN_SETTINGS], _longhorn_pressure),
+    _rule("HOST-MTU", "Interface MTU differs between hosts or below the cluster network", "warning",
+          "A bridge, bond or uplink with another MTU than on the other hosts, or below its VLAN config, drops "
+          "large frames only on that host: migrations and VM traffic fail depending on placement.",
+          "Set the same MTU on the VLAN config and the uplinks of every host.",
+          [HV_NETWORK], _mtu),
+    _rule("HOST-LINK", "Uplink down or at a different speed", "warning",
+          "A configured uplink without carrier, or members of an uplink at different speeds, halves the "
+          "bandwidth or the redundancy of a cluster network on that host.",
+          "Check cabling, switch ports and NIC firmware; use members of the same speed.",
+          [HV_NETWORK], _link),
+    _rule("HOST-BOND-DEGRADED", "Bond with inactive members", "warning",
+          "A bond running with fewer active members than configured has lost its redundancy.",
+          "Restore the failed link (cable, switch port, NIC).",
+          [HV_NETWORK], _bond),
+    _rule("HOST-NIC-ERRORS", "Interface errors or drops above the threshold", "warning",
+          "Steady receive or transmit errors point at cabling or NIC problems; drops at saturation or ring "
+          "buffers too small.",
+          "Check the link (cable, optics, switch counters), NIC firmware and ring sizes.",
+          [HV_NETWORK], _nic_errors),
+    _rule("HOST-CPU-MISMATCH", "CPU model or features differ between hosts", "warning",
+          "Live migration needs the destination to offer the VM's CPU model and features: a host with another "
+          "CPU generation receives fewer VMs, and a VM whose named CPU model a host does not offer can never "
+          "run there (critical).",
+          "Use a CPU model every host offers for portable VMs, or keep hosts of one CPU generation per cluster.",
+          [KV_HW, HV_HOST], _cpu_mismatch, restart=True),
+    _rule("HOST-VERSION-SKEW", "Kernel, OS, kubelet or Harvester version differs between hosts", "info",
+          "Different versions on hosts show an upgrade that did not finish on every node. NODE-HYGIENE keeps "
+          "the cordoned and maintenance nodes.",
+          "Finish the upgrade on the hosts that lag behind.",
+          [HV_HOST], _version_skew),
+    _rule("HOST-CLOCKSOURCE", "Host clocksource is not tsc", "warning",
+          "VMs keep time best on a host using the TSC; a fallback to hpet or acpi_pm (the kernel marks the TSC "
+          "unstable) makes timekeeping slower and guest clocks drift (seen with SAP HANA hosts).",
+          "Check BIOS power and TSC settings and firmware, then reboot; investigate why the TSC was marked unstable.",
+          [KERNEL_TIMEKEEPING], _clocksource, restart=True),
+    _rule("HOST-POWER-PROFILE", "CPU power saving favours energy over latency", "info",
+          "The powersave governor and deep C-states save energy at the cost of wake-up latency and jitter for "
+          "latency-sensitive VMs: a trade-off to choose, not an error.",
+          "For latency-sensitive workloads select a performance profile in the BIOS (or cpupower), and limit "
+          "C-states.",
+          [KERNEL_CPUFREQ, KERNEL_CPUIDLE], _power, restart=True),
+    _rule("HOST-THP-HUGEPAGES", "Huge pages reserved but unused", "info",
+          "Static huge pages are taken from the host memory at boot: unused they are lost to VMs and the system. "
+          "The transparent huge pages mode is shown for reference.",
+          "Remove the hugepages reservation from the kernel arguments, or give the VMs that need them hugepages.",
+          [KERNEL_THP], _thp, restart=True),
+    _rule("HOST-SWAP", "Swap enabled on a host", "warning",
+          "Harvester hosts run without swap: a swapping host slows every VM unpredictably, and the kubelet memory "
+          "accounting assumes no swap.",
+          "Disable swap on the host (swapoff and remove it from the OEM configuration).",
+          [K8S_SWAP], _swap, restart=True),
+    _rule("HOST-KERNEL-ERRORS", "Hardware errors, lockups or OOM kills in the kernel log", "warning",
+          "Machine check errors, soft or hard lockups, hung tasks, RCU stalls and OOM kills in the collected kernel "
+          "log precede host freezes and VM crashes; an uncorrected hardware error is critical.",
+          "Check the hardware (BMC event log, memory, firmware) for MCEs, the memory pressure and reservations "
+          "for OOM kills, the storage paths for hung tasks.",
+          [HV_TROUBLESHOOT], _kernel_errors),
+    _rule("HOST-NTP", "Host clock not synchronised", "warning",
+          "An unsynchronised host clock drifts, and a VM's clock is set from its host after every live migration; "
+          "certificates and etcd suffer too.",
+          "Set the ntp-servers setting and check that every host reaches the servers (timedatectl, chronyc).",
+          [CHRONY, HV_ADVANCED], _ntp),
+]

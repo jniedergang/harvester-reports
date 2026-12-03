@@ -36,6 +36,19 @@ DEFAULTS = {
     "metrics_throttle_warn": 0.05,
     "metrics_vcpu_delay_warn": 0.1,
     "metrics_rx_drops_warn": 1000,
+    # 0.8.0 host analysis. CPU overcommit: the Harvester overcommit-config "cpu" percentage is the
+    # warning ratio when it is readable (1600 % = 16x by default), else host_cpu_overcommit_warn.
+    "host_cpu_overcommit_warn": 16.0,
+    "host_cpu_overcommit_info": 4.0,
+    "host_memory_overcommit_warn": 1.0,  # guest memory of running VMs / allocatable memory
+    "host_reserved_min_gib": 1.0,  # capacity - allocatable memory below max(this, the percentage)
+    "host_reserved_min_percent": 3.0,
+    "host_iscsi_min_paths": 2,  # sessions (or configured node records) per iSCSI target
+    "host_disk_schedulers": ["none", "mq-deadline"],  # accepted on SSD, NVMe and device-mapper devices
+    "host_nic_errors_per_second": 1.0,  # receive + transmit errors
+    "host_nic_drops_per_second": 100.0,  # receive + transmit drops
+    "host_ntp_max_offset_seconds": 0.1,
+    "longhorn_disk_min_available_percentage": 25,  # used when the Longhorn setting is not read
 }
 
 

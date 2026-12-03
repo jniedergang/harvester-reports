@@ -47,7 +47,9 @@ def findings(cluster, rule_id):
     ("NET-MTU-CONSISTENCY", {"clusternetwork/vmnet": "warning"}),
     ("RUNSTRATEGY-HA-GAP", {"demo/win-legacy": "info"}),
     ("CLUSTER-RESILIENCE-SETTINGS", {"settings/auto-rotate-rke2-certs": "info", "settings/ntp-servers": "warning"}),
-    ("NODE-HYGIENE", {"node-d": "info", "nodes/kernel": "info", "nodes/os-image": "info"}),
+    ("NODE-HYGIENE", {"node-d": "info"}),
+    # 0.8.0: node-d still runs the 1.7.0 kernel and OS image (moved here from NODE-HYGIENE)
+    ("HOST-VERSION-SKEW", {"node-d": "info"}),
     # 0.5.0: win-dc01 sets clock.timezone, but its virt-launcher image (sles/16.0) has no time zone
     # data (launcher_images_without_tzdata), so the timezone is ignored. The other Windows VMs set
     # no timezone and the bundle has no live guest agent data, so their guest time zone is unknown

@@ -112,17 +112,7 @@ def _node_hygiene(vms, cluster, cfg):
             c["finding"] += 1
         else:
             c["pass"] += 1
-    for key, target, label in (("kernel", "nodes/kernel", "kernel"), ("os_image", "nodes/os-image", "OS image")):
-        values = defaultdict(list)
-        for n in cluster.nodes:
-            if n.get(key):
-                values[n[key]].append(n["name"])
-        if len(values) > 1:
-            findings.append(Finding("NODE-HYGIENE", "info", target, "%s differs between nodes: %s" % (label, "; ".join(
-                "%s (%s)" % (v, ", ".join(sorted(names))) for v, names in sorted(values.items())))))
-            c["finding"] += 1
-        else:
-            c["pass"] += 1
+    # 0.8.0: kernel and OS image differences moved to HOST-VERSION-SKEW (one finding per host)
     managers = [n["name"] for n in cluster.nodes if (n.get("labels") or {}).get("cpumanager") == "true"]
     dedicated = [vm for vm in vms if vm.dedicated_cpu]
     if dedicated and len(managers) < 2:
@@ -152,11 +142,10 @@ CLUSTER_RULES = [
          "and the guest clock is set from the host after each live migration.",
          "Enable vm-force-reset-policy and auto-rotate-rke2-certs, and set ntp-servers.",
          False, [HV_SETTINGS], check_fleet=_resilience),
-    Rule("NODE-HYGIENE", "Node state or version differences", "info", "cluster",
-         "Cordoned or maintenance nodes reduce capacity, kernel or OS image differences show an unfinished "
-         "upgrade, an obsolete host CPU model label keeps host-model VMs off a node, and dedicated-CPU VMs need "
-         "the CPU manager on at least two nodes to migrate.",
-         "Finish maintenance and upgrades, review the CPU model configuration, enable the CPU manager on more "
-         "nodes.",
+    Rule("NODE-HYGIENE", "Node state differences", "info", "cluster",
+         "Cordoned or maintenance nodes reduce capacity, an obsolete host CPU model label keeps host-model VMs "
+         "off a node, and dedicated-CPU VMs need the CPU manager on at least two nodes to migrate. Version "
+         "differences between nodes are reported per host by HOST-VERSION-SKEW (since 0.8.0).",
+         "Finish maintenance, review the CPU model configuration, enable the CPU manager on more nodes.",
          False, [HV_HOST, KV_HW_CPU, KV_CPU_DEDICATED], check_fleet=_node_hygiene),
 ]

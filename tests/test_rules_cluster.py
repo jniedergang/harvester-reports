@@ -112,16 +112,17 @@ def test_node_hygiene():
                   os_image="Harvester v1.7.0")]
     findings, counts = run("NODE-HYGIENE", [vm("pinned", dedicated_cpu=True)], ClusterFacts(nodes=nodes))
     got = sev(findings)
-    assert got == {"c": "info", "d": "info", "nodes/kernel": "info", "nodes/os-image": "info", "nodes/cpumanager": "info"}
+    # 0.8.0: kernel and OS image differences are reported per host by HOST-VERSION-SKEW
+    assert got == {"c": "info", "d": "info", "nodes/cpumanager": "info"}
     assert "maintenance" in [f for f in findings if f.target == "c"][0].detail
     assert "obsolete" in [f for f in findings if f.target == "d"][0].detail
-    assert counts == {"pass": 2, "finding": 2 + 3, "na": 0}  # 4 nodes + 3 cluster checks
+    assert counts == {"pass": 2, "finding": 2 + 1, "na": 0}  # 4 nodes + the CPU manager check
 
 
 def test_node_hygiene_clean_and_na():
     nodes = [node("a", {"cpumanager": "true"}), node("b", {"cpumanager": "true"})]
     findings, counts = run("NODE-HYGIENE", [vm("pinned", dedicated_cpu=True)], ClusterFacts(nodes=nodes))
-    assert findings == [] and counts == {"pass": 5, "finding": 0, "na": 0}
+    assert findings == [] and counts == {"pass": 3, "finding": 0, "na": 0}
     assert run("NODE-HYGIENE", [], ClusterFacts())[1] == {"pass": 0, "finding": 0, "na": 1}
 
 

@@ -40,8 +40,9 @@ def all_rules() -> List[Rule]:
     from harvester_reports.rules.windows_rules import WINDOWS_RULES
     from harvester_reports.rules.storage_rules import STORAGE_RULES
     from harvester_reports.rules.cluster_rules import CLUSTER_RULES
+    from harvester_reports.rules.host_rules import HOST_RULES
     return (VM_RULES + FLEET_RULES + AVAILABILITY_RULES + WINDOWS_RULES + STORAGE_RULES + CLUSTER_RULES
-            + METRIC_RULES)
+            + METRIC_RULES + HOST_RULES)
 
 
 def run_rules(vms, cluster, config, rules: Optional[List[Rule]] = None) -> Tuple[List[Finding], Dict[str, Dict[str, int]]]:

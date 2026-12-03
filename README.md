@@ -366,10 +366,33 @@ needs a guest or VM restart.
 | `DRIVER-NOT-WHQL` | VMDP driver not WHQL signed | info | [link](https://www.suse.com/download/suse-vmdp/) |
 | `DRIVER-OUTDATED` | Guest driver older than the latest known release | info | [link](https://github.com/SUSE/vmdp/releases) |
 | `EVICTION-STRATEGY-NONE` | VM shut down instead of migrated during node maintenance | warning | [link](https://kubevirt.io/user-guide/cluster_admin/node_maintenance/) |
+| `HOST-BOND-DEGRADED` | Bond with inactive members | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
+| `HOST-CLOCKSOURCE` | Host clocksource is not tsc | warning | [link](https://docs.kernel.org/timers/timekeeping.html) |
+| `HOST-CPU-MISMATCH` | CPU model or features differ between hosts | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
+| `HOST-CPU-OVERCOMMIT` | Host vCPU overcommit above the configured ratio | warning | [link](https://kubevirt.io/user-guide/compute/node_overcommit/) |
+| `HOST-DISK-ERRORS` | Disk I/O errors in the kernel log or failing SMART health | warning | [link](https://docs.harvesterhci.io/v1.8/troubleshooting/harvester) |
+| `HOST-DISK-SCHEDULER` | I/O scheduler other than none or mq-deadline on flash devices | info | [link](https://docs.kernel.org/block/blk-mq.html) |
+| `HOST-ISCSI-INITIATOR-DUP` | Same iSCSI initiator name on several hosts | critical | [link](https://github.com/open-iscsi/open-iscsi/blob/master/README) |
+| `HOST-ISCSI-PATHS` | iSCSI paths per target differ between hosts or below the minimum | warning | [link](https://github.com/open-iscsi/open-iscsi/blob/master/README) |
+| `HOST-KERNEL-ERRORS` | Hardware errors, lockups or OOM kills in the kernel log | warning | [link](https://docs.harvesterhci.io/v1.8/troubleshooting/harvester) |
+| `HOST-LINK` | Uplink down or at a different speed | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
+| `HOST-MEM-OVERCOMMIT` | Guest memory of running VMs above the host allocatable memory | warning | [link](https://kubevirt.io/user-guide/compute/node_overcommit/) |
+| `HOST-MTU` | Interface MTU differs between hosts or below the cluster network | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
+| `HOST-MULTIPATH-PROFILE` | Multipath settings differ from the storage vendor values | warning | [link](https://support.everpuredata.com/r/linux/recommended-dmmultipath-settings) |
+| `HOST-NIC-ERRORS` | Interface errors or drops above the threshold | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
+| `HOST-NTP` | Host clock not synchronised | warning | [link](https://chrony-project.org/doc/4.6/chrony.conf.html) |
+| `HOST-NUMA-FIT` | Running VM larger than one NUMA node of its host | warning | [link](https://kubevirt.io/user-guide/compute/numa/) |
+| `HOST-POWER-PROFILE` | CPU power saving favours energy over latency | info | [link](https://docs.kernel.org/admin-guide/pm/cpufreq.html) |
+| `HOST-RESERVED-LOW` | Too little memory reserved for the host system | warning | [link](https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/) |
+| `HOST-SWAP` | Swap enabled on a host | warning | [link](https://kubernetes.io/docs/concepts/cluster-administration/swap-memory-management/) |
+| `HOST-THP-HUGEPAGES` | Huge pages reserved but unused | info | [link](https://docs.kernel.org/admin-guide/mm/transhuge.html) |
+| `HOST-VENDOR-RULES-MISSING` | Storage or kernel OEM files present on some hosts only | warning | [link](https://docs.harvesterhci.io/v1.8/host/) |
+| `HOST-VERSION-SKEW` | Kernel, OS, kubelet or Harvester version differs between hosts | info | [link](https://docs.harvesterhci.io/v1.8/host/) |
 | `HW-EMULATED-DISK` | Emulated disk bus | critical | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `HW-EMULATED-NIC` | Emulated network card | critical | [link](https://kubevirt.io/user-guide/network/interfaces_and_networks/) |
 | `INVTSC-WINDOWS` | Invariant TSC required on a Windows VM | warning | [link](https://bugzilla.redhat.com/show_bug.cgi?id=2100054) |
 | `LARGE-VM-PLACEMENT` | Large VM without dedicated CPU placement | info | [link](https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/) |
+| `LONGHORN-DISK-PRESSURE` | Longhorn disk short of free space or not schedulable | warning | [link](https://longhorn.io/docs/1.9.0/references/settings/) |
 | `LONGHORN-REDUNDANCY` | Longhorn volume or setting with weak redundancy | warning | [link](https://longhorn.io/docs/latest/references/settings/) |
 | `MET-CPU-THROTTLE` | Compute container CPU throttling (measured) | warning | |
 | `MET-RX-DROPS` | Packets dropped towards the guest (measured) | info | |
@@ -382,7 +405,7 @@ needs a guest or VM restart.
 | `NET-MTU-CONSISTENCY` | Inconsistent MTU in a cluster network | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
 | `NET-SINGLE-QUEUE` | Single network queue on a multi-vCPU VM | info | [link](https://kubevirt.io/user-guide/network/interfaces_and_networks/) |
 | `NO-STORAGE-NETWORK` | Longhorn without a dedicated storage network | warning | [link](https://docs.harvesterhci.io/v1.8/advanced/storagenetwork) |
-| `NODE-HYGIENE` | Node state or version differences | info | [link](https://docs.harvesterhci.io/v1.8/host/) |
+| `NODE-HYGIENE` | Node state differences | info | [link](https://docs.harvesterhci.io/v1.8/host/) |
 | `NODE-OVERCOMMIT` | Host overcommit above thresholds | info | |
 | `PANIC-DEVICE` | Hyper-V panic device on a Windows VM | warning | [link](https://www.qemu.org/docs/master/system/i386/hyperv.html) |
 | `RUNSTRATEGY-HA-GAP` | VM not restarted automatically after a failure | info | [link](https://kubevirt.io/user-guide/compute/run_strategies/) |
@@ -511,8 +534,8 @@ Where some rules get their data:
 - `CLUSTER-RESILIENCE-SETTINGS` treats an absent setting as Harvester's default
   (`vm-force-reset-policy` enabled, `auto-rotate-rke2-certs` disabled, no NTP server).
   `NODE-HYGIENE` reports cordoned or maintenance nodes, nodes with the KubeVirt
-  `obsolete-host-model` label, kernel or OS image differences, and fewer than two CPU manager
-  nodes when VMs use dedicated CPUs.
+  `obsolete-host-model` label, and fewer than two CPU manager nodes when VMs use dedicated CPUs;
+  since 0.8.0 kernel and OS image differences are reported per host by `HOST-VERSION-SKEW`.
 - Some findings carry a severity different from their rule's (for example one migration target
   is a warning under a critical rule): the finding severity is the one counted in the KPIs.
 

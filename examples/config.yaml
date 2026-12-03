@@ -17,3 +17,15 @@ migration_failure_max_age_days: 7
 snapshot_max_age_days: 30
 snapshot_max_count: 10
 longhorn_min_available_percentage: 10
+# 0.8.0 host analysis (scope "host")
+host_cpu_overcommit_warn: 16.0     # vCPU per host thread, used when overcommit-config cpu is not readable
+host_cpu_overcommit_info: 4.0
+host_memory_overcommit_warn: 1.0   # guest memory of running VMs / allocatable memory
+host_reserved_min_gib: 1.0         # capacity - allocatable memory below max(this, the percentage)
+host_reserved_min_percent: 3.0
+host_iscsi_min_paths: 2
+host_disk_schedulers: [none, mq-deadline]
+host_nic_errors_per_second: 1.0
+host_nic_drops_per_second: 100.0
+host_ntp_max_offset_seconds: 0.1
+longhorn_disk_min_available_percentage: 25  # when the Longhorn setting is not read
