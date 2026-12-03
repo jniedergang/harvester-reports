@@ -52,14 +52,14 @@ def test_cpu_overcommit_uses_the_overcommit_setting_then_the_default():
 
 
 def test_memory_overcommit_and_reserved_memory():
-    hosts = [host("a", memory_gib=256, alloc_memory_gib=248, reserved_memory_gib=8, memory_running_gib=300),
+    hosts = [host("a", memory_gib=256, alloc_memory_gib=244, reserved_memory_gib=12, memory_running_gib=300),
              host("b", memory_gib=1024, alloc_memory_gib=1023.9, reserved_memory_gib=0.1, memory_running_gib=10,
                   kubelet_reserved={"system-reserved": "cpu=520m"}),
              host("c")]
     got, counts = run("HOST-MEM-OVERCOMMIT", hosts)
     assert list(got) == ["a"] and "300 GiB guest memory" in got["a"][1] and counts["na"] == 1
     got, counts = run("HOST-RESERVED-LOW", hosts)
-    assert list(got) == ["b"] and "below 30.7 GiB" in got["b"][1] and "system-reserved=cpu=520m" in got["b"][1]
+    assert list(got) == ["b"] and "below 27.2 GiB" in got["b"][1] and "system-reserved=cpu=520m" in got["b"][1]
     assert counts == {"pass": 1, "finding": 1, "na": 1}
 
 
@@ -353,3 +353,25 @@ def test_powersave_under_intel_pstate_is_not_flagged_alone():
     got, counts = run("HOST-POWER-PROFILE", hosts)
     assert set(got) == {"acpi", "deep"} and got["deep"][1] == "deep C-states enabled: C6"
     assert "powersave" in got["acpi"][1] and "acpi-cpufreq" in got["acpi"][1]
+
+
+def test_reserved_memory_follows_the_tiered_formula_or_a_flat_override():
+    from harvester_reports.rules.host_rules import GKE_RESERVED, reserved_need
+    assert round(reserved_need(1024, CFG), 2) == 27.24 and round(reserved_need(256, CFG), 2) == 11.88
+    assert round(reserved_need(16, CFG), 2) == 2.6 and reserved_need(2, CFG) == 1.0  # floor host_reserved_min_gib
+    hosts = [host("a", memory_gib=256, alloc_memory_gib=248, reserved_memory_gib=8)]
+    got, _ = run("HOST-RESERVED-LOW", hosts)
+    assert "below 11.9 GiB" in got["a"][1] and "tiered" in got["a"][1]
+    flat = dict(CFG, host_reserved_min_percent=3.0)
+    findings, counts = RULES["HOST-RESERVED-LOW"].check_fleet([], ClusterFacts(hosts=hosts), flat)
+    assert findings == [] and counts["pass"] == 1  # 3 % of 256 GiB = 7.7 GiB
+    assert GKE_RESERVED in RULES["HOST-RESERVED-LOW"].references
+
+
+def test_reserved_tiers_are_validated():
+    import pytest
+    from harvester_reports.errors import ConfigError
+    assert merge_config({"host_reserved_tiers": [[8, 20], [8, 10]]})["host_reserved_tiers"] == [[8, 20], [8, 10]]
+    for bad in ([[4]], [[4, "x"]], [[-1, 5]], [[4, 120]], "25%"):
+        with pytest.raises(ConfigError, match="host_reserved_tiers"):
+            merge_config({"host_reserved_tiers": bad})

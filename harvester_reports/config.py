@@ -41,8 +41,15 @@ DEFAULTS = {
     "host_cpu_overcommit_warn": 16.0,
     "host_cpu_overcommit_info": 4.0,
     "host_memory_overcommit_warn": 1.0,  # guest memory of running VMs / allocatable memory
-    "host_reserved_min_gib": 1.0,  # capacity - allocatable memory below max(this, the percentage)
-    "host_reserved_min_percent": 3.0,
+    # HOST-RESERVED-LOW: capacity - allocatable memory below max(host_reserved_min_gib, need), need
+    # the tiered kube-reserved formula of managed Kubernetes (GKE, AKS): host_reserved_tiers lists
+    # [GiB, percent] slices from the bottom (25 % of the first 4 GiB, 20 % of the next 4...), then
+    # host_reserved_above_percent of the rest (about 27 GiB for 1 TiB). host_reserved_min_percent > 0
+    # replaces the tiers by a flat percentage of the memory (the 0.8.0 development default was 3).
+    "host_reserved_min_gib": 1.0,
+    "host_reserved_tiers": [[4, 25], [4, 20], [8, 10], [112, 6]],
+    "host_reserved_above_percent": 2.0,
+    "host_reserved_min_percent": 0.0,
     "host_iscsi_min_paths": 2,  # sessions (or configured node records) per iSCSI target
     "host_disk_io_error_lines_warn": 100,  # kernel I/O error lines from which HOST-DISK-ERRORS warns (info below)
     "host_disk_schedulers": ["none", "mq-deadline"],  # accepted on SSD, NVMe and device-mapper devices
@@ -63,6 +70,12 @@ def _check_value(key, value, origin):
         raise ConfigError("%s: %s must be a %s, got %s"
                           % (origin, key, "number" if isinstance(default, (int, float)) else type(default).__name__,
                              type(value).__name__))
+    if key == "host_reserved_tiers":
+        for tier in value:
+            if not (isinstance(tier, list) and len(tier) == 2
+                    and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in tier)
+                    and tier[0] > 0 and 0 <= tier[1] <= 100):
+                raise ConfigError("%s: host_reserved_tiers must be a list of [GiB > 0, percent 0-100] pairs" % origin)
     if key == "dc_name_patterns":
         for pattern in value:
             try:

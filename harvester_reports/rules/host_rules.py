@@ -19,6 +19,7 @@ KV_OVERCOMMIT = "https://kubevirt.io/user-guide/compute/node_overcommit/"
 KV_NUMA = "https://kubevirt.io/user-guide/compute/numa/"
 KV_HW = "https://kubevirt.io/user-guide/compute/virtual_hardware/"
 K8S_RESERVED = "https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/"
+GKE_RESERVED = "https://cloud.google.com/kubernetes-engine/docs/concepts/plan-node-sizes#memory_reservations"
 K8S_SWAP = "https://kubernetes.io/docs/concepts/cluster-administration/swap-memory-management/"
 LONGHORN_SETTINGS = "https://longhorn.io/docs/1.9.0/references/settings/"
 OPEN_ISCSI = "https://github.com/open-iscsi/open-iscsi/blob/master/README"
@@ -153,19 +154,39 @@ def _mem_overcommit(vms, cluster, cfg):
     return _run("HOST-MEM-OVERCOMMIT", "warning", hosts, check)
 
 
+def reserved_need(memory_gib, cfg):
+    """Memory to keep from pods for a host of memory_gib: the flat host_reserved_min_percent when set,
+    else the tiered kube-reserved formula of managed Kubernetes (host_reserved_tiers then
+    host_reserved_above_percent), never below host_reserved_min_gib."""
+    if cfg["host_reserved_min_percent"] > 0:
+        need = memory_gib * cfg["host_reserved_min_percent"] / 100.0
+    else:
+        need, left = 0.0, memory_gib
+        for size, pct in cfg["host_reserved_tiers"]:
+            part = min(left, size)
+            need += part * pct / 100.0
+            left -= part
+        need += max(left, 0) * cfg["host_reserved_above_percent"] / 100.0
+    return max(cfg["host_reserved_min_gib"], need)
+
+
 def _reserved_low(vms, cluster, cfg):
     hosts = _api_hosts(cluster)
     if not hosts:
         return _no_hosts(cluster)
+    tiers = ", ".join("%g %% of the %s %g GiB" % (pct, "next" if i else "first", size)
+                      for i, (size, pct) in enumerate(cfg["host_reserved_tiers"]))
+    basis = ("%g %% of memory" % cfg["host_reserved_min_percent"] if cfg["host_reserved_min_percent"] > 0
+             else "tiered: %s, %g %% above" % (tiers, cfg["host_reserved_above_percent"]))
 
     def check(h):
         if h.reserved_memory_gib is None or not h.memory_gib:
             return ("na", "capacity or allocatable memory unknown")
-        need = max(cfg["host_reserved_min_gib"], h.memory_gib * cfg["host_reserved_min_percent"] / 100.0)
+        need = reserved_need(h.memory_gib, cfg)
         if h.reserved_memory_gib < need:
             args = ", ".join("%s=%s" % kv for kv in sorted(h.kubelet_reserved.items()))
-            return ("finding", "%.1f GiB of %.0f GiB kept from pods (capacity - allocatable), below %.1f GiB%s"
-                    % (h.reserved_memory_gib, h.memory_gib, need,
+            return ("finding", "%.1f GiB of %.0f GiB kept from pods (capacity - allocatable), below %.1f GiB (%s)%s"
+                    % (h.reserved_memory_gib, h.memory_gib, need, basis,
                        "; kubelet %s" % args if args else ""))
         return ("pass", "")
     return _run("HOST-RESERVED-LOW", "warning", hosts, check)
@@ -784,11 +805,13 @@ HOST_RULES = [
           [KV_OVERCOMMIT, HV_ADVANCED], _mem_overcommit),
     _rule("HOST-RESERVED-LOW", "Too little memory reserved for the host system", "warning",
           "Capacity minus allocatable is what the kubelet keeps from pods for the OS, RKE2, Longhorn and the "
-          "kubelet itself. Below max(1 GiB, 3 % of memory) a busy host has no margin: the management plane "
-          "competes with the VMs (a management cluster OOM came from this).",
+          "kubelet itself. Below the kube-reserved memory managed Kubernetes services size by tiers (GKE, AKS: "
+          "25 % of the first 4 GiB, 20 % of the next 4, 10 % of the next 8, 6 % of the next 112, 2 % above "
+          "128 GiB, about 27 GiB for 1 TiB) a busy host has no margin: the management plane competes with the "
+          "VMs (a management cluster OOM came from this).",
           "Set system-reserved and kube-reserved memory (and eviction thresholds) for the host size in the RKE2 "
           "kubelet arguments, then restart the kubelet node by node.",
-          [K8S_RESERVED, HV_HOST], _reserved_low, restart=True),
+          [K8S_RESERVED, GKE_RESERVED, HV_HOST], _reserved_low, restart=True),
     _rule("HOST-NUMA-FIT", "Running VM larger than one NUMA node of its host", "warning",
           "A VM with more vCPUs or memory than one NUMA node, without a guest NUMA topology, spreads over nodes: "
           "remote memory access slows it, a frequent cause of unexplained VM slowness on large hosts.",

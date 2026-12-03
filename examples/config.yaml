@@ -21,8 +21,14 @@ longhorn_min_available_percentage: 10
 host_cpu_overcommit_warn: 16.0     # vCPU per host thread, used when overcommit-config cpu is not readable
 host_cpu_overcommit_info: 4.0
 host_memory_overcommit_warn: 1.0   # guest memory of running VMs / allocatable memory
-host_reserved_min_gib: 1.0         # capacity - allocatable memory below max(this, the percentage)
-host_reserved_min_percent: 3.0
+# HOST-RESERVED-LOW: capacity - allocatable memory below max(host_reserved_min_gib, tiered need):
+# [GiB, percent] slices from the bottom, then host_reserved_above_percent of the rest (GKE / AKS
+# kube-reserved formula, about 27 GiB for 1 TiB); host_reserved_min_percent > 0 uses a flat
+# percentage of the memory instead
+host_reserved_min_gib: 1.0
+host_reserved_tiers: [[4, 25], [4, 20], [8, 10], [112, 6]]
+host_reserved_above_percent: 2.0
+host_reserved_min_percent: 0.0
 host_iscsi_min_paths: 2
 host_disk_io_error_lines_warn: 100  # kernel I/O error lines from which HOST-DISK-ERRORS warns (info below)
 host_disk_schedulers: [none, mq-deadline]
