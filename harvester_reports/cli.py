@@ -37,6 +37,11 @@ def parser() -> argparse.ArgumentParser:
     m.add_argument("reports", nargs="+", help="report.json files written by audit (or merge)")
     m.add_argument("--out", required=True, help="output directory")
     _access_parser(sub)
+    s = sub.add_parser("setup", help="interactive first run: prerequisites, connection, audit account, checks, "
+                                     "first audit")
+    s.add_argument("--admin-kubeconfig", help="administrator kubeconfig (else asked)")
+    s.add_argument("--kubeconfig", help="existing audit kubeconfig (read-only mode)")
+    s.add_argument("--out", default="audit.yaml", help="audit kubeconfig to write (default: audit.yaml)")
     return p
 
 
@@ -262,6 +267,9 @@ def _access_remove(args) -> int:
 def main(argv: Optional[List[str]] = None) -> int:
     args = parser().parse_args(argv)
     try:
+        if args.command == "setup":
+            from harvester_reports.setup import run_setup
+            return run_setup(args.admin_kubeconfig, args.kubeconfig, args.out)
         if args.command == "access":
             return {"create": _access_create, "check": _access_check,
                     "remove": _access_remove}[args.access_command](args)

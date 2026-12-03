@@ -23,8 +23,14 @@ def install(directory, **state):
     shutil.copy(os.path.abspath(__file__), target)
     os.chmod(target, os.stat(target).st_mode | stat.S_IXUSR)
     base = {"server": "https://172.16.3.100:6443", "ca": "Q0EgREFUQQ==", "vm_namespaces": [], "existing": [],
-            "token": "", "user": "system:serviceaccount:default:harvester-reports", "deny": [], "allow": []}
+            "token": "", "user": "system:serviceaccount:default:harvester-reports", "deny": [], "allow": [],
+            # realistic: can-i follows the roles that exist; version_error: stderr of `get --raw /version`;
+            # objects: resource name -> items returned by `get <resource> -A -o json` (the audit)
+            "realistic": False, "version_error": "", "objects": {}}
     base.update(state)
+    devices = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "guest-get-devices-ws2025.json")
+    if os.path.exists(devices):
+        shutil.copy(devices, os.path.join(directory, "guest-get-devices.json"))
     path = os.path.join(directory, "state.json")
     with open(path, "w") as fh:
         json.dump(base, fh)
@@ -49,6 +55,21 @@ def main(argv):
             del args[i:i + 2]
     ns = _opt(args, "-n")
     out = sys.stdout.write
+    if args[:2] == ["version", "--client"]:
+        out('{"clientVersion": {"gitVersion": "v1.33.5"}}')
+        return 0
+    if args[:3] == ["get", "--raw", "/version"]:
+        if state["version_error"]:
+            sys.stderr.write(state["version_error"] + "\n")
+            return 1
+        out('{"gitVersion": "v1.33.5+rke2r1"}')
+        return 0
+    if args[:2] == ["get", "--raw"]:
+        out("{}")
+        return 0
+    if args[0] == "get" and "-o" in args and _opt(args, "-o") == "json":
+        out(json.dumps({"items": state["objects"].get(args[1], [])}))
+        return 0
     if args[:2] == ["config", "view"]:
         if any(a.startswith("jsonpath={.users[0].user.token}") for a in args):
             m = re.search(r'token: "([^"]*)"', open(kubeconfig).read())
@@ -77,12 +98,22 @@ def main(argv):
             if key not in state["existing"]:
                 state["existing"].append(key)
             out("%s/%s %s\n" % (GROUPS[kind], item["metadata"]["name"], status))
+    elif args[0] == "exec" and "guest-get-devices" in args[-1]:
+        with open(os.path.join(HERE, "guest-get-devices.json")) as fh:
+            out(fh.read())
     elif args[:2] == ["create", "token"]:
         out(state["token"] + "\n")
     elif args[:2] == ["auth", "whoami"]:
         out(state["user"])
     elif args[:2] == ["auth", "can-i"]:
         what = " ".join(args[2:])
+        existing = state["existing"]
+        if state["realistic"] and "secrets" not in what and (
+                "clusterrole//harvester-reports-readonly" not in existing if "--subresource=exec" not in what
+                else ("clusterrole//harvester-reports-guest-drivers" not in existing
+                      or "rolebinding/%s/harvester-reports-guest-drivers" % ns not in existing)):
+            out("no\n")
+            return 1
         if any(d in what for d in state["deny"]) or ("secrets" in what and not any(a in what for a in state["allow"])):
             out("no\n")
             return 1

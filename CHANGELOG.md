@@ -34,6 +34,13 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   `--server https://<VIP>:6443`. Field feedback: the manual steps were adapted wrongly (RoleBindings
   without their ClusterRole, a wrong exec check, a role older than 0.4.0). The Collection tab
   hints and the QUICKSTART now use these commands; the manual steps stay documented.
+- `harvester-reports setup`: an interactive first run in five steps (prerequisites, cluster
+  connection with Rancher proxy detection and explained TLS, timeout and 401/403 errors, audit
+  account through `access create`, rights check with a fix offered for a missing right, first
+  audit). Safe defaults (Enter never changes the cluster), explicit `y` before any change, no
+  secret printed, a summary of what was changed on Ctrl-C; refuses without a terminal. Field
+  feedback: the first run hit Python 3.6, an outdated role, a missing ClusterRole and a wrong exec
+  check one after the other.
 - Signature type of guest drivers: `scripts/collect-guest-drivers.ps1` writes a `signature` column
   (`whql`, `attestation`, `vendor:<signer>`, `unsigned`, or empty when unknown) from the catalog of
   each driver package, read-only, PowerShell 5.1. The VMDP Community ISO and the official WHQL
