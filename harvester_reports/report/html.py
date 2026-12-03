@@ -13,13 +13,13 @@ from collections import defaultdict
 from harvester_reports.config import DEFAULTS
 from harvester_reports.drivers import driver_family, is_vmdp, version_tuple
 from harvester_reports.report.assets import CSS, JS
-from harvester_reports.report.tabular import VM_COLUMNS, driver_rows, vm_row
+from harvester_reports.report.tabular import VM_COLUMNS, driver_rows, host_row, iscsi_summary, mtu_summary, vm_row
 
 ORDER = {"critical": 0, "warning": 1, "info": 2}
 SEVERITIES = ("critical", "warning", "info")
 CODE_RE = re.compile(r"`([^`]+)`")
-TABS = (("summary", "Summary"), ("findings", "Findings"), ("vms", "Virtual machines"), ("drivers", "Guest drivers"),
-        ("cluster", "Cluster"), ("collection", "Collection"))
+TABS = (("summary", "Summary"), ("findings", "Findings"), ("vms", "Virtual machines"), ("hosts", "Hosts"),
+        ("drivers", "Guest drivers"), ("cluster", "Cluster"), ("collection", "Collection"))
 # VM table: column key -> (header, sort type); text is the default type
 VM_HEADERS = {
     "namespace": ("namespace", ""), "name": ("name", ""), "os_family": ("OS family", ""), "os_name": ("OS", ""),
@@ -125,6 +125,19 @@ class _Index:
                 if vi is not None:
                     self.by_vm[vi].append(f)
         self.rules = {r["id"]: r for r in result.rules}
+        # 0.8.0: hosts, and the findings whose target is a host of the same cluster
+        self.hosts = []  # (cluster index, cluster, host)
+        self.host_ids = {}  # (cluster index, host name) -> host index
+        for ci, c in enumerate(result.clusters):
+            for h in c.cluster.hosts:
+                self.host_ids[(ci, h.name)] = len(self.hosts)
+                self.hosts.append((ci, c, h))
+        self.by_host = defaultdict(list)
+        for ci, c in enumerate(result.clusters):
+            for f in c.findings:
+                hi = self.host_ids.get((ci, f.target))
+                if hi is not None:
+                    self.by_host[hi].append(f)
 
     def counts(self, rule_id, ci=None):
         """(finding, pass, na, affected VMs) for one cluster, or all when ci is None."""
@@ -157,6 +170,10 @@ def _kpis(index, ci) -> str:
     na = sum(index.counts(r["id"], ci)[2] for r in index.result.rules)
     items = [(len(vms), "VMs", ""), (sum(1 for v in vms if v.os_family == "windows"), "Windows VMs", ""),
              (sum(1 for v in vms if v.running), "running", "")]
+    hosts = [hi for hi, (i, _, _) in enumerate(index.hosts) if ci is None or ci == i]
+    if hosts:
+        items.append((len(hosts), "hosts", ""))
+        items.append((sum(1 for hi in hosts if index.by_host.get(hi)), "hosts with findings", ""))
     items += [(sev[s], s, s) for s in SEVERITIES]
     items.append((na, "checks not evaluable", "na"))
     return "<div class='kpis'>%s</div>" % "".join(
@@ -256,9 +273,11 @@ def _findings(index) -> str:
             rows = []
             for ci, x in items:
                 vi = index.vm_ids.get((ci, x.target))
-                rows.append("<tr data-c='%d'>%s<td%s>%s</td><td>%s</td></tr>" % (
-                    ci, "<td>%s</td>" % e(r.clusters[ci].name) if index.multi else "",
-                    "" if vi is None else " data-vm='%d'" % vi, e(x.target), e(x.detail)))
+                hi = index.host_ids.get((ci, x.target)) if vi is None else None
+                attr = " data-vm='%d'" % vi if vi is not None else (" data-host='%d'" % hi if hi is not None else "")
+                rows.append("<tr data-c='%d' data-fsev='%s'>%s<td%s>%s</td><td>%s</td></tr>" % (
+                    ci, e(x.severity), "<td>%s</td>" % e(r.clusters[ci].name) if index.multi else "", attr,
+                    e(x.target), e(x.detail)))
             out.append("<table class='targets'><thead><tr>%s<th>Target</th><th>Detail</th></tr></thead><tbody>%s"
                        "</tbody></table>" % (head_cells, "".join(rows)))
         out.append("</details></td></tr></tbody>")
@@ -288,6 +307,161 @@ def _vm_table(index) -> str:
             "".join("<td>%s</td>" % (sev[s] or "") for s in SEVERITIES)))
     out.append("</tbody></table></div>")
     return "".join(out)
+
+
+# --- Hosts -----------------------------------------------------------------------------------
+
+HOST_TABLE = (("name", "host", ""), ("roles", "roles", ""), ("cpu_model", "CPU", ""), ("threads", "threads", "num"),
+              ("memory_gib", "memory GiB", "num"), ("vms_running", "VMs", "num"), ("vcpu_ratio", "vCPU ratio", "num"),
+              ("memory_ratio", "memory ratio", "num"), ("kernel", "kernel", "ver"), ("mtu", "MTU", ""),
+              ("iscsi_sessions", "iSCSI sessions", "num"))
+SOURCE_LABELS = (("api", "Kubernetes API"), ("bundle", "support bundle"), ("prometheus", "Prometheus"))
+
+
+def _hosts_section(index) -> str:
+    out = ["<h2>Hosts</h2>"]
+    if not index.hosts:
+        out.append("<p class='note'>No host data in this report (written before 0.8.0, or no node read).</p>")
+        return "".join(out)
+    sources = defaultdict(int)
+    for _, _, h in index.hosts:
+        for key, _ in SOURCE_LABELS:
+            if (h.sources.get(key) or {}).get("status") in ("ok", "partial"):
+                sources[key] += 1
+    out.append("<p class='note'>%s. Host checks read the Kubernetes API, the host files of a support bundle "
+               "(<code>--bundle</code>, alone or with <code>--kubeconfig</code>) and node-exporter "
+               "(<code>--prometheus</code>); per-host sources are in the <a href='#p-collection'>Collection</a> tab. "
+               "Capacity after the loss of a node: <a href='#rule-CLUSTER-N1-HEADROOM'>CLUSTER-N1-HEADROOM</a>.</p>"
+               % "; ".join("%s for %d of %s" % (label, sources[key], _plural(len(index.hosts), "host"))
+                           for key, label in SOURCE_LABELS))
+    head = "<th>cluster</th>" if index.multi else ""
+    for key, label, typ in HOST_TABLE:
+        head += "<th%s%s>%s</th>" % (" data-type='%s'" % typ if typ else "", " class='hostname'" if key == "name" else "",
+                                     e(label))
+    head += "".join("<th data-type='num' title='%s findings'>%s</th>" % (x, x[:4]) for x in SEVERITIES)
+    out.append("<div class='scroll'><table id='hosts'><thead><tr>%s</tr></thead><tbody>" % head)
+    for hi, (ci, c, h) in enumerate(index.hosts):
+        row = host_row(h)
+        sev = defaultdict(int)
+        for f in index.by_host.get(hi, []):
+            sev[f.severity] += 1
+        out.append("<tr data-c='%d' data-host='%d'>%s%s%s</tr>" % (
+            ci, hi, "<td>%s</td>" % e(c.name) if index.multi else "",
+            "".join("<td class='long' title='%s'>%s</td>" % (e(row[k]), e(row[k])) if k == "cpu_model"
+                    else "<td>%s</td>" % e(row[k]) for k, _, _ in HOST_TABLE),
+            "".join("<td>%s</td>" % (sev[x] or "") for x in SEVERITIES)))
+    out.append("</tbody></table></div>")
+    return "".join(out)
+
+
+def _fmt(value) -> str:
+    if value is None or value == "" or value == [] or value == {}:
+        return ""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, float):
+        return "%g" % round(value, 3)
+    if isinstance(value, dict):
+        return ", ".join("%s %s" % (k, _fmt(v)) for k, v in sorted(value.items()))
+    if isinstance(value, list):
+        return ", ".join(_fmt(v) for v in value)
+    return str(value)
+
+
+def _multipath_text(mp) -> str:
+    if mp is None:
+        return "no /etc/multipath.conf"
+    keys = ("path_selector", "path_grouping_policy", "prio", "failback", "no_path_retry", "features",
+            "fast_io_fail_tmo", "dev_loss_tmo")
+    lines = ["defaults: %s" % _fmt(mp.get("defaults") or {}) or "defaults: none"]
+    for d in mp.get("devices") or []:
+        lines.append("%s %s: %s" % (d.get("vendor", "?"), d.get("product", "?"),
+                                    ", ".join("%s %s" % (k, d[k]) for k in keys if k in d)))
+    return "\n".join(lines)
+
+
+def _host_topics(h):
+    """[(topic, [(label, text, field)])]: what the host side panel shows, with the field whose
+    source and capture time is printed next to the value."""
+    vr = host_row(h)
+    events = "\n".join("%s: %s (%s to %s)" % (k, v.get("count"), (v.get("first") or "")[:10], (v.get("last") or "")[:10])
+                        for k, v in sorted((h.kernel_events or {}).items()))
+    topics = [
+        ("Overview", [("Roles", " ".join(h.roles) or "none", "roles"), ("Ready", _fmt(h.ready), "ready"),
+                      ("Schedulable", _fmt(h.schedulable), "schedulable"),
+                      ("Running VMs", _fmt(h.vms_running), "vms_running"),
+                      ("vCPU of running VMs", "%s (%sx the threads)" % (_fmt(h.vcpu_running), vr["vcpu_ratio"])
+                       if h.vcpu_running is not None else "", "vcpu_running"),
+                      ("Guest memory", "%s GiB (%s of allocatable)" % (_fmt(h.memory_running_gib), vr["memory_ratio"])
+                       if h.memory_running_gib is not None else "", "memory_running_gib")]),
+        ("CPU and memory", [
+            ("CPU model", h.cpu_model, "cpu_model"), ("KubeVirt host model", h.kubevirt_host_model, "kubevirt_host_model"),
+            ("Topology", "%s socket(s), %s core(s) each, %s thread(s) per core" % (
+                h.sockets, h.cores_per_socket, h.threads_per_core) if h.sockets else "", "sockets"),
+            ("Threads", _fmt(h.threads), "threads"),
+            ("NUMA nodes", "%s (CPUs per node %s, about %s GiB each)" % (h.numa_nodes, _fmt(h.numa_cpus),
+                                                                       _fmt(h.numa_memory_gib))
+             if h.numa_nodes else "", "numa_nodes"),
+            ("Memory GiB", _fmt(h.memory_gib), "memory_gib"), ("Allocatable GiB", _fmt(h.alloc_memory_gib), "alloc_memory_gib"),
+            ("Reserved GiB (capacity - allocatable)", _fmt(h.reserved_memory_gib), "reserved_memory_gib"),
+            ("Kubelet reserved arguments", _fmt(h.kubelet_reserved), "kubelet_reserved"),
+            ("Transparent huge pages", h.thp, "thp"),
+            ("Huge pages", "%s total, %s free" % (h.hugepages_total, h.hugepages_free)
+             if h.hugepages_total is not None else "", "hugepages_total"),
+            ("Swap GiB", _fmt(h.swap_total_gib), "swap_total_gib"), ("Governor", h.governor, "governor"),
+            ("C-states enabled", _fmt(h.cstates), "cstates"), ("CPU frequency MHz", _fmt(h.cpu_frequency_mhz),
+                                                                "cpu_frequency_mhz"),
+            ("Clocksource", h.clocksource, "clocksource"), ("Kernel command line", _fmt(h.cmdline), "cmdline")]),
+        ("Storage", [
+            ("iSCSI initiator", "none" if h.iscsi_initiator == "" else _fmt(h.iscsi_initiator), "iscsi_initiator"),
+            ("iSCSI sessions", "\n".join("%s: %d" % kv for kv in sorted((h.iscsi_sessions or {}).items()))
+             or iscsi_summary(h), "iscsi_sessions" if h.iscsi_sessions is not None else "iscsi_session_count"),
+            ("iSCSI node records", "\n".join("%s: %d" % kv for kv in sorted((h.iscsi_node_paths or {}).items())),
+             "iscsi_node_paths"),
+            ("iSCSI timeouts", _fmt(h.iscsi_timeouts), "iscsi_timeouts"),
+            ("Multipath", _multipath_text(h.multipath) if h.multipath_read else "", "multipath"),
+            ("OEM files", "\n".join("%s%s" % (f["name"], " (%s)" % ", ".join(f["categories"]) if f.get("categories")
+                                               else "") for f in h.oem_files or []), "oem_files"),
+            ("Disks", "\n".join("%d x %s %s, %s, scheduler %s%s" % (
+                d.get("count", 1), d.get("model") or "?", d.get("size") or "",
+                "HDD" if d.get("rotational") else "flash", d.get("scheduler") or "?",
+                ", SMART %s" % d["smart"] if d.get("smart") else "") for d in h.disks or []), "disks"),
+            ("Device-mapper schedulers", _fmt(h.dm_schedulers), "dm_schedulers"),
+            ("Longhorn disks", "\n".join("%s: %s of %s GiB available%s" % (
+                d.get("path") or d.get("name"), _fmt(d.get("available_gib")), _fmt(d.get("maximum_gib")),
+                "" if d.get("schedulable") is not False else ", not schedulable") for d in h.longhorn_disks or []),
+             "longhorn_disks"),
+            ("Disk latency ms (max)", _fmt(h.disk_latency_ms), "disk_latency_ms")]),
+        ("Network", [
+            ("Interfaces", "\n".join("%s: MTU %s%s%s%s" % (
+                n["name"], _fmt(n.get("mtu")), ", %s Mb/s" % n["speed_mbps"] if n.get("speed_mbps") else "",
+                ", carrier down" if n.get("carrier") == 0 else "",
+                ", %.2f err/s" % ((n.get("rx_errors") or 0) + (n.get("tx_errors") or 0))
+                if (n.get("rx_errors") or 0) + (n.get("tx_errors") or 0) else "") for n in h.nics or []), "nics"),
+            ("Bonds", "\n".join("%s: %s of %s active" % (b["name"], b.get("active"), b.get("slaves"))
+                                 for b in h.bonds or []), "bonds"),
+            ("MTU summary", mtu_summary(h), "nics")]),
+        ("Versions", [("Kernel", h.kernel, "kernel"), ("OS image", h.os_image, "os_image"),
+                      ("Kubelet", h.kubelet_version, "kubelet_version"),
+                      ("Container runtime", h.container_runtime, "container_runtime"),
+                      ("Harvester", h.harvester_version, "harvester_version")]),
+        ("Time and kernel log", [
+            ("Clock synchronised", _fmt(h.ntp_synchronized), "ntp_synchronized"),
+            ("Clock offset s", _fmt(h.ntp_offset_seconds), "ntp_offset_seconds"),
+            ("Kernel log window", " to ".join(x[:19] for x in h.kernel_log_window) if any(h.kernel_log_window) else "",
+             "kernel_log_window"),
+            ("Kernel events", events or ("none" if h.kernel_events is not None else ""), "kernel_events")]),
+    ]
+    return [(t, [r for r in rows if r[1]]) for t, rows in topics]
+
+
+def _host_data(ci, h):
+    def src(field):
+        return list(h.data_sources.get(field) or [])
+    return {"c": ci, "n": h.name,
+            "t": [[topic, [[label, text, src(field)] for label, text, field in rows]] for topic, rows in _host_topics(h)],
+            "s": [[label, (h.sources.get(key) or {}).get("status", "missing"), (h.sources.get(key) or {}).get("detail", ""),
+                   (h.sources.get(key) or {}).get("captured_at", "")] for key, label in SOURCE_LABELS]}
 
 
 # --- Guest drivers ---------------------------------------------------------------------------
@@ -532,6 +706,17 @@ def _collection_block(c, vm_items) -> str:
                     % (e(kind), e(resource), status.replace(" ", "-"), status, e(msg)))
     out.append("<h3>Kinds</h3>")
     out.append(_table([("kind", ""), ("resource", ""), ("status", ""), ("message", "")], rows))
+    hosts = c.cluster.hosts
+    if hosts:
+        out.append("<h3>Host data sources</h3>")
+        out.append(_table([("host", "")] + [(label, "") for _, label in SOURCE_LABELS], [
+            "<tr><td>%s</td>%s</tr>" % (e(h.name), "".join(
+                "<td><span class='st %s'>%s</span> %s%s</td>" % (
+                    {"ok": "read", "partial": "error", "missing": "absent"}.get((h.sources.get(k) or {}).get("status"),
+                                                                                "absent"),
+                    e((h.sources.get(k) or {}).get("status", "missing")), e((h.sources.get(k) or {}).get("detail", "")),
+                    " (%s)" % e(h.sources[k]["captured_at"]) if (h.sources.get(k) or {}).get("captured_at") else "")
+                for k, _ in SOURCE_LABELS)) for h in hosts]))
     running = [(vi, vm) for vi, vm in vm_items if vm.running]
     no_agent = [vm for _, vm in running if vm.agent_connected is False]
     out.append("<h3>Guest agent</h3><p>%d of %s with the guest agent connected.</p>"
@@ -586,6 +771,7 @@ def _data(index) -> dict:
         "clusters": [c.name for c in index.result.clusters],
         "errs": [len(c.errors) for c in index.result.clusters],
         "vms": [_vm_data(ci, vm) for ci, _, vm in index.vms],
+        "hosts": [_host_data(ci, h) for ci, _, h in index.hosts],
     }
 
 
@@ -597,14 +783,15 @@ def render_html(result) -> str:
     parts = ["<!doctype html><html lang='en'><head><meta charset='utf-8'>"
              "<meta name='viewport' content='width=device-width, initial-scale=1'><title>VM audit: %s</title>"
              "<style>%s</style></head><body>" % (title, CSS)]
-    parts.append("<header><h1>VM hardware and performance audit</h1><div class='meta'>%d cluster%s (%s), "
+    parts.append("<header><h1>VM and host hardware and performance audit</h1><div class='meta'>%d cluster%s (%s), "
                  "generated %s, harvester-reports %s</div></header>"
                  % (n, "s" if n != 1 else "", ", ".join(e(c.name) for c in result.clusters),
                     e(result.generated_at), e(result.tool_version)))
     parts.append("<nav class='toc' aria-label='Sections'>%s</nav><main>"
                  % "".join("<a href='#p-%s'>%s</a>" % (t, label) for t, label in TABS))
     sections = {"summary": lambda: "<h2>Summary</h2>" + _summary(index), "findings": lambda: _findings(index),
-                "vms": lambda: _vm_table(index), "drivers": lambda: _drivers_section(index),
+                "vms": lambda: _vm_table(index), "hosts": lambda: _hosts_section(index),
+                "drivers": lambda: _drivers_section(index),
                 "cluster": lambda: _cluster_section(index), "collection": lambda: _collection_section(index)}
     for t, label in TABS:
         parts.append("<section class='panel' id='p-%s' data-tab='%s' data-label='%s'>%s</section><!--/p-%s-->"

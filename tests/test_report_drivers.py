@@ -97,7 +97,7 @@ def test_section_escapes_driver_names():
 def test_drivers_csv_columns_rows_and_formula_escaping():
     vms = _fleet() + [VMRecord(namespace="ns", name="g", drivers=[_d("=HYPERLINK(1)", "-1", source="csv")])]
     out = render_csv(_result(vms))
-    assert set(out) == {"vms.csv", "findings.csv", "drivers.csv"}
+    assert set(out) == {"vms.csv", "findings.csv", "drivers.csv", "hosts.csv"}
     rows = list(csv.reader(io.StringIO(out["drivers.csv"])))
     assert rows[0] == ["cluster", "namespace", "vm", "driver_name", "driver_version", "driver_date", "vendor_id",
                        "device_id", "source", "signature"]

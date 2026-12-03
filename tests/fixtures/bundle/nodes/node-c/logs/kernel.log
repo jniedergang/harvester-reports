@@ -1,0 +1,4 @@
+Nov 07 15:42:29.821012 localhost kernel: Linux version 6.12.0-1-default
+Nov 07 15:42:29.873005 localhost kernel: clocksource: Switched to clocksource tsc-early
+Nov 07 15:42:29.904936 localhost kernel: clocksource: Switched to clocksource tsc
+Nov 22 10:00:00.000001 node-c kernel: blk_update_request: I/O error, dev sdb, sector 0

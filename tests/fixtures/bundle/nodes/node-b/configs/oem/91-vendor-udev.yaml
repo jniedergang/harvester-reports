@@ -1,0 +1,6 @@
+name: vendor udev rules
+stages:
+  initramfs:
+    - files:
+        - path: /etc/udev/rules.d/99-vendor.rules
+          content: 'ACTION=="add", SUBSYSTEM=="block", ATTR{queue/scheduler}="none"'

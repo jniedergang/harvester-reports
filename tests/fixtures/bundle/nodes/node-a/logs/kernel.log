@@ -1,0 +1,3 @@
+Nov 07 15:42:29.821012 localhost kernel: Linux version 6.12.0-1-default
+Nov 07 15:42:29.873005 localhost kernel: clocksource: Switched to clocksource tsc-early
+Nov 07 15:42:29.904936 localhost kernel: clocksource: Switched to clocksource tsc

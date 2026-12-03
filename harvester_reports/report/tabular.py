@@ -28,6 +28,51 @@ def vm_row(vm) -> dict:
     }
 
 
+HOST_COLUMNS = ["name", "roles", "cpu_model", "sockets", "threads", "numa_nodes", "memory_gib", "alloc_memory_gib",
+                "reserved_memory_gib", "vms_running", "vcpu_running", "vcpu_ratio", "memory_running_gib",
+                "memory_ratio", "kernel", "os_image", "kubelet_version", "harvester_version", "clocksource", "thp",
+                "swap_total_gib", "mtu", "iscsi_initiator", "iscsi_sessions", "sources"]
+
+
+def _blank(v):
+    return "" if v is None else v
+
+
+def mtu_summary(h) -> str:
+    """MTU of the bridges and bonds (node-exporter), e.g. "mgmt-br 1500, vms-br 9000"."""
+    return ", ".join("%s %s" % (n["name"], n["mtu"]) for n in h.nics or []
+                     if n.get("mtu") is not None and n["name"].split(".", 1)[0].endswith(("-br", "-bo")))
+
+
+def iscsi_summary(h) -> str:
+    if h.iscsi_sessions is not None:
+        total = sum(h.iscsi_sessions.values())
+        return "%d (%d target%s)" % (total, len(h.iscsi_sessions), "" if len(h.iscsi_sessions) == 1 else "s") \
+            if total else "0"
+    if h.iscsi_session_count is not None:
+        return str(h.iscsi_session_count)
+    return ""
+
+
+def host_row(h) -> dict:
+    vr = round(h.vcpu_running / float(h.threads), 2) if h.vcpu_running is not None and h.threads else ""
+    mr = round(h.memory_running_gib / h.alloc_memory_gib, 2) \
+        if h.memory_running_gib is not None and h.alloc_memory_gib else ""
+    return {
+        "name": h.name, "roles": " ".join(h.roles), "cpu_model": h.cpu_model or h.kubevirt_host_model,
+        "sockets": _blank(h.sockets), "threads": _blank(h.threads), "numa_nodes": _blank(h.numa_nodes),
+        "memory_gib": _blank(h.memory_gib), "alloc_memory_gib": _blank(h.alloc_memory_gib),
+        "reserved_memory_gib": _blank(h.reserved_memory_gib), "vms_running": _blank(h.vms_running),
+        "vcpu_running": _blank(h.vcpu_running), "vcpu_ratio": vr, "memory_running_gib": _blank(h.memory_running_gib),
+        "memory_ratio": mr, "kernel": h.kernel, "os_image": h.os_image, "kubelet_version": h.kubelet_version,
+        "harvester_version": h.harvester_version, "clocksource": h.clocksource, "thp": h.thp,
+        "swap_total_gib": _blank(h.swap_total_gib), "mtu": mtu_summary(h), "iscsi_initiator": _blank(h.iscsi_initiator),
+        "iscsi_sessions": iscsi_summary(h),
+        "sources": " ".join("%s:%s" % (k, (h.sources.get(k) or {}).get("status", "missing"))
+                            for k in ("api", "bundle", "prometheus")),
+    }
+
+
 FORMULA_PREFIXES = ("=", "+", "-", "@")
 
 
@@ -58,7 +103,7 @@ def driver_rows(result):
 
 
 def render_csv(result) -> dict:
-    """{"vms.csv": str, "findings.csv": str, "drivers.csv": str}; the first column is the cluster name.
+    """{"vms.csv", "findings.csv", "drivers.csv", "hosts.csv"}: str each; the first column is the cluster name.
     drivers.csv has the columns of a drivers CSV, so it can be given back to --drivers-csv."""
     vm_rows, finding_rows, drv_rows = [], [], []
     for c in result.clusters:
@@ -67,6 +112,8 @@ def render_csv(result) -> dict:
             vm_rows.append([_csv_safe(c.name)] + [_csv_safe(row[k]) for k in VM_COLUMNS])
         for f in c.findings:
             finding_rows.append([_csv_safe(c.name), f.rule_id, f.severity, _csv_safe(f.target), _csv_safe(f.detail)])
+    host_rows = [[_csv_safe(c.name)] + [_csv_safe(host_row(h)[k]) for k in HOST_COLUMNS]
+                 for c in result.clusters for h in c.cluster.hosts]
     for c, vm, d in driver_rows(result):
         drv_rows.append([_csv_safe(x) for x in (c.name, vm.namespace, vm.name, d.get("name", ""), d.get("version", ""),
                                                 d.get("date", ""))]
@@ -74,7 +121,8 @@ def render_csv(result) -> dict:
                            _csv_safe(d.get("signature", ""))])
     return {"vms.csv": _csv_text(["cluster"] + VM_COLUMNS, vm_rows),
             "findings.csv": _csv_text(["cluster", "rule_id", "severity", "target", "detail"], finding_rows),
-            "drivers.csv": _csv_text(DRIVER_COLUMNS, drv_rows)}
+            "drivers.csv": _csv_text(DRIVER_COLUMNS, drv_rows),
+            "hosts.csv": _csv_text(["cluster"] + HOST_COLUMNS, host_rows)}
 
 
 def render_json(result) -> str:

@@ -6,7 +6,7 @@ import pytest
 
 from harvester_reports import AuditResult, ClusterAudit, audit, merge
 from harvester_reports.errors import make_error
-from harvester_reports.model import ClusterFacts, VMRecord
+from harvester_reports.model import ClusterFacts, HostRecord, VMRecord
 from harvester_reports.rules.base import Finding
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "bundle")
@@ -40,6 +40,14 @@ def hostile_result():
                   drivers=[{"name": H, "version": H, "date": H, "source": H}], machine_type=H, qos_class=H,
                   firmware=H, timers={H: {}}, hyperv={H}, printable_status=H, agent_connected=True)
     vm2 = VMRecord(namespace=H, name="vm", drivers_reason=H, agent_connected=False, running=True, os_family="windows")
+    facts.hosts = [HostRecord(
+        name="node" + H, roles=[H], cpu_model=H, kernel=H, os_image=H, clocksource=H, thp=H, iscsi_initiator=H,
+        iscsi_sessions={H: 2}, nics=[{"name": H + "-br", "mtu": 1500}], bonds=[{"name": H, "active": 1, "slaves": 2}],
+        oem_files=[{"name": H, "categories": [H]}], multipath_read=True,
+        multipath={"defaults": {H: H}, "devices": [{"vendor": H, "product": H, "no_path_retry": H}]},
+        disks=[{"model": H, "count": 1, "names": [H], "scheduler": H, "smart": H, "size": H}],
+        kernel_events={H: {"count": 1, "first": H, "last": H}}, kernel_log_window=[H, H], kubelet_reserved={H: H},
+        data_sources={"cpu_model": [H, H]}, sources={"api": {"status": H, "detail": H, "captured_at": H}})]
     rules = [{"id": rule_id, "severity": "critical", "title": H, "scope": H, "restart": False,
               "references": [H, "https://example.test/" + H], "rationale": H + " `" + H + "`", "fix": "`" + H + "`"}]
     findings = [Finding(rule_id, "critical", H + "/" + H, H), Finding(rule_id, "critical", "node" + H, H)]

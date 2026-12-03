@@ -1,0 +1,5 @@
+name: multipath
+stages:
+  initramfs:
+    - commands:
+        - systemctl enable multipathd

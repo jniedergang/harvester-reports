@@ -138,3 +138,69 @@ def kernel_log(events=()):
             "Nov 07 15:42:29.904936 localhost kernel: clocksource: Switched to clocksource tsc"]
     return "\n".join(base + list(events)) + "\n"
 
+
+
+DEMO_TARGET = "iqn.2010-06.com.purestorage:flasharray.demo0001"
+QUEUEING = PURE_MULTIPATH.replace("no_path_retry               0", "no_path_retry               queue")
+UDEV_OEM = ("name: vendor udev rules\nstages:\n  initramfs:\n    - files:\n        - path: /etc/udev/rules.d/99-vendor.rules\n"
+            "          content: 'ACTION==\"add\", SUBSYSTEM==\"block\", ATTR{queue/scheduler}=\"none\"'\n")
+MULTIPATH_OEM = "name: multipath\nstages:\n  initramfs:\n    - commands:\n        - systemctl enable multipathd\n"
+
+
+def write_demo_nodes(bundle_dir):
+    """The host files of the demo fixture bundle (node-a, node-b, node-c; node-d is not collected),
+    with a few deliberate anomalies for the host rules and the screenshots."""
+    import os
+    nodes = {
+        "node-a": dict(files=dict(sessions=3), kernel=[], oem=("91-vendor-udev.yaml", "99-multipath.yaml")),
+        "node-b": dict(files=dict(swap_kib=4194304, initiator="iqn.1996-04.de.suse:01:aaaa0002"),
+                       kernel=["Nov 20 03:12:44.000001 node-b kernel: watchdog: BUG: soft lockup - CPU#3 stuck for 23s!",
+                               "Nov 21 08:00:00.000001 node-b kernel: Memory cgroup out of memory: Killed process 4242 "
+                               "(qemu-kvm)"],
+                       oem=("91-vendor-udev.yaml", "99-multipath.yaml")),
+        "node-c": dict(files=dict(model="Intel(R) Xeon(R) Gold 6200 CPU @ 2.50GHz", multipath=QUEUEING,
+                                  initiator="iqn.1996-04.de.suse:01:aaaa0003", huge=(512, 512)),
+                       kernel=["Nov 22 10:00:00.000001 node-c kernel: blk_update_request: I/O error, dev sdb, sector 0"],
+                       oem=("99-multipath.yaml",)),
+    }
+    for host, spec in nodes.items():
+        base = os.path.join(bundle_dir, "nodes", host)
+        files = dict(host=host, target=DEMO_TARGET, total_kib=67108864, **spec["files"])
+        files.setdefault("initiator", "iqn.1996-04.de.suse:01:aaaa0001")
+        sc = supportconfig_files(**files)
+        sc["hardware.txt"] = sc["hardware.txt"].replace(lscpu(), lscpu(
+            model=files.get("model", "Intel(R) Xeon(R) Gold 6100 CPU @ 2.10GHz"), sockets=1, cores=8, threads=2, numa=2))
+        for sub in ("scc", "logs", os.path.join("configs", "oem")):
+            os.makedirs(os.path.join(base, sub), exist_ok=True)
+        with open(os.path.join(base, "scc", "scc_supportconfig_%s-Demo01.txz" % host), "wb") as fh:
+            fh.write(txz(sc, prefix="scc_supportconfig_%s-Demo01" % host))
+        with open(os.path.join(base, "logs", "kernel.log"), "w") as fh:
+            fh.write(kernel_log(spec["kernel"]))
+        for name in spec["oem"]:
+            with open(os.path.join(base, "configs", "oem", name), "w") as fh:
+                fh.write(UDEV_OEM if "udev" in name else MULTIPATH_OEM)
+
+
+def demo_node_exporter():
+    """Fake node-exporter answers for the demo (the fixture nodes have no address: matched by nodename)."""
+    def series(host, device=None, value="1", **labels):
+        m = {"instance": host + ":9100"}
+        if device:
+            m["device"] = device
+        m.update(labels)
+        return {"metric": m, "value": [0, value]}
+    hosts = ("node-a", "node-b", "node-c", "node-d")
+    mtu = {"node-a": "9000", "node-b": "9000", "node-c": "1500", "node-d": "9000"}
+    return {
+        "node_uname_info": [series(h, nodename=h) for h in hosts],
+        "node_network_mtu_bytes": [s for h in hosts for s in (series(h, "mgmt-br", "1500"), series(h, "vmnet-br", mtu[h]),
+                                                             series(h, "eth1", mtu[h]))],
+        "node_network_speed_bytes": [series(h, "eth1", "1250000000" if h != "node-b" else "125000000") for h in hosts],
+        "node_network_carrier": [series(h, "eth1", "1") for h in hosts],
+        "node_bonding_active": [series(h, master="mgmt-bo", value="2" if h != "node-a" else "1") for h in hosts],
+        "node_bonding_slaves": [series(h, master="mgmt-bo", value="2") for h in hosts],
+        "node_timex_sync_status": [series(h, value="1" if h != "node-d" else "0") for h in hosts],
+        "node_timex_offset_seconds": [series(h, value="0.002") for h in hosts],
+        "count by (instance, governor)": [series(h, governor="powersave" if h == "node-c" else "performance",
+                                                 value="16") for h in hosts],
+    }

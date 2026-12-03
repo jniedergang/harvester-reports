@@ -1,0 +1,5 @@
+Nov 07 15:42:29.821012 localhost kernel: Linux version 6.12.0-1-default
+Nov 07 15:42:29.873005 localhost kernel: clocksource: Switched to clocksource tsc-early
+Nov 07 15:42:29.904936 localhost kernel: clocksource: Switched to clocksource tsc
+Nov 20 03:12:44.000001 node-b kernel: watchdog: BUG: soft lockup - CPU#3 stuck for 23s!
+Nov 21 08:00:00.000001 node-b kernel: Memory cgroup out of memory: Killed process 4242 (qemu-kvm)

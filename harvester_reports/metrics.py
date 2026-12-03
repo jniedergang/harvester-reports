@@ -101,7 +101,8 @@ def _instance_host(instance: str) -> str:
 
 
 def collect_host_metrics(hosts, url: str, token: Optional[str], window: str,
-                         fetch: Optional[Callable[[str, dict], dict]] = None, timeout: float = 60) -> List[dict]:
+                         fetch: Optional[Callable[[str, dict], dict]] = None, timeout: float = 60,
+                         captured_at: Optional[str] = None) -> List[dict]:
     """Fill the HostRecords from node-exporter (NICs, bonds, time sync, governor, swap, latency).
     A series is matched to a node by its nodename (node_uname_info), node label or instance IP."""
     from harvester_reports.hosts import source_status
@@ -138,7 +139,7 @@ def collect_host_metrics(hosts, url: str, token: Optional[str], window: str,
                 return short[0]
         return by_ip.get(_instance_host(m.get("instance", "")))
 
-    at = _now_iso()
+    at = captured_at or _now_iso()
     seen = set()
     nics, bonds = {}, {}
     for key, items in results.items():

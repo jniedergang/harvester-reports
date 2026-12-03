@@ -115,7 +115,7 @@ def test_html_reference_with_a_non_http_scheme_is_plain_text_not_a_link(single):
 
 def test_render_csv_has_a_cluster_column(multi):
     out = render_csv(multi)
-    assert set(out) == {"vms.csv", "findings.csv", "drivers.csv"}
+    assert set(out) == {"vms.csv", "findings.csv", "drivers.csv", "hosts.csv"}
     vms = list(csv.reader(io.StringIO(out["vms.csv"])))
     assert vms[0][0] == "cluster" and "nic_models" in vms[0]
     assert {r[0] for r in vms[1:]} == {"alpha", "beta"}

@@ -11,7 +11,7 @@ from harvester_reports.model import ClusterFacts, VMRecord
 from harvester_reports.report import assets
 
 SCRIPT_RE = re.compile(r"<script\b.*?</script>", re.S | re.I)
-TABS = ["summary", "findings", "vms", "drivers", "cluster", "collection"]
+TABS = ["summary", "findings", "vms", "hosts", "drivers", "cluster", "collection"]
 
 
 @pytest.fixture(scope="module")
@@ -30,7 +30,7 @@ def _data(html):
     return json.loads(m.group(1))
 
 
-def test_six_panels_in_order_with_a_link_list_that_works_without_scripts(single):
+def test_seven_panels_in_order_with_a_link_list_that_works_without_scripts(single):
     html = render_html(single)
     positions = [html.index("id='p-%s'" % t) for t in TABS]
     assert positions == sorted(positions)
@@ -139,6 +139,7 @@ def test_hostile_strings_are_never_rendered_unescaped(hostile):
     data = _data(html)
     assert data["vms"][0]["n"] == H and data["clusters"] == [H]
     assert data["vms"][1]["why"] == H
+    assert data["hosts"][0]["n"] == "node" + H and data["hosts"][0]["s"][0][1] == H
 
 
 def test_the_script_never_writes_markup():

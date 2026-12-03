@@ -8,7 +8,7 @@ from harvester_reports import render_html
 from harvester_reports.drivers import version_tuple
 
 sync_api = pytest.importorskip("playwright.sync_api")
-TABS = ["summary", "findings", "vms", "drivers", "cluster", "collection"]
+TABS = ["summary", "findings", "vms", "hosts", "drivers", "cluster", "collection"]
 
 
 @pytest.fixture(scope="module")
@@ -163,6 +163,11 @@ def test_hostile_strings_stay_text(browser, tmp_path):
     p.click("#tab-vms")
     p.locator("#vms button.vm").first.click()
     assert p.locator("[role=dialog] h2").text_content() == H
+    p.keyboard.press("Escape")
+    p.click("#tab-hosts")
+    p.locator("#hosts button.vm").first.click()
+    assert p.locator("[role=dialog] h2").text_content() == "node" + H
+    assert H in p.locator("[role=dialog]").text_content()
     assert p.locator("img").count() == 0
     assert events == []
     ctx.close()
