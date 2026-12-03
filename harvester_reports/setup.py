@@ -321,8 +321,22 @@ class Wizard:
             return True
         name = self.ask("  Cluster name for the report", "cluster")
         out = self.ask("  Output directory", "report-%s" % name)
+        self.say("  Host checks (CPU and NUMA, iSCSI and multipath, disks, kernel errors) read the host files of a")
+        self.say("  support bundle (Harvester UI, Support page, Generate a support bundle); network and time checks")
+        self.say("  read node-exporter through --prometheus. Both are optional: without them these checks say")
+        self.say("  \"not evaluable\".")
+        bundle = None
+        while True:
+            answer = self.ask("  Support bundle to combine for the host checks (path, empty for none)", "")
+            if not answer:
+                break
+            if os.path.exists(answer):
+                bundle = answer
+                break
+            self.say("  Not found: %s" % answer)
         try:
-            result = audit(kubeconfig=self.kubeconfig, cluster_name=name, collect_guest_drivers=self.guest_drivers,
+            result = audit(kubeconfig=self.kubeconfig, bundle=bundle, cluster_name=name,
+                           collect_guest_drivers=self.guest_drivers,
                            progress=DriverProgress(_Stream(self._write)), timeout=self.timeout * 2)
         except HarvesterReportsError as exc:
             self.say("  Audit failed: %s" % exc)
@@ -332,8 +346,8 @@ class Wizard:
         self.say("  %d VMs, %d findings%s. Report: %s" % (
             len(c.vms), len(c.findings), ", %d items not collected" % len(c.errors) if c.errors else "",
             os.path.join(out, "report.html")))
-        self.say("  Next time: harvester-reports audit --kubeconfig %s%s --cluster-name %s --out %s"
-                 % (self.kubeconfig, flags, name, out))
+        self.say("  Next time: harvester-reports audit --kubeconfig %s%s%s --cluster-name %s --out %s"
+                 % (self.kubeconfig, flags, " --bundle %s" % bundle if bundle else "", name, out))
         return True
 
     def _undo_hint(self) -> str:

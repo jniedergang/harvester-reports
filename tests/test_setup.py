@@ -82,8 +82,9 @@ def changing_calls(calls):
 
 def test_happy_path_in_admin_mode(env):
     admin = env()
-    # admin? (Enter=yes), path, guest drivers y, lifetime, namespace, apply y, first audit (Enter), name, out dir
-    wiz, out, prompts = scripted([None, str(admin), "y", None, None, "y", None, "demo", None])
+    # admin? (Enter=yes), path, guest drivers y, lifetime, namespace, apply y, first audit (Enter), name, out dir,
+    # support bundle (Enter: none)
+    wiz, out, prompts = scripted([None, str(admin), "y", None, None, "y", None, "demo", None, None])
     assert wiz.run() == 0, out.getvalue()
     text = out.getvalue()
     for n in range(1, 6):
@@ -94,6 +95,18 @@ def test_happy_path_in_admin_mode(env):
     assert "5 VMs" in text and "access remove --admin-kubeconfig" in text
     assert TOKEN not in text and all(TOKEN not in " ".join(c["argv"]) for c in env.calls())
     assert "rolebinding/demo/%s" % GUEST_ROLE in env.state()["existing"]
+
+
+def test_first_audit_offers_to_combine_a_support_bundle(env):
+    admin = env()
+    bundle = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "bundle")
+    wiz, out, prompts = scripted([None, str(admin), None, None, None, "y", None, "demo", None, "/no/such/bundle",
+                                  bundle])
+    assert wiz.run() == 0, out.getvalue()
+    text = out.getvalue()
+    assert "support bundle (Harvester UI, Support page" in text and "Not found: /no/such/bundle" in text
+    assert "--bundle %s" % bundle in text
+    assert sum("Support bundle to combine" in p for p in prompts) == 2
 
 
 def test_undo_hints_include_a_non_default_namespace(env):
