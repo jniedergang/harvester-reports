@@ -35,7 +35,9 @@ GUEST_OS_INFO = ("get", "virtualmachineinstances.subresources.kubevirt.io", "gue
 ADMIN_VERBS = ("config", "get", "apply", "create", "delete", "auth")
 DELETABLE = {"rolebinding": GUEST_ROLE, "clusterrolebinding": READONLY_ROLE, "serviceaccount": SA_NAME}
 DELETABLE_ROLES = (READONLY_ROLE, GUEST_ROLE)
-CHECK_VERBS = ("config", "get", "auth")
+# "create" is only ever used for a SelfSubjectAccessReview (SSAR_ARGS): never an object that persists
+CHECK_VERBS = ("config", "get", "auth", "create")
+SSAR_ARGS = ["create", "--validate=false", "-f", "-", "-o", "json"]
 KUBECTL_MISSING = "kubectl not found in PATH: install kubectl"
 VM_NAMESPACES_JSONPATH = "{range .items[*]}{.metadata.namespace}{\"\\n\"}{end}"
 EXEC_BINDING_NAMESPACES = ["get", "rolebindings.rbac.authorization.k8s.io", "-A", "--field-selector",
@@ -418,17 +420,45 @@ def access_create(admin_kubeconfig: str, out: str = "audit.yaml", context: Optio
 
 # --- check -------------------------------------------------------------------------------------
 
-def _can_i(runner: Runner, verb: str, resource: str, subresource: str = "", namespace: str = "") -> str:
-    """"yes" or "no"; raises KubectlError when kubectl gives neither (connection, TLS, auth)."""
-    args = ["auth", "can-i", verb, resource]
+def _ssar(verb: str, resource: str, subresource: str = "", namespace: str = "") -> dict:
+    """A SelfSubjectAccessReview for one (verb, resource[.group][, subresource][, namespace]).
+
+    Sent instead of `kubectl auth can-i`: that command resolves the resource through API discovery,
+    and on Kubernetes 1.36 `can-i get virtualmachineinstances.subresources.kubevirt.io
+    --subresource=guestosinfo` answers "no" with a "the server doesn't have a resource type
+    'virtualmachineinstances' in group 'subresources.kubevirt.io'" warning even when the right is
+    granted, because that group only lists the subresource form, not the bare resource. A
+    SelfSubjectAccessReview names the group, resource and subresource explicitly and never goes
+    through discovery; verified against a live Harvester 1.9.1 cluster."""
+    name, _, group = resource.partition(".")
+    attrs = {"group": group, "resource": name, "verb": verb}
     if subresource:
-        args.append("--subresource=" + subresource)
-    args += ["-n", namespace] if namespace else ["-A"]
-    rc, out, err = runner(args, None)
-    answer = (out.strip().split() or [""])[0].lower()
-    if answer in ("yes", "no"):
-        return answer
-    raise KubectlError(redact(err.strip()) or "kubectl exit %d" % rc)
+        attrs["subresource"] = subresource
+    if namespace:
+        attrs["namespace"] = namespace
+    return {"apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
+            "spec": {"resourceAttributes": attrs}}
+
+
+def _can_i(runner: Runner, verb: str, resource: str, subresource: str = "", namespace: str = "") -> str:
+    """"yes" or "no" from a SelfSubjectAccessReview's status.allowed; raises KubectlError when kubectl
+    fails or the reply has no boolean status.allowed (connection, TLS, auth, or an unexpected
+    server reply). `--validate=false` is required: without it kubectl first tries to list CRDs to
+    validate the kind client-side, which the audit account may not have the right to do."""
+    rc, out, err = runner(SSAR_ARGS, json.dumps(_ssar(verb, resource, subresource, namespace)))
+    doc = {}
+    if out.strip():
+        try:
+            doc = json.loads(out)
+        except ValueError:
+            doc = {}
+    status = doc.get("status") if isinstance(doc, dict) else None
+    allowed = status.get("allowed") if isinstance(status, dict) else None
+    if rc == 0 and isinstance(allowed, bool):
+        return "yes" if allowed else "no"
+    reason = (status.get("reason") if isinstance(status, dict) else None) or (
+        doc.get("message") if isinstance(doc, dict) else None)
+    raise KubectlError(redact((err or reason or "").strip()) or "kubectl exit %d" % rc)
 
 
 def check_items(guest_drivers: bool, namespaces: List[str]) -> List[Tuple[str, str, str, str, str]]:
@@ -451,9 +481,9 @@ def check_items(guest_drivers: bool, namespaces: List[str]) -> List[Tuple[str, s
 
 def access_check(kubeconfig: str, context: Optional[str] = None, guest_drivers: bool = False, timeout: float = 60,
                  runner: Optional[Runner] = None, namespaces: Optional[List[str]] = None) -> AccessCheck:
-    """Read-only: `kubectl auth can-i` for every kind the audit reads (list, all namespaces), the guest
-    OS info subresource, exec per VM namespace with --guest-drivers, and `get secrets` (must be no);
-    the token expiry and `kubectl auth whoami` when available."""
+    """Read-only: one SelfSubjectAccessReview per right the audit needs (list, every kind, all
+    namespaces), the guest OS info subresource, exec per VM namespace with --guest-drivers, and
+    `get secrets` (must be no); the token expiry and `kubectl auth whoami` when available."""
     kubeconfig = os.fspath(kubeconfig)
     if runner is None and not os.path.isfile(kubeconfig):
         raise ConfigError("kubeconfig not found: %s" % kubeconfig)
@@ -477,7 +507,7 @@ def access_check(kubeconfig: str, context: Optional[str] = None, guest_drivers: 
             try:
                 answer = _can_i(run, verb, resource, sub, ns)
             except KubectlError as exc:
-                check.errors.append("can-i %s %s: %s" % (verb, resource, exc))
+                check.errors.append("access check %s %s: %s" % (verb, resource, exc))
                 answer = "error"
             check.items.append({"verb": verb, "resource": resource, "subresource": sub, "namespace": ns,
                                 "expected": expected, "answer": answer, "ok": answer == expected})

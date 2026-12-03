@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A fake `kubectl` for the access tests: install() copies it as <dir>/kubectl with a state.json
 next to it (the tool runs kubectl with a minimal environment, so the state cannot come from an
-environment variable). Every call is logged to calls.jsonl (argv and whether stdin was given)."""
+environment variable). Every call is logged to calls.jsonl (argv and the stdin text, if any)."""
 import json
 import os
 import re
@@ -24,7 +24,7 @@ def install(directory, **state):
     os.chmod(target, os.stat(target).st_mode | stat.S_IXUSR)
     base = {"server": "https://172.16.3.100:6443", "ca": "Q0EgREFUQQ==", "vm_namespaces": [], "existing": [],
             "token": "", "user": "system:serviceaccount:default:harvester-reports", "deny": [], "allow": [],
-            # realistic: can-i follows the roles that exist; version_error: stderr of `get --raw /version`;
+            # realistic: the access review follows the roles that exist; version_error: stderr of `get --raw /version`;
             # objects: resource name -> items returned by `get <resource> -A -o json` (the audit)
             "realistic": False, "version_error": "", "objects": {}}
     base.update(state)
@@ -46,7 +46,7 @@ def main(argv):
         state = json.load(fh)
     stdin = sys.stdin.read() if "-f" in argv else ""
     with open(os.path.join(HERE, "calls.jsonl"), "a") as fh:
-        fh.write(json.dumps({"argv": argv, "stdin": bool(stdin), "env": sorted(os.environ)}) + "\n")
+        fh.write(json.dumps({"argv": argv, "stdin": stdin, "env": sorted(os.environ)}) + "\n")
     kubeconfig = _opt(argv, "--kubeconfig")
     args = list(argv)
     for flag in ("--kubeconfig", "--context", "--cache-dir"):
@@ -105,24 +105,30 @@ def main(argv):
         out(state["token"] + "\n")
     elif args[:2] == ["auth", "whoami"]:
         out(state["user"])
-    elif args[:2] == ["auth", "can-i"]:
-        what = " ".join(args[2:])
+    elif args[0] == "create" and "--validate=false" in args:
+        # a SelfSubjectAccessReview (access_check): kubectl create always returns 0 when the review
+        # itself was created, whatever status.allowed says
+        attrs = json.loads(stdin)["spec"]["resourceAttributes"]
+        verb, resource, group = attrs.get("verb", ""), attrs.get("resource", ""), attrs.get("group", "")
+        subresource, sar_ns = attrs.get("subresource", ""), attrs.get("namespace", "")
+        full = resource + ("." + group if group else "")
+        what = "%s %s%s" % (verb, full, " --subresource=" + subresource if subresource else "")
         existing = state["existing"]
-        # the blanket check (-A, no namespace) is the one access_check sends without --guest-drivers:
-        # like secrets, it must default to refused unless explicitly allowed (a stale RoleBinding is
-        # the only realistic way it would be granted, and "realistic" below already covers that)
-        blanket_exec = "-A" in args and "--subresource=exec" in what
+        # the blanket check (no namespace) is the one access_check sends without --guest-drivers: like
+        # secrets, it must default to refused unless explicitly allowed (a stale RoleBinding is the
+        # only realistic way it would be granted, and "realistic" below already covers that)
+        blanket_exec = not sar_ns and subresource == "exec"
+        allowed = True
         if state["realistic"] and "secrets" not in what and (
-                "clusterrole//harvester-reports-readonly" not in existing if "--subresource=exec" not in what
+                "clusterrole//harvester-reports-readonly" not in existing if subresource != "exec"
                 else ("clusterrole//harvester-reports-guest-drivers" not in existing
-                      or "rolebinding/%s/harvester-reports-guest-drivers" % ns not in existing)):
-            out("no\n")
-            return 1
+                      or "rolebinding/%s/harvester-reports-guest-drivers" % sar_ns not in existing)):
+            allowed = False
         if any(d in what for d in state["deny"]) or (
                 ("secrets" in what or blanket_exec) and not any(a in what for a in state["allow"])):
-            out("no\n")
-            return 1
-        out("yes\n")
+            allowed = False
+        out(json.dumps({"apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
+                        "status": {"allowed": allowed}}))
     elif args[0] == "delete":
         key = "%s/%s/%s" % (args[1], ns or "", args[2])
         if key in state["existing"]:

@@ -341,25 +341,111 @@ def test_kubectl_error_message_is_redacted_when_it_mentions_a_token():
     assert TOKEN not in str(info.value) and "redacted" in str(info.value)
 
 
+# --- SelfSubjectAccessReview ---------------------------------------------------------------------
+
+def test_ssar_splits_the_dotted_resource_into_group_and_resource():
+    assert access._ssar("list", "virtualmachines.kubevirt.io") == {
+        "apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
+        "spec": {"resourceAttributes": {"group": "kubevirt.io", "resource": "virtualmachines", "verb": "list"}}}
+
+
+def test_ssar_for_a_core_group_resource_has_an_empty_group_and_no_namespace():
+    attrs = access._ssar("get", "secrets")["spec"]["resourceAttributes"]
+    assert attrs == {"group": "", "resource": "secrets", "verb": "get"}
+    assert "namespace" not in attrs
+
+
+def test_ssar_for_guestosinfo_names_the_group_resource_and_subresource():
+    """The bug this works around: `kubectl auth can-i get
+    virtualmachineinstances.subresources.kubevirt.io --subresource=guestosinfo` resolves the
+    resource through API discovery and answers "no" (the group only lists the subresource form),
+    even when the SelfSubjectAccessReview below, which names group/resource/subresource explicitly,
+    answers allowed=true."""
+    attrs = access._ssar("get", "virtualmachineinstances.subresources.kubevirt.io", "guestosinfo")["spec"][
+        "resourceAttributes"]
+    assert attrs == {"group": "subresources.kubevirt.io", "resource": "virtualmachineinstances",
+                     "subresource": "guestosinfo", "verb": "get"}
+
+
+def test_ssar_for_exec_is_built_per_namespace_for_both_verbs():
+    for verb in ("create", "get"):
+        attrs = access._ssar(verb, "pods", "exec", "prod")["spec"]["resourceAttributes"]
+        assert attrs == {"group": "", "resource": "pods", "subresource": "exec", "verb": verb,
+                         "namespace": "prod"}
+
+
+def test_ssar_for_a_cluster_scope_list_has_no_namespace_key():
+    assert "namespace" not in access._ssar("list", "nodes")["spec"]["resourceAttributes"]
+
+
+def test_can_i_sends_the_documented_create_args_and_stdin():
+    seen = {}
+
+    def runner(args, stdin=None):
+        seen["args"], seen["doc"] = args, json.loads(stdin)
+        return 0, json.dumps({"status": {"allowed": True}}), ""
+
+    access._can_i(runner, "get", "virtualmachineinstances.subresources.kubevirt.io", "guestosinfo", "prod")
+    assert seen["args"] == ["create", "--validate=false", "-f", "-", "-o", "json"]
+    assert seen["doc"]["spec"]["resourceAttributes"] == {
+        "group": "subresources.kubevirt.io", "resource": "virtualmachineinstances",
+        "subresource": "guestosinfo", "verb": "get", "namespace": "prod"}
+
+
+def test_can_i_parses_allowed_true_and_false():
+    def runner(args, stdin=None):
+        allowed = json.loads(stdin)["spec"]["resourceAttributes"]["verb"] == "list"
+        return 0, json.dumps({"status": {"allowed": allowed}}), ""
+
+    assert access._can_i(runner, "list", "nodes") == "yes"
+    assert access._can_i(runner, "get", "secrets") == "no"
+
+
+def test_can_i_raises_on_a_kubectl_error():
+    def runner(args, stdin=None):
+        return 1, "", "Unable to connect to the server: x509: certificate signed by unknown authority"
+
+    with pytest.raises(KubectlError, match="x509"):
+        access._can_i(runner, "list", "nodes")
+
+
+def test_can_i_raises_when_the_reply_has_no_boolean_allowed():
+    for out in ("{}", "not json", '{"status": {}}', '{"status": {"allowed": "yes"}}'):
+        def runner(args, stdin=None, out=out):
+            return 0, out, ""
+
+        with pytest.raises(KubectlError):
+            access._can_i(runner, "list", "nodes")
+
+
 # --- check -------------------------------------------------------------------------------------
 
-def test_check_asks_every_kind_with_the_right_can_i_form(kube, capsys, tmp_path):
+def _ssar_requests(calls):
+    """The resourceAttributes of every SelfSubjectAccessReview sent, in call order."""
+    return [json.loads(c["stdin"])["spec"]["resourceAttributes"] for c in calls
+            if "--validate=false" in c["argv"]]
+
+
+def test_check_asks_every_kind_with_a_self_subject_access_review(kube, capsys, tmp_path):
     kube(vm_namespaces=["prod"])
     audit = tmp_path / "audit.yaml"
     audit.write_text(kubeconfig_text("https://10.0.0.1:6443", TOKEN))
     assert main(["access", "check", "--kubeconfig", str(audit), "--guest-drivers"]) == 0
-    can_i = [c["argv"][c["argv"].index("can-i") + 1:] for c in kube.calls() if "can-i" in c["argv"]]
+    sent = _ssar_requests(kube.calls())
     for resource in set(RESOURCES.values()):
-        assert ["list", resource, "-A"] in can_i
-    assert ["get", "virtualmachineinstances.subresources.kubevirt.io", "--subresource=guestosinfo", "-A"] in can_i
-    assert ["create", "pods", "--subresource=exec", "-n", "prod"] in can_i
-    assert ["get", "secrets", "-A"] in can_i
-    assert not any("pods/exec" in a for c in can_i for a in c)  # names a pod called exec: always no
+        name, _, group = resource.partition(".")
+        assert {"group": group, "resource": name, "verb": "list"} in sent
+    assert {"group": "subresources.kubevirt.io", "resource": "virtualmachineinstances",
+            "subresource": "guestosinfo", "verb": "get"} in sent
+    assert {"group": "", "resource": "pods", "subresource": "exec", "verb": "create",
+            "namespace": "prod"} in sent
+    assert {"group": "", "resource": "secrets", "verb": "get"} in sent
     out = capsys.readouterr().out
     assert TOKEN not in out and "expires 2026-12-04T10:00:00Z" in out
     assert "system:serviceaccount:default:harvester-reports" in out
-    # check is read-only
-    assert {c["argv"][4] for c in kube.calls()} <= {"config", "get", "auth"}
+    # check is read-only: "create" here only ever creates a SelfSubjectAccessReview, never a
+    # persistent object (checked above: every one of them is in SSAR_ARGS form)
+    assert {c["argv"][4] for c in kube.calls()} <= {"config", "get", "auth", "create"}
 
 
 def test_check_with_guest_drivers_also_checks_the_websocket_exec_path(kube, capsys, tmp_path):
@@ -369,9 +455,11 @@ def test_check_with_guest_drivers_also_checks_the_websocket_exec_path(kube, caps
     audit = tmp_path / "audit.yaml"
     audit.write_text(kubeconfig_text("https://10.0.0.1:6443", TOKEN))
     assert main(["access", "check", "--kubeconfig", str(audit), "--guest-drivers"]) == 0
-    can_i = [c["argv"][c["argv"].index("can-i") + 1:] for c in kube.calls() if "can-i" in c["argv"]]
-    assert ["create", "pods", "--subresource=exec", "-n", "prod"] in can_i
-    assert ["get", "pods", "--subresource=exec", "-n", "prod"] in can_i
+    sent = _ssar_requests(kube.calls())
+    assert {"group": "", "resource": "pods", "subresource": "exec", "verb": "create",
+            "namespace": "prod"} in sent
+    assert {"group": "", "resource": "pods", "subresource": "exec", "verb": "get",
+            "namespace": "prod"} in sent
 
 
 def test_check_without_guest_drivers_also_checks_exec_is_refused(kube, capsys, tmp_path):
@@ -379,8 +467,9 @@ def test_check_without_guest_drivers_also_checks_exec_is_refused(kube, capsys, t
     audit = tmp_path / "audit.yaml"
     audit.write_text(kubeconfig_text("https://10.0.0.1:6443", TOKEN))
     assert main(["access", "check", "--kubeconfig", str(audit)]) == 0
-    can_i = [c["argv"][c["argv"].index("can-i") + 1:] for c in kube.calls() if "can-i" in c["argv"]]
-    assert ["create", "pods", "--subresource=exec", "-A"] in can_i
+    sent = _ssar_requests(kube.calls())
+    assert {"group": "", "resource": "pods", "subresource": "exec", "verb": "create"} in sent
+    assert all("namespace" not in r for r in sent if r.get("subresource") == "exec")
 
 
 def test_check_without_guest_drivers_flags_a_leftover_exec_right_as_too_wide(tmp_path):
@@ -388,8 +477,9 @@ def test_check_without_guest_drivers_flags_a_leftover_exec_right_as_too_wide(tmp
     audit.write_text(kubeconfig_text("https://10.0.0.1:6443", TOKEN))
 
     def runner(args, stdin=None):
-        if "can-i" in args:
-            return 0, ("yes\n" if "--subresource=exec" in args else "no\n"), ""
+        if args[:2] == ["create", "--validate=false"]:
+            allowed = json.loads(stdin)["spec"]["resourceAttributes"].get("subresource") == "exec"
+            return 0, json.dumps({"status": {"allowed": allowed}}), ""
         return 1, "", ""
 
     check = access_check(str(audit), runner=runner)
@@ -412,7 +502,7 @@ def test_check_fails_on_a_missing_right_or_a_secret_read(kube, capsys, tmp_path)
 
 def test_check_records_a_kubectl_error_instead_of_a_no():
     def runner(args, stdin=None):
-        if "can-i" in args:
+        if args[:2] == ["create", "--validate=false"]:
             return 1, "", "Unable to connect to the server: x509: certificate signed by unknown authority"
         return 1, "", ""
 

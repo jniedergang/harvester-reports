@@ -75,7 +75,9 @@ def _verb(argv):
 
 
 def changing_calls(calls):
-    return [c for c in calls if _verb(c["argv"]) in ("apply", "create", "delete")]
+    # a SelfSubjectAccessReview is also sent as "create", but it persists nothing (access_check)
+    return [c for c in calls if _verb(c["argv"]) in ("apply", "create", "delete")
+            and "--validate=false" not in c["argv"]]
 
 
 def test_happy_path_in_admin_mode(env):
@@ -180,7 +182,7 @@ def test_ctrl_c_during_account_creation_keeps_the_partial_progress(env, monkeypa
     real_run = access.subprocess.run
 
     def flaky(argv, **kw):
-        if "can-i" in argv:
+        if "--validate=false" in argv:
             raise KeyboardInterrupt
         return real_run(argv, **kw)
 
@@ -206,7 +208,7 @@ def test_ctrl_c_during_a_later_check_keeps_the_earlier_changes(env, monkeypatch)
     seen = {"n": 0}
 
     def flaky(argv, **kw):
-        if "can-i" in argv:
+        if "--validate=false" in argv:
             seen["n"] += 1
             if seen["n"] == total + 1:  # first call of the second round
                 raise KeyboardInterrupt
