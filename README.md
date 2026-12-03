@@ -8,11 +8,16 @@ network and migration settings, live migration and maintenance readiness, backup
 redundancy, cluster resilience settings) and writes the result as a
 self-contained HTML report, plus JSON and CSV files for scripting.
 
-![Report summary: cluster header, KPI counts and the first findings by rule](docs/images/report-summary.png)
+![Summary tab: key figures, collection status and the rules that affect the most VMs](docs/images/report-summary.png)
 
-![One expanded critical finding with its rationale, fix and affected VMs](docs/images/report-finding.png)
+![Findings tab: severity and scope filters, one rule expanded with its rationale, fix and affected VMs](docs/images/report-findings.png)
 
-![Virtual machine table with hardware, OS and driver columns](docs/images/report-vms.png)
+![Virtual machines tab: sortable, filterable table with hardware, OS, driver and finding columns](docs/images/report-vms.png)
+
+![VM side panel: hardware summary, findings grouped by severity with their fix, guest drivers](docs/images/report-vm-panel.png)
+
+More screenshots: [Guest drivers](docs/images/report-drivers.png), [Cluster](docs/images/report-cluster.png),
+[Collection](docs/images/report-collection.png).
 
 See [QUICKSTART.md](QUICKSTART.md) for a five-step walkthrough.
 
@@ -123,6 +128,9 @@ be a Linux guest, the command is not implemented there and the VM is reported as
 `guest_drivers_failed`, the same as any other guest agent command it does not support. A guest
 already known to be Linux is skipped (the agent implements this command on Windows only).
 
+While the guest agents are queried, the progress is shown on stderr (`guest drivers: 57/190`),
+updated in place on a terminal and one line every 10 % otherwise (a log file or a CI job).
+
 Why it needs more than the read-only role: the guest agent is reachable only through libvirt
 inside the virt-launcher pod, and Kubernetes has no read-only API for it, so this needs `create`
 (and `get`, for the WebSocket transport of recent `kubectl` against an older API server) on
@@ -189,15 +197,38 @@ harvester-reports audit --bundle supportbundle_dr.zip --cluster-name dr --out re
 harvester-reports merge report-prod/report.json report-dr/report.json --out report-all
 ```
 
-`report-all/` gets the same five files. The HTML has global KPIs, one section per cluster (its
-KPIs and the data that could not be collected), then the findings by rule, the guest drivers and
-the VM table with a cluster column; `vms.csv`, `findings.csv` and `drivers.csv` start with a
+`report-all/` gets the same five files. The HTML gets a cluster selector ("All clusters" by
+default) that filters every tab, a per-cluster table in the Summary, and a cluster column in the
+findings and VM tables; `vms.csv`, `findings.csv` and `drivers.csv` start with a
 `cluster` column. Cluster names must
 be unique. `merge` also reads the `report.json` files written by 0.1.0.
 
-The HTML report is one self-contained file: no external script, stylesheet, font or image, and
-every section is readable with scripts disabled (the VM and driver filter boxes are added by a
-small script when scripts run).
+The HTML report is one self-contained file: no external script, stylesheet, font or image. It has
+six tabs:
+
+- **Summary**: key figures (VMs, Windows VMs, running VMs, findings per severity, checks not
+  evaluable), collection status (with a link to Collection when it is partial) and the five rules
+  that affect the most VMs.
+- **Findings**: one row per rule with its severity, scope, affected VMs and pass / finding / not
+  evaluable counts; filters by severity, scope and text; a row expands to the rationale, the fix,
+  whether a restart is needed, the references and the affected targets.
+- **Virtual machines**: the VM table with the number of findings per severity; clicking a VM name
+  opens a side panel with its hardware summary, its findings grouped by severity with their fix,
+  and its guest drivers.
+- **Guest drivers**: see below.
+- **Cluster**: nodes (capacity, allocatable, OS image, kernel, labels of interest), the settings
+  read and the networks (network attachment definitions, VLAN configs, cluster networks).
+- **Collection**: per kind, whether it was read, forbidden, absent or failed, with the message;
+  for a `Forbidden` the RBAC fix (re-apply `examples/rbac-readonly.yaml`, or the guest-drivers
+  RoleBinding per namespace) and the `kubectl auth can-i` command to check it; guest agent
+  coverage and the guest driver collection errors per namespace.
+
+Every table sorts by clicking a column header (numbers, quantities and versions compare as such,
+so 2.6.1.51 comes after 2.6.1.9). The open tab, the cluster and the open VM are kept in the
+address (`#tab=vms&vm=<namespace>/<name>`, prefixed with the cluster name in a merged report), so
+a link can be shared and the back button works. With scripts disabled the page is a plain document:
+every tab is shown stacked in order, with no control that would not work. Printing shows every tab
+and expands every detail.
 
 The **Guest drivers** section has, per driver name, the versions found and how many VMs run
 each, the latest known version (the `vmdp_latest` threshold) highlighted, older versions marked,
@@ -419,11 +450,11 @@ text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
   `findings`, `counts` (rule id to `pass`/`finding`/`na` counts), `errors`.
 - `merge(results) -> AuditResult`: concatenates the clusters, refuses duplicate cluster names
   with `ConfigError`, keeps the newest `generated_at`.
-- `render_html(result)`: one self-contained HTML page. For a single cluster it is a header, the
-  global KPIs, the findings by rule, the guest drivers and the VM table. For several clusters (after a `merge`) it
-  adds one summary section per cluster (its own KPIs and what could not be collected) right after
-  the global KPIs, still followed by one global "findings by rule" block and one global VM table,
-  both with a leading `cluster` column instead of being repeated per cluster.
+- `render_html(result)`: one self-contained HTML page with the six tabs described in
+  [Multi-cluster report](#multi-cluster-report) (Summary, Findings, Virtual machines, Guest
+  drivers, Cluster, Collection). For several clusters (after a `merge`) a cluster selector filters
+  every tab, and the findings and VM tables get a leading `cluster` column instead of being
+  repeated per cluster.
 
 Exceptions all derive from `HarvesterReportsError` and carry an optional `code`:
 `SourceError` when the source cannot be read at all (`kubectl` missing, bundle missing or

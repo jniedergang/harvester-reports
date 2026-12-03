@@ -6,10 +6,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
 changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
 
-## [Unreleased]
+## [0.7.0] - unreleased
+
+### Added
+
+- HTML report in six tabs (Summary, Findings, Virtual machines, Guest drivers, Cluster,
+  Collection), for audits of 200+ VMs that no longer fit one long page. Every table sorts by
+  column, comparing numbers, quantities, versions (2.6.1.51 after 2.6.1.9) and severities as such;
+  the Findings and VM tables have text filters, Findings also severity and scope filters. A rule
+  row expands to its rationale, fix and affected VMs.
+- VM side panel: clicking a VM opens its hardware summary, its findings grouped by severity with
+  their fix, and its guest drivers.
+- Collection tab: for each kind, read, forbidden, absent or failed with the message; a `Forbidden`
+  gets the RBAC fix and the `kubectl auth can-i` command to check it (re-apply the read-only role,
+  or the guest-drivers RoleBinding per namespace), plus guest agent coverage and driver collection
+  errors per namespace. Field feedback: Forbidden errors and a missing ClusterRole cost time to
+  diagnose.
+- Merged reports get a cluster selector that filters every tab.
+- The open tab, cluster and VM are kept in the address (`#tab=vms&vm=<namespace>/<name>`): links
+  can be shared and the back button works.
+- `--collect-guest-drivers` shows its progress on stderr (`guest drivers: 57/190`), in place on a
+  terminal, one line every 10 % otherwise; the library reports it as the `drivers` step of the
+  `progress` callback.
 
 ### Changed
 
+- The report stays one self-contained file readable without JavaScript (every tab stacked in
+  order); the script and stylesheet add about 24 KB and build every node with `textContent`, never
+  from report data as markup. Printing shows every tab with details expanded. The file is about
+  1.7 times larger on a 200-VM cluster (sort and filter attributes, VM panel data).
 - QUICKSTART: re-apply the read-only role after an upgrade (a role from before 0.4.0 answers
   `Forbidden` for the kinds added since).
 
