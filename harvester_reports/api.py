@@ -34,6 +34,11 @@ class ClusterAudit:
     counts: dict = field(default_factory=dict)    # rule id -> {"pass", "finding", "na"}
     errors: List[dict] = field(default_factory=list)  # structured errors, see errors.py
 
+    @property
+    def hosts(self) -> list:
+        """The HostRecords of the cluster (0.8.0; empty for a report written before)."""
+        return self.cluster.hosts
+
 
 @dataclass
 class AuditResult:
@@ -132,8 +137,10 @@ def _normalise_error(err) -> dict:
 
 
 def _facts_from_dict(data: dict):
+    from harvester_reports.model import HostRecord
     facts = _build(ClusterFacts, data or {})
     facts.errors = [_normalise_error(e) for e in facts.errors]
+    facts.hosts = [h if isinstance(h, HostRecord) else _build(HostRecord, h) for h in facts.hosts or []]
     return facts
 
 
@@ -211,26 +218,30 @@ def _load_drivers(path, cluster_name=None):
 def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=None, guest=True,
           drivers_csv=None, prometheus_url=None, prometheus_token=None, window="24h",
           progress: Progress = None, timeout: float = 60, collect_guest_drivers: bool = False) -> AuditResult:
-    """Audit one cluster, live (kubeconfig path, read-only kubectl) or from a support bundle.
+    """Audit one cluster, live (kubeconfig path, read-only kubectl) or from a support bundle, or
+    both: with a kubeconfig and a bundle, the current state comes from the API (and Prometheus) and
+    the host files (supportconfig, OEM files, kernel log) from the bundle.
     collect_guest_drivers (live only) asks the guest agent of each running VM for its PCI device
     drivers, through one exec in the virt-launcher pod (needs create on pods/exec)."""
     from harvester_reports.drivers import apply_drivers
-    from harvester_reports.metrics import collect_metrics
+    from harvester_reports.metrics import collect_host_metrics, collect_metrics
     from harvester_reports.model import build_model
     from harvester_reports.rules.base import run_rules
-    from harvester_reports.sources.bundle import load_bundle
+    from harvester_reports.sources.bundle import attach_host_files, bundle_time, load_bundle
     from harvester_reports.sources.live import load_live
 
-    if (kubeconfig is None) == (bundle is None):
-        raise ConfigError("give exactly one of kubeconfig or bundle")
-    if collect_guest_drivers and bundle is not None:
+    if kubeconfig is None and bundle is None:
+        raise ConfigError("give a kubeconfig, a bundle, or both (live audit with the host files of a bundle)")
+    if collect_guest_drivers and kubeconfig is None:
         raise ConfigError("guest driver collection needs a live cluster (kubeconfig): a support bundle has no "
                           "guest agent connection; use a drivers CSV instead")
     notify = progress or (lambda step, message: None)
     cfg = _resolve_config(config)
     name = cluster_name or "cluster"
 
-    if bundle is not None:
+    if bundle is not None and not os.path.exists(os.fspath(bundle)):
+        raise SourceError("bundle not found: %s" % os.fspath(bundle), code="bundle_no_yamls")
+    if kubeconfig is None:
         notify("read", "reading support bundle")
         try:
             snap = load_bundle(os.fspath(bundle))
@@ -243,6 +254,9 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
         notify("read", "reading the cluster through kubectl")
         snap = load_live(kubeconfig, context, guest=guest, timeout=timeout, collect_drivers=collect_guest_drivers,
                          progress=lambda done, total: notify("drivers", "guest drivers: %d/%d" % (done, total)))
+        if bundle is not None:  # combined mode: current state from the API, host files from the bundle
+            notify("read", "reading the host files of the support bundle")
+            attach_host_files(snap, os.fspath(bundle), bundle_time(os.fspath(bundle)))
 
     notify("model", "normalising %d VM objects" % len(snap.objects.get("VirtualMachine", [])))
     vms, facts = build_model(snap, cfg)
@@ -250,9 +264,16 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
         # cluster_name (not the display name, which defaults to "cluster") so an unnamed audit
         # never filters out every row of an explicitly-named drivers.csv by accident.
         apply_drivers(vms, _load_drivers(drivers_csv, cluster_name))
+    if snap.host_files and facts.hosts and not any(
+            (h.sources.get("bundle") or {}).get("status") in ("ok", "partial") and (h.sources.get("api") or {}).get(
+                "status") == "ok" for h in facts.hosts) and facts.nodes:
+        facts.errors.append(make_error("host_files_no_match", "no node of the cluster matches a host of the support "
+                                       "bundle: is it the bundle of this cluster?", kind="HostFiles"))
     if prometheus_url:
         notify("metrics", "querying Prometheus")
         facts.errors.extend(collect_metrics(vms, prometheus_url, prometheus_token, window, timeout=timeout))
+        facts.errors.extend(collect_host_metrics(facts.hosts, prometheus_url, prometheus_token, window,
+                                                 timeout=timeout))
     notify("rules", "running the rules on %d VMs" % len(vms))
     findings, counts = run_rules(vms, facts, cfg)
     cluster = ClusterAudit(name=name, source=snap.source, harvester_version=facts.version, vms=vms,

@@ -132,6 +132,77 @@ class VMRecord:
 
 
 @dataclass
+class HostRecord:
+    """One node (0.8.0). None means unknown (source absent or section missing), never "no".
+    data_sources maps a field name to [source, captured_at] (source: api, bundle or prometheus);
+    sources maps each source to {"status": ok | partial | missing, "detail", "captured_at"}."""
+    name: str
+    roles: List[str] = field(default_factory=list)
+    ready: Optional[bool] = None
+    schedulable: Optional[bool] = None
+    addresses: List[str] = field(default_factory=list)
+    cpu_model: str = ""
+    cpu_flags: Optional[List[str]] = None
+    kubevirt_cpu_models: Optional[List[str]] = None  # cpu-model.node.kubevirt.io/<model>=true
+    kubevirt_host_model: str = ""
+    kubevirt_features: Optional[List[str]] = None  # cpu-feature.node.kubevirt.io/<feature>=true
+    sockets: Optional[int] = None
+    cores_per_socket: Optional[int] = None
+    threads_per_core: Optional[int] = None
+    threads: Optional[int] = None  # logical CPUs
+    numa_nodes: Optional[int] = None
+    numa_cpus: List[int] = field(default_factory=list)
+    numa_memory_gib: Optional[float] = None  # memory / NUMA nodes (the per-node split is not collected)
+    memory_gib: Optional[float] = None
+    alloc_cpu: Optional[float] = None
+    alloc_memory_gib: Optional[float] = None
+    reserved_cpu: Optional[float] = None  # capacity - allocatable
+    reserved_memory_gib: Optional[float] = None
+    kubelet_reserved: Dict[str, str] = field(default_factory=dict)  # kubelet args from the bundle rke2 config
+    kernel: str = ""
+    os_image: str = ""
+    kubelet_version: str = ""
+    container_runtime: str = ""
+    harvester_version: str = ""
+    cmdline: Optional[str] = None
+    clocksource: str = ""
+    governor: str = ""
+    cstates: Optional[List[str]] = None
+    thp: str = ""
+    hugepages_total: Optional[int] = None
+    hugepages_free: Optional[int] = None
+    hugepage_size_kib: Optional[int] = None
+    swap_total_gib: Optional[float] = None
+    sysctl: Dict[str, str] = field(default_factory=dict)
+    nics: Optional[List[dict]] = None  # {"name", "mtu", "speed_mbps", "carrier", "rx_errors", "tx_errors", "rx_drops", "tx_drops"}
+    bonds: Optional[List[dict]] = None  # {"name", "active", "slaves"}
+    iscsi_initiator: Optional[str] = None  # "" = file read, no initiator name
+    iscsi_sessions: Optional[Dict[str, int]] = None  # target -> sessions
+    iscsi_session_count: Optional[int] = None  # total when the targets could not be read
+    iscsi_node_paths: Optional[Dict[str, int]] = None  # target -> configured node records
+    iscsi_timeouts: Dict[str, str] = field(default_factory=dict)
+    multipath: Optional[dict] = None  # {"defaults", "devices", "blacklist_exceptions"}
+    multipath_read: bool = False  # etc.txt was read (multipath None then means no multipath.conf)
+    oem_files: Optional[List[dict]] = None  # {"name", "categories"}
+    disks: Optional[List[dict]] = None  # grouped: {"model", "rotational", "scheduler", "count", "names", "size", "smart"}
+    dm_schedulers: Dict[str, int] = field(default_factory=dict)
+    kernel_events: Optional[Dict[str, dict]] = None  # kind -> {"count", "first", "last"}
+    kernel_log_window: List[str] = field(default_factory=list)
+    ntp_synchronized: Optional[bool] = None
+    ntp_offset_seconds: Optional[float] = None
+    vms_running: Optional[int] = None
+    vcpu_running: Optional[int] = None
+    memory_running_gib: Optional[float] = None
+    longhorn_disks: Optional[List[dict]] = None
+    disk_latency_ms: Dict[str, float] = field(default_factory=dict)  # max read / write over the window
+    memory_available_ratio: Optional[float] = None
+    cpu_frequency_mhz: Optional[float] = None
+    bundle_sections: Dict[str, bool] = field(default_factory=dict)
+    data_sources: Dict[str, List[str]] = field(default_factory=dict)
+    sources: Dict[str, dict] = field(default_factory=dict)
+
+
+@dataclass
 class ClusterFacts:
     nodes: List[dict] = field(default_factory=list)
     nads: List[dict] = field(default_factory=list)
@@ -157,6 +228,9 @@ class ClusterFacts:
     # 0.6.0: the vmdp_latest threshold in effect, so a report shows the reference it was checked
     # against (empty in a report written before 0.6.0)
     vmdp_latest: Dict[str, str] = field(default_factory=dict)
+    # 0.8.0: one record per node (host analysis), and the vlanstatuses read (node -> cluster networks)
+    hosts: List[HostRecord] = field(default_factory=list)
+    vlan_status: List[dict] = field(default_factory=list)  # {"node", "cluster_network", "vlan_config", "ready"}
 
 
 def _os_family(vm: dict, vmi: dict) -> Tuple[str, str]:
@@ -319,7 +393,13 @@ def _node(n: dict) -> dict:
             "ready": None if ready is None else ready.get("status") == "True",
             "unschedulable": bool(spec.get("unschedulable")),
             "maintenance": str((meta.get("annotations") or {}).get("harvesterhci.io/maintain-status") or ""),
-            "kernel": str(info.get("kernelVersion") or ""), "os_image": str(info.get("osImage") or "")}
+            "kernel": str(info.get("kernelVersion") or ""), "os_image": str(info.get("osImage") or ""),
+            # 0.8.0
+            "kubelet": str(info.get("kubeletVersion") or ""),
+            "container_runtime": str(info.get("containerRuntimeVersion") or ""),
+            "addresses": [str(a.get("address")) for a in status.get("addresses") or []
+                          if a.get("type") == "InternalIP" and a.get("address")],
+            "taints": [str(t.get("key") or "") for t in spec.get("taints") or []]}
 
 
 def _json_or_none(value):
@@ -368,7 +448,15 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
         spec = vc.get("spec") or {}
         mtu = (((spec.get("uplink") or {}).get("linkAttributes") or {}).get("mtu"))
         c.vlanconfigs.append({"name": vc["metadata"]["name"], "cluster_network": str(spec.get("clusterNetwork") or ""),
-                              "mtu": _int_or(mtu, DEFAULT_MTU) or DEFAULT_MTU})
+                              "mtu": _int_or(mtu, DEFAULT_MTU) or DEFAULT_MTU,
+                              "nics": [str(n) for n in (spec.get("uplink") or {}).get("nics") or []],
+                              "node_selector": {str(k): str(v) for k, v in (spec.get("nodeSelector") or {}).items()}})
+    for vs in snap.objects.get("VlanStatus", []):
+        st = vs.get("status") or {}
+        ready = _condition(st.get("conditions"), "ready")
+        c.vlan_status.append({"node": str(st.get("node") or ""), "cluster_network": str(st.get("clusterNetwork") or ""),
+                              "vlan_config": str(st.get("vlanConfig") or ""),
+                              "ready": None if ready is None else ready.get("status") == "True"})
     c.cluster_networks = sorted(cn["metadata"]["name"] for cn in snap.objects.get("ClusterNetwork", []))
     for s in snap.objects.get("LonghornSetting", []):
         if s["metadata"]["name"] in LONGHORN_SETTINGS_KEPT:
@@ -573,4 +661,6 @@ def build_model(snap: Snapshot, config: dict):
     vms.sort(key=lambda v: v.key)
     facts = _cluster(snap)
     facts.vmdp_latest = dict(config.get("vmdp_latest") or {})
+    from harvester_reports.hosts import build_hosts
+    facts.hosts = build_hosts(snap, vms, facts)
     return vms, facts

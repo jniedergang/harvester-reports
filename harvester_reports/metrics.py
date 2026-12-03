@@ -57,6 +57,153 @@ def collect_metrics(vms, url: str, token: Optional[str], window: str,
     return errors
 
 
+# node-exporter (0.8.0): interfaces of containers and overlays are left out in the query itself
+NIC_FILTER = 'device!~"lo|veth.*|cali.*|tap.*|tun.*|flannel.*|vxlan.*|genev.*|cni.*|kube.*|nodelocal.*|dummy.*|lxc.*|vnet.*|docker.*|virbr.*"'
+HOST_QUERIES = {
+    "uname": "node_uname_info",
+    "mtu": "node_network_mtu_bytes{%s}" % NIC_FILTER,
+    "speed": "node_network_speed_bytes{%s}" % NIC_FILTER,
+    "carrier": "node_network_carrier{%s}" % NIC_FILTER,
+    "rx_errors": "rate(node_network_receive_errs_total{%s}[%%(w)s])" % NIC_FILTER,
+    "tx_errors": "rate(node_network_transmit_errs_total{%s}[%%(w)s])" % NIC_FILTER,
+    "rx_drops": "rate(node_network_receive_drop_total{%s}[%%(w)s])" % NIC_FILTER,
+    "tx_drops": "rate(node_network_transmit_drop_total{%s}[%%(w)s])" % NIC_FILTER,
+    "bond_active": "node_bonding_active",
+    "bond_slaves": "node_bonding_slaves",
+    "timex_sync": "node_timex_sync_status",
+    "timex_offset": "node_timex_offset_seconds",
+    "governor": "count by (instance, governor) (node_cpu_scaling_governor == 1)",
+    "frequency": "avg by (instance) (node_cpu_scaling_frequency_hertz)",
+    "swap": "node_memory_SwapTotal_bytes",
+    "mem_available": "node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes",
+    "disk_read_ms": ("max by (instance) (1000 * rate(node_disk_read_time_seconds_total[%(w)s])"
+                     " / rate(node_disk_reads_completed_total[%(w)s]))"),
+    "disk_write_ms": ("max by (instance) (1000 * rate(node_disk_write_time_seconds_total[%(w)s])"
+                      " / rate(node_disk_writes_completed_total[%(w)s]))"),
+}
+NIC_FIELDS = {"mtu": "mtu", "speed": "speed_mbps", "carrier": "carrier", "rx_errors": "rx_errors",
+              "tx_errors": "tx_errors", "rx_drops": "rx_drops", "tx_drops": "tx_drops"}
+
+
+def _finite(value) -> Optional[float]:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _instance_host(instance: str) -> str:
+    """The host part of an instance label: 10.0.0.1:9100 -> 10.0.0.1, [fd00::1]:9100 -> fd00::1."""
+    if instance.startswith("["):
+        return instance[1:].split("]", 1)[0]
+    return instance.rsplit(":", 1)[0] if instance.count(":") == 1 else instance
+
+
+def collect_host_metrics(hosts, url: str, token: Optional[str], window: str,
+                         fetch: Optional[Callable[[str, dict], dict]] = None, timeout: float = 60) -> List[dict]:
+    """Fill the HostRecords from node-exporter (NICs, bonds, time sync, governor, swap, latency).
+    A series is matched to a node by its nodename (node_uname_info), node label or instance IP."""
+    from harvester_reports.hosts import source_status
+    fetch = fetch or (lambda u, p: http_fetch(u, p, token, timeout))
+    errors, results = [], {}
+    for key, query in HOST_QUERIES.items():
+        try:
+            doc = fetch(url, {"query": query % {"w": window}})
+        except Exception as exc:  # network or HTTP error: report and continue
+            code = "metrics_timeout" if _is_timeout(exc) else "metrics_failed"
+            errors.append(make_error(code, "prometheus host %s: %s" % (key, exc)))
+            continue
+        results[key] = (doc.get("data") or {}).get("result") or []
+    by_name = {h.name: h for h in hosts}
+    by_short = {}
+    for h in hosts:
+        by_short.setdefault(h.name.split(".", 1)[0], []).append(h)
+    by_ip = {ip: h for h in hosts for ip in h.addresses}
+    instance_node = {}
+    for item in results.get("uname", []):
+        m = item.get("metric") or {}
+        if m.get("instance") and m.get("nodename"):
+            instance_node[m["instance"]] = m["nodename"]
+
+    def host_of(m):
+        for name in (m.get("node"), m.get("nodename"), instance_node.get(m.get("instance", "")),
+                     m.get("kubernetes_node")):
+            if not name:
+                continue
+            if name in by_name:
+                return by_name[name]
+            short = by_short.get(name.split(".", 1)[0]) or []
+            if len(short) == 1:
+                return short[0]
+        return by_ip.get(_instance_host(m.get("instance", "")))
+
+    at = _now_iso()
+    seen = set()
+    nics, bonds = {}, {}
+    for key, items in results.items():
+        for item in items:
+            m = item.get("metric") or {}
+            h = host_of(m)
+            value = _finite((item.get("value") or [None, None])[1])
+            if h is None or key == "uname":
+                if h is not None:
+                    seen.add(h.name)
+                continue
+            seen.add(h.name)
+            if key in NIC_FIELDS and m.get("device"):
+                nic = nics.setdefault(h.name, {}).setdefault(m["device"], {"name": m["device"]})
+                if key == "speed" and value is not None:
+                    value = round(value * 8 / 1e6)
+                elif key in ("mtu", "carrier") and value is not None:
+                    value = int(value)
+                nic[NIC_FIELDS[key]] = value
+            elif key in ("bond_active", "bond_slaves") and m.get("master") and value is not None:
+                bonds.setdefault(h.name, {}).setdefault(m["master"], {"name": m["master"]})[
+                    "active" if key == "bond_active" else "slaves"] = int(value)
+            elif value is None:
+                continue
+            elif key == "timex_sync":
+                _put(h, "ntp_synchronized", value == 1, at)
+            elif key == "timex_offset":
+                _put(h, "ntp_offset_seconds", value, at)
+            elif key == "governor" and m.get("governor"):
+                if not h.governor or m["governor"] == "powersave":
+                    _put(h, "governor", m["governor"], at)
+            elif key == "frequency":
+                _put(h, "cpu_frequency_mhz", round(value / 1e6), at)
+            elif key == "swap":
+                _put(h, "swap_total_gib", round(value / 1024 ** 3, 2), at)
+            elif key == "mem_available":
+                _put(h, "memory_available_ratio", round(value, 3), at)
+            elif key in ("disk_read_ms", "disk_write_ms"):
+                h.disk_latency_ms[key[5:-3]] = round(value, 2)
+                h.data_sources["disk_latency_ms"] = ["prometheus", at]
+    for name, devices in nics.items():
+        _put(by_name[name], "nics", [devices[d] for d in sorted(devices)], at)
+    for name, masters in bonds.items():
+        _put(by_name[name], "bonds", [masters[b] for b in sorted(masters)], at)
+    window_note = "window %s" % window
+    for h in hosts:
+        if h.name in seen:
+            h.sources["prometheus"] = source_status("ok", "node-exporter, " + window_note, at)
+        elif errors and not results:
+            h.sources["prometheus"] = source_status("missing", "every Prometheus query failed")
+        else:
+            h.sources["prometheus"] = source_status("missing", "no node-exporter series for this node")
+    return errors
+
+
+def _put(h, name, value, at):
+    setattr(h, name, value)
+    h.data_sources[name] = ["prometheus", at]
+
+
+def _now_iso() -> str:
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _metric_rule(key, threshold_key, fmt):
     def check(vm, cfg):
         if key not in vm.metrics:

@@ -354,8 +354,8 @@ def test_new_cluster_facts_v040():
     assert "topsecret" not in text and "AKIA" not in text and "private-key-material" not in text
     assert c.harvester_settings["upgrade-config"] == '{"restoreVM": false}'
     assert c.longhorn_settings == {"replica-soft-anti-affinity": "true"}
-    assert c.vlanconfigs == [{"name": "vc1", "cluster_network": "cn1", "mtu": 9000},
-                             {"name": "vc2", "cluster_network": "cn1", "mtu": 1500}]
+    assert [{k: v[k] for k in ("name", "cluster_network", "mtu")} for v in c.vlanconfigs] == [
+        {"name": "vc1", "cluster_network": "cn1", "mtu": 9000}, {"name": "vc2", "cluster_network": "cn1", "mtu": 1500}]
     assert c.cluster_networks == ["cn1", "mgmt"]
     assert c.nads[0]["mtu"] == 1500 and c.nads[0]["cluster_network"] == "cn1"
     assert c.collected_at == "2026-11-20T00:00:00Z"

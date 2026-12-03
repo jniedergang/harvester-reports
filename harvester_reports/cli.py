@@ -17,9 +17,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version="harvester-reports " + __version__)
     sub = p.add_subparsers(dest="command", required=True)
     a = sub.add_parser("audit", help="audit the VMs of one cluster")
-    src = a.add_mutually_exclusive_group(required=True)
-    src.add_argument("--bundle", help="support bundle directory or zip")
-    src.add_argument("--kubeconfig", help="kubeconfig of the cluster (live, read-only)")
+    a.add_argument("--bundle", help="support bundle directory or zip; with --kubeconfig, only its host files "
+                                    "(supportconfig, OEM files, kernel log) are read, for the host checks")
+    a.add_argument("--kubeconfig", help="kubeconfig of the cluster (live, read-only)")
     a.add_argument("--context", help="kubeconfig context")
     a.add_argument("--no-guest", action="store_true", help="do not query guest agent information")
     a.add_argument("--collect-guest-drivers", action="store_true",
@@ -279,7 +279,10 @@ def _access_remove(args) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    args = parser().parse_args(argv)
+    p = parser()
+    args = p.parse_args(argv)
+    if args.command == "audit" and not args.bundle and not args.kubeconfig:
+        p.error("give --kubeconfig, --bundle, or both (live audit with the host files of a bundle)")
     try:
         if args.command == "setup":
             from harvester_reports.setup import run_setup
