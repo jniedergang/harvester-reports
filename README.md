@@ -114,16 +114,20 @@ harvester-reports access remove --admin-kubeconfig ./admin.yaml
   may not accept a ServiceAccount token. The CA comes from the administrator kubeconfig, or from
   `--certificate-authority` (`certificate-authority-data` of `/etc/rancher/rke2/rke2.yaml` on a
   control-plane node).
-- `access check --kubeconfig FILE [--context C] [--guest-drivers]` (read-only): `kubectl auth
-  can-i list` for every kind the audit reads (all namespaces), `get` on the `guestosinfo`
-  subresource, and `get secrets`, which must answer `no`; plus the identity (`kubectl auth whoami`,
-  when the server supports it) and the token expiry read from the token itself (JWT `exp`, the API
-  server may shorten the requested duration). Exec (`pods/exec`, the form `create pods/exec` would
-  check a pod named `exec`) is checked both ways: with `--guest-drivers`, `create` and `get`
-  (`kubectl exec` negotiates either the classic SPDY transport or the newer WebSocket one, a `GET`)
-  must both answer `yes` in each VM namespace; without it, the same check across all namespaces
-  must answer `no` (a leftover RoleBinding from an earlier run shows as `TOO WIDE`, like a readable
-  secret).
+- `access check --kubeconfig FILE [--context C] [--guest-drivers]` (read-only): sends a
+  `SelfSubjectAccessReview` (`kubectl create --validate=false -f - -o json`, parsing
+  `status.allowed`) for `list` on every kind the audit reads (all namespaces), `get` on the
+  `guestosinfo` subresource, and `get secrets`, which must answer `no`; plus the identity (`kubectl
+  auth whoami`, when the server supports it) and the token expiry read from the token itself (JWT
+  `exp`, the API server may shorten the requested duration). A `SelfSubjectAccessReview` is used
+  instead of `kubectl auth can-i`: that command resolves the resource through API discovery, and on
+  Kubernetes 1.36 it answers `no` for a subresource not itself listed there, such as
+  `virtualmachineinstances/guestosinfo`, even when the right is granted. Exec (`pods/exec`, the
+  form `create pods/exec` would check a pod named `exec`) is checked both ways: with
+  `--guest-drivers`, `create` and `get` (`kubectl exec` negotiates either the classic SPDY
+  transport or the newer WebSocket one, a `GET`) must both answer `yes` in each VM namespace;
+  without it, the same check across all namespaces must answer `no` (a leftover RoleBinding from
+  an earlier run shows as `TOO WIDE`, like a readable secret).
 - `access remove --admin-kubeconfig FILE [--context C] [--namespace default] [--yes]`: deletes
   the exec RoleBindings in every namespace, the two ClusterRoles, the ClusterRoleBinding and the
   ServiceAccount (its tokens stop working), after the same plan and confirmation. Running it

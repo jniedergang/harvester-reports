@@ -69,6 +69,12 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 
 ### Fixed
 
+- `access check`: the guest OS info right is now checked with a `SelfSubjectAccessReview`
+  (`kubectl create --validate=false -f - -o json`, parsing `status.allowed`) instead of `kubectl
+  auth can-i`, which resolves the resource through API discovery and answers `no` for
+  `virtualmachineinstances.subresources.kubevirt.io --subresource=guestosinfo` on Kubernetes 1.36
+  (that group only lists the subresource form), even when the right is granted; every other check
+  (list per kind, exec, secrets) moved to the same mechanism for one consistent code path.
 - Printing the report (or saving it to PDF) no longer shows the VM detail panel and its dark
   backdrop on every page and hides the tab counters: a CSS tie let the print rule meant to reveal
   filtered-out rows also reveal the closed panel.
