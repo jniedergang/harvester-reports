@@ -29,5 +29,6 @@ def test_supported_python_runs_the_cli():
 
 def test_entry_point_parses_on_python_3_6_syntax():
     # the guard must be readable by the old interpreter it is meant to reject
-    src = open(MAIN).read()
+    with open(MAIN, encoding="utf-8") as fh:
+        src = fh.read()
     assert "f\"" not in src and "f'" not in src and ":=" not in src
