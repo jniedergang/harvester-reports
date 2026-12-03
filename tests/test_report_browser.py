@@ -176,3 +176,20 @@ def test_without_javascript_every_section_is_shown(browser, report_url):
     assert p.locator("nav.toc").is_visible()
     assert p.locator("button, input, select, [role=tab]").count() == 0
     ctx.close()
+
+
+def test_print_media_hides_backdrop_and_panel_and_shows_every_tab(page):
+    page.emulate_media(media="print")
+    assert page.eval_on_selector(".backdrop", "e => getComputedStyle(e).display") == "none"
+    assert page.eval_on_selector(".vmpanel", "e => getComputedStyle(e).display") == "none"
+    for t in TABS:
+        assert page.locator("#p-%s" % t).is_visible()
+
+
+def test_hash_routing_ignores_inherited_object_properties(page, report_url):
+    page.goto(report_url + "#tab=constructor")
+    assert _visible_panels(page) == ["summary"]
+    page.goto(report_url + "#vm=__proto__")
+    assert not page.locator("[role=dialog]").is_visible()
+    page.goto(report_url + "#vm=toString")
+    assert not page.locator("[role=dialog]").is_visible()

@@ -92,7 +92,7 @@ dl.hw dt{color:var(--muted)} dl.hw dd{margin:0;word-break:break-word;white-space
 @media (max-width:800px){main,header,.tabbar,nav.toc{padding-left:1rem;padding-right:1rem} input[type=search]{width:100%}}
 @media print{
 .tabbar,nav.toc,.controls,.vmpanel,.backdrop,button.exp{display:none!important}
-.panel[hidden]{display:block!important} .hide{display:revert!important}
+.panel[hidden]{display:block!important} .hide:not(.backdrop):not(.vmpanel){display:revert!important}
 .js .rules tr.more{display:table-row!important} .scroll{max-height:none!important;overflow:visible}
 th{position:static} header,th,.kpi{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 th button.sort::after{content:none}}
@@ -107,6 +107,7 @@ var MULT={k:1e3,K:1e3,M:1e6,G:1e9,T:1e12,Ki:1024,Mi:1048576,Gi:1073741824,Ti:109
 var FILTERS={'vms':['Filter VMs','VMs'],'drivers':['Filter drivers','entries'],'rules':['Filter rules','rules']};
 var state={tab:null,ci:'*',vm:null,rule:null},tables=[],byId={},tabs={},keys=[];
 function pl(n,w){return n+' '+w+(n===1?'':'s');}
+function has(o,k){return Object.prototype.hasOwnProperty.call(o,k);}
 function $$(s,c){return Array.prototype.slice.call((c||d).querySelectorAll(s));}
 function el(tag,a,kids){var n=d.createElement(tag);for(var k in a||{}){if(k==='text')n.textContent=a[k];else if(k==='cls')n.className=a[k];else n.setAttribute(k,a[k]);}
 (kids||[]).forEach(function(c){if(c!=null)n.appendChild(typeof c==='string'?d.createTextNode(c):c);});return n;}
@@ -229,9 +230,9 @@ var first=f[0],last=f[f.length-1];if(ev.shiftKey&&d.activeElement===first){ev.pr
 d.addEventListener('keydown',function(ev){if(ev.key==='Escape'&&state.vm!==null)go({vm:null});});
 // state in the URL hash: #tab=vms&c=<cluster>&vm=<ns/name>
 function parseHash(){var h=location.hash.slice(1),s={tab:'summary',ci:'*',vm:null,rule:null};
-if(h.indexOf('=')<0){if(h.indexOf('p-')===0&&tabs[h.slice(2)])s.tab=h.slice(2);else if(h.indexOf('rule-')===0){s.tab='findings';s.rule=decodeURIComponent(h.slice(5));}return s;}
+if(h.indexOf('=')<0){if(h.indexOf('p-')===0&&has(tabs,h.slice(2)))s.tab=h.slice(2);else if(h.indexOf('rule-')===0){s.tab='findings';s.rule=decodeURIComponent(h.slice(5));}return s;}
 h.split('&').forEach(function(kv){var i=kv.indexOf('='),k=kv.slice(0,i),v;try{v=decodeURIComponent(kv.slice(i+1));}catch(e){return;}
-if(k==='tab'&&tabs[v])s.tab=v;else if(k==='c'){var n=DATA.clusters.indexOf(v);if(n>=0)s.ci=String(n);}else if(k==='vm'&&v in VMS)s.vm=v;else if(k==='rule')s.rule=v;});return s;}
+if(k==='tab'&&has(tabs,v))s.tab=v;else if(k==='c'){var n=DATA.clusters.indexOf(v);if(n>=0)s.ci=String(n);}else if(k==='vm'&&has(VMS,v))s.vm=v;else if(k==='rule')s.rule=v;});return s;}
 function hashOf(s){var p=['tab='+s.tab];if(s.ci!=='*')p.push('c='+encodeURIComponent(DATA.clusters[+s.ci]));
 if(s.vm)p.push('vm='+encodeURIComponent(s.vm));if(s.rule)p.push('rule='+encodeURIComponent(s.rule));return '#'+p.join('&');}
 function go(ch){var s={tab:state.tab,ci:state.ci,vm:state.vm,rule:state.rule};for(var k in ch)s[k]=ch[k];
