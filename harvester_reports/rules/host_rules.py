@@ -371,19 +371,29 @@ def _disk_errors(vms, cluster, cfg):
     def check(h):
         if h.kernel_events is None and h.disks is None:
             return ("na", _missing(h, "bundle", "kernel log and disks"))
-        issues = []
+        issues, severity = [], "info"
         for kind, label in (("io_error", "I/O error"), ("beyond_end", "\"beyond end of device\"")):
             ev = (h.kernel_events or {}).get(kind)
             if ev and ev.get("count"):
                 issues.append("%s %s line(s) from %s to %s" % (_n(ev["count"]), label, _day(ev.get("first")),
                                                              _day(ev.get("last"))))
+                if kind == "beyond_end" or ev["count"] >= cfg["host_disk_io_error_lines_warn"]:
+                    severity = "warning"
         for d in h.disks or []:
             if d.get("smart") and d["smart"].upper() not in ("PASSED", "OK"):
+                severity = "critical"
                 issues.append("SMART %s on %s (%s)" % (d["smart"], ", ".join(d.get("names") or []), d.get("model") or "?"))
+        unchecked = []
+        if h.kernel_events is None:
+            unchecked.append("kernel log not read: I/O errors not checked")
+        elif h.kernel_log_incomplete:
+            unchecked.append(h.kernel_log_incomplete)
+        if h.disks is None:
+            unchecked.append("disks (lsblk, smartctl) not read: SMART health not checked")
         if issues:
-            return ("finding", "; ".join(issues + ([h.kernel_log_incomplete] if h.kernel_log_incomplete else [])))
-        if h.kernel_log_incomplete:
-            return ("na", "kernel log incomplete: %s" % h.kernel_log_incomplete)
+            return ("finding", "; ".join(issues + unchecked), severity)
+        if unchecked:
+            return ("na", "; ".join(unchecked))
         return ("pass", "")
     return _run("HOST-DISK-ERRORS", "warning", hosts, check)
 
@@ -807,7 +817,9 @@ HOST_RULES = [
     _rule("HOST-DISK-ERRORS", "Disk I/O errors in the kernel log or failing SMART health", "warning",
           "I/O errors and \"beyond end of device\" lines show failing disks, lost paths or stale multipath "
           "devices left after a volume was detached (a LUN number later reused by another volume is a data "
-          "integrity risk). A SMART health other than PASSED announces a disk failure.",
+          "integrity risk). A few I/O error lines are information (a path flap), from "
+          "host_disk_io_error_lines_warn lines (100) or any \"beyond end of device\" a warning. A SMART health "
+          "other than PASSED announces a disk failure (critical).",
           "Identify the devices (dmesg, multipath -ll), replace failing disks, and clean stale SCSI devices "
           "and maps with the storage vendor.",
           [HV_TROUBLESHOOT, EVERPURE_SUSE_ISCSI], _disk_errors),

@@ -44,6 +44,7 @@ DEFAULTS = {
     "host_reserved_min_gib": 1.0,  # capacity - allocatable memory below max(this, the percentage)
     "host_reserved_min_percent": 3.0,
     "host_iscsi_min_paths": 2,  # sessions (or configured node records) per iSCSI target
+    "host_disk_io_error_lines_warn": 100,  # kernel I/O error lines from which HOST-DISK-ERRORS warns (info below)
     "host_disk_schedulers": ["none", "mq-deadline"],  # accepted on SSD, NVMe and device-mapper devices
     "host_nic_errors_per_second": 1.0,  # receive + transmit errors
     "host_nic_drops_per_second": 100.0,  # receive + transmit drops

@@ -316,3 +316,30 @@ def test_multipath_drop_ins_only_is_still_no_multipath_conf():
     assert "no /etc/multipath.conf" in got["a"][1]
     got, counts = run("HOST-MULTIPATH-PROFILE", [host("b", multipath_read=True, multipath=dropin)])
     assert counts["pass"] == 1
+
+
+def test_disk_errors_severity_and_what_was_not_checked():
+    def io(n, beyond=0):
+        ev = {"io_error": {"count": n, "first": "2026-11-01T00:00:00Z", "last": "2026-11-02T00:00:00Z"}}
+        if beyond:
+            ev["beyond_end"] = {"count": beyond, "first": "2026-11-01T00:00:00Z", "last": "2026-11-01T00:00:00Z"}
+        return ev
+    failing = [{"model": "SSD", "rotational": False, "scheduler": "none", "count": 1, "names": ["sda"],
+                "smart": "FAILED"}]
+    hosts = [host("few", kernel_events=io(5), disks=[]), host("many", kernel_events=io(100), disks=[]),
+             host("beyond", kernel_events=io(5, beyond=1), disks=[]),
+             host("smart", kernel_events=io(5), disks=failing),
+             host("klog-only", kernel_events={}), host("disks-only", disks=failing),
+             host("disks-ok", disks=[])]
+    got, counts = run("HOST-DISK-ERRORS", hosts)
+    assert got["few"][0] == "info" and got["many"][0] == "warning" and got["beyond"][0] == "warning"
+    assert got["smart"][0] == "critical"
+    assert got["disks-only"][0] == "critical" and "kernel log" in got["disks-only"][1] \
+        and "I/O errors not checked" in got["disks-only"][1]
+    assert counts == {"pass": 0, "finding": 5, "na": 2}
+    cfg = dict(CFG, host_disk_io_error_lines_warn=3)
+    findings, _ = RULES["HOST-DISK-ERRORS"].check_fleet([], ClusterFacts(hosts=hosts[:1]), cfg)
+    assert findings[0].severity == "warning"
+    na = {f: d for f, d in [(h.name, RULES["HOST-DISK-ERRORS"].check_fleet([], ClusterFacts(hosts=[h]), CFG))
+                            for h in hosts[4:]]}
+    assert na["klog-only"][1]["na"] == 1 and na["disks-ok"][1]["na"] == 1
