@@ -67,6 +67,34 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 - QUICKSTART: re-apply the read-only role after an upgrade (a role from before 0.4.0 answers
   `Forbidden` for the kinds added since).
 
+### Fixed
+
+- Printing the report (or saving it to PDF) no longer shows the VM detail panel and its dark
+  backdrop on every page and hides the tab counters: a CSS tie let the print rule meant to reveal
+  filtered-out rows also reveal the closed panel.
+- `setup`: an interrupt (Ctrl-C) or a failure during account creation no longer claims "nothing was
+  changed" when the roles were already applied and `audit.yaml` already written, including when it
+  happens during the final rights check that `access create` runs on its own; the summary lists
+  what happened and how to undo it. `access check` failing with an error (not just a missing or
+  excess right) is now reported like any other failure instead of a raw traceback.
+- `access create` without `--guest-drivers` now removes an existing
+  `harvester-reports-guest-drivers` RoleBinding instead of leaving it in place silently, and with
+  `--guest-drivers` also removes the ones left over from a namespace that no longer has a VM (both
+  shown in the plan). `access check` expects exec to be refused everywhere without
+  `--guest-drivers`, reporting a leftover right as `TOO WIDE`, and with it checks both verbs
+  `kubectl exec` may use (`create` for the classic SPDY transport, `get` for the newer WebSocket
+  one), not just the first.
+- `scripts/collect-guest-drivers.ps1`: a catalog signature carrying both the attestation and the
+  WHQL EKU (a certificate format Microsoft may ship in the future) now classifies as `attestation`,
+  the more specific one, instead of `whql`.
+- The undo hint printed by `access create` and `setup` (`access remove --admin-kubeconfig ...`)
+  includes `--namespace` when it is not `default` and `--context` when one was given; omitting them
+  could target the wrong namespace or cluster.
+- `access create` and `access remove`: Ctrl-C or end-of-input at the confirmation prompt now exits
+  cleanly (no traceback, nothing applied) instead of a raw `KeyboardInterrupt`.
+- The report's URL hash router ignores inherited `Object` properties (`#tab=constructor`,
+  `#vm=__proto__`) instead of a blank panel or a JavaScript error.
+
 ## [0.6.1] - 2026-12-03
 
 ### Fixed
