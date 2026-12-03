@@ -307,3 +307,12 @@ def test_hosts_outside_the_cluster_stay_out_of_comparisons():
         assert "old" not in got and "a" not in got, rule
         assert counts["na"] == 1, rule
     assert run("HOST-SWAP", hosts)[0]["old"][1] == "1.0 GiB of swap"  # per-host checks still run
+
+
+def test_multipath_drop_ins_only_is_still_no_multipath_conf():
+    dropin = dict(_mp(""), files=["/etc/multipath/conf.d/99-longhorn.conf"])
+    got, _ = run("HOST-MULTIPATH-PROFILE", [host("a", multipath_read=True, multipath=dropin,
+                                                 iscsi_sessions={"iqn.2010-06.com.purestorage:fa1": 4})])
+    assert "no /etc/multipath.conf" in got["a"][1]
+    got, counts = run("HOST-MULTIPATH-PROFILE", [host("b", multipath_read=True, multipath=dropin)])
+    assert counts["pass"] == 1

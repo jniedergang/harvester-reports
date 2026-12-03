@@ -507,6 +507,36 @@ def parse_multipath(text: str) -> dict:
     return out
 
 
+def merge_multipath(confs: List[Tuple[str, str]]) -> dict:
+    """The configuration multipathd uses: multipath.conf, then the drop-ins of /etc/multipath/conf.d
+    in name order, a later file overriding defaults and the device section of the same vendor and
+    product key by key. confs: (path, text) in that order; "files" lists the paths merged."""
+    out = {"defaults": {}, "devices": [], "blacklist_exceptions": [], "files": []}
+    for path, text in confs:
+        mp = parse_multipath(text)
+        out["files"].append(path)
+        out["defaults"].update(mp["defaults"])
+        out["blacklist_exceptions"].extend(mp["blacklist_exceptions"])
+        for dev in mp["devices"]:
+            key = (dev.get("vendor"), dev.get("product"))
+            same = next((d for d in out["devices"] if (d.get("vendor"), d.get("product")) == key), None)
+            if same is None:
+                out["devices"].append(dict(dev))
+            else:
+                same.update(dev)
+    return out
+
+
+def _multipath_confs(sc: SupportConfig) -> List[Tuple[str, str]]:
+    def found(body):
+        return body is not None and "File not found" not in body[:200]
+    main = sc.section("etc.txt", "/etc/multipath.conf")
+    confs = [("/etc/multipath.conf", main)] if found(main) else []
+    drop = sorted((head.rsplit("/", 1)[-1], head, body) for head, body in sc.sections("etc.txt").items()
+                  if head.startswith("/etc/multipath/conf.d/") and head.endswith(".conf") and found(body))
+    return confs + [(head, body) for _, head, body in drop]
+
+
 def parse_timedatectl(text: str) -> dict:
     kv = _kv(text)
     out = {}
@@ -589,10 +619,10 @@ def parse_supportconfig(sc: SupportConfig) -> dict:
     note("iscsi", "fs-iscsi.txt" in sc.files)
     if "fs-iscsi.txt" in sc.files:
         out.update(parse_iscsi(sc))
-    mp = sc.section("etc.txt", "/etc/multipath.conf")
     note("etc", "etc.txt" in sc.files)
     if "etc.txt" in sc.files:
-        out["multipath"] = parse_multipath(mp) if mp is not None and "File not found" not in mp[:200] else None
+        confs = _multipath_confs(sc)
+        out["multipath"] = merge_multipath(confs) if confs else None
     td = sc.section("systemd.txt", "/bin/timedatectl", prefix=True)
     note("timedatectl", td)
     if td:

@@ -372,3 +372,36 @@ def test_node_workers_default_and_override(monkeypatch):
     assert nodes._workers(None) == 1 and nodes._workers(5) == 5
     monkeypatch.setenv("HARVESTER_REPORTS_NODE_WORKERS", "lots")
     assert nodes._workers(None) == nodes.WORKERS and nodes._workers(0) == 1
+
+
+# --- multipath drop-ins ------------------------------------------------------------------------
+
+LONGHORN_DROPIN = 'blacklist {\n  device {\n    vendor "IET"\n    product "VIRTUAL-DISK"\n  }\n}\n'
+
+
+def _etc(*sections):
+    from hostdata import section
+    return "".join(section(head, body, conf=True) for head, body in sections)
+
+
+def test_multipath_drop_ins_are_merged_after_multipath_conf_in_name_order():
+    files = supportconfig_files()
+    queue = 'devices {\n  device {\n    vendor "PURE"\n    product "FlashArray"\n    no_path_retry queue\n  }\n}\n'
+    files["etc.txt"] = _etc(("/etc/multipath/conf.d/99-longhorn.conf", LONGHORN_DROPIN),
+                            ("/etc/multipath/conf.d/50-site.conf", queue + "defaults {\n  polling_interval 5\n}\n"),
+                            ("/etc/multipath.conf", PURE_MULTIPATH),
+                            ("/etc/multipath/conf.d/notes.txt", queue.replace("queue", "fail")))
+    mp = parse_supportconfig(read_supportconfig(txz(files)))["multipath"]
+    assert mp["files"] == ["/etc/multipath.conf", "/etc/multipath/conf.d/50-site.conf",
+                           "/etc/multipath/conf.d/99-longhorn.conf"]
+    assert len(mp["devices"]) == 1 and mp["devices"][0]["no_path_retry"] == "queue"
+    assert mp["devices"][0]["path_selector"] == "service-time 0"  # kept from multipath.conf
+    assert mp["defaults"] == {"polling_interval": "5", "find_multipaths": "yes"}
+
+
+def test_drop_ins_without_multipath_conf():
+    files = supportconfig_files()
+    files["etc.txt"] = _etc(("/etc/multipath.conf", "File not found"),
+                            ("/etc/multipath/conf.d/99-longhorn.conf", LONGHORN_DROPIN))
+    mp = parse_supportconfig(read_supportconfig(txz(files)))["multipath"]
+    assert mp["files"] == ["/etc/multipath/conf.d/99-longhorn.conf"] and mp["devices"] == []

@@ -303,7 +303,8 @@ def _multipath_profile(vms, cluster, cfg):
         issues = []
         for key in _vendors(h):
             prof = VENDOR_PROFILES[key]
-            if h.multipath is None:
+            if h.multipath is None or ("/etc/multipath.conf" not in h.multipath.get("files", ["/etc/multipath.conf"])
+                                       and not h.multipath.get("devices")):
                 issues.append("%s storage seen, no /etc/multipath.conf: multipath-tools built-in values apply "
                               "(check `multipath -t`)" % prof["label"])
                 continue
@@ -792,7 +793,8 @@ HOST_RULES = [
     _rule("HOST-MULTIPATH-PROFILE", "Multipath settings differ from the storage vendor values", "warning",
           "multipath decides how a LUN behaves when paths fail: queueing forever (no_path_retry queue) hangs the "
           "host on an all-paths-down event, wrong timeouts lengthen failovers. Checked against the vendor's "
-          "published values (first profile: Pure Storage / Everpure FlashArray) and between hosts.",
+          "published values (first profile: Pure Storage / Everpure FlashArray) and between hosts, on the configuration "
+          "multipathd uses: /etc/multipath.conf then the /etc/multipath/conf.d/*.conf drop-ins in name order.",
           "Align the device section of /etc/multipath.conf with the vendor values on every host (through an OEM "
           "file so it survives upgrades), then `multipathd reconfigure`; check the effective values with "
           "`multipath -t` and `multipathd show maps status`.",
