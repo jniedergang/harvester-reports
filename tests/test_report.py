@@ -37,8 +37,10 @@ def test_html_loads_no_external_resource(multi):
     for needle in ("src=", "url(", "@import", "<link"):
         assert needle not in html, needle
     hrefs = re.findall(r"href=['\"]([^'\"]*)['\"]", html)
-    assert hrefs and all(h.startswith("https://") for h in hrefs)
-    assert all(re.search(r"<a href=['\"]%s['\"]" % re.escape(h), html) for h in hrefs)
+    external = [h for h in hrefs if not h.startswith("#")]  # in-page links: tab list, top rules
+    assert external and all(h.startswith("https://") for h in external)
+    assert all(re.search(r"<a href=['\"]%s['\"]" % re.escape(h), html) for h in external)
+    assert all(h[1:] in re.findall(r"id='([^']*)'", html) for h in hrefs if h.startswith("#"))
 
 
 def test_html_scroll_wrapper_and_code_rendering(single):

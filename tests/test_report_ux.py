@@ -1,0 +1,162 @@
+"""0.7.0 report structure: tabs as panels, sortable tables, per-VM data, Collection tab, escaping."""
+import json
+import re
+
+import pytest
+
+from conftest import EVIL, FIXTURE, H, QUOTES
+from harvester_reports import AuditResult, ClusterAudit, audit, render_html
+from harvester_reports.errors import make_error
+from harvester_reports.model import ClusterFacts, VMRecord
+from harvester_reports.report import assets
+
+SCRIPT_RE = re.compile(r"<script\b.*?</script>", re.S | re.I)
+TABS = ["summary", "findings", "vms", "drivers", "cluster", "collection"]
+
+
+@pytest.fixture(scope="module")
+def single():
+    return audit(bundle=FIXTURE, cluster_name="demo")
+
+
+def _panel(html, tab):
+    start = html.index("<section class='panel' id='p-%s'" % tab)
+    end = html.index("</section><!--/p-%s-->" % tab, start)
+    return html[start:end]
+
+
+def _data(html):
+    m = re.search(r"<script type='application/json' id='hr-data'>(.*?)</script>", html, re.S)
+    return json.loads(m.group(1))
+
+
+def test_six_panels_in_order_with_a_link_list_that_works_without_scripts(single):
+    html = render_html(single)
+    positions = [html.index("id='p-%s'" % t) for t in TABS]
+    assert positions == sorted(positions)
+    nav = html[html.index("<nav class='toc'"):html.index("</nav>")]
+    assert [m for m in re.findall(r"href='#p-([a-z]+)'", nav)] == TABS
+    for t in TABS:
+        assert "data-tab='%s'" % t in _panel(html, t)
+
+
+def test_one_executable_script_and_one_data_block(single):
+    html = render_html(single)
+    scripts = re.findall(r"<script\b([^>]*)>", html)
+    assert scripts.count("") == 1
+    assert scripts.count(" type='application/json' id='hr-data'") == 1
+
+
+def test_sortable_columns_declare_their_type(single):
+    html = render_html(single)
+    vms = _panel(html, "vms")
+    assert "<th data-type='num' title='vcpu'>vCPU</th>" in vms
+    assert "<th data-type='num' title='memory_gib'>memory GiB</th>" in vms
+    findings = _panel(html, "findings")
+    assert "<th data-type='sev'>Severity</th>" in findings
+    assert "<th data-type='num'>Affected VMs</th>" in findings
+
+
+def test_vm_rows_carry_their_index_and_findings_per_severity(single):
+    html = render_html(single)
+    vms = _panel(html, "vms")
+    rows = re.findall(r"<tr data-c='0' data-vm='(\d+)'>", vms)
+    assert rows == [str(i) for i in range(len(single.clusters[0].vms))]
+    data = _data(html)
+    assert [v["n"] for v in data["vms"]] == [vm.name for vm in single.clusters[0].vms]
+    legacy = [v["n"] for v in data["vms"]].index("win-legacy")
+    # the side panel reads a VM's findings from the target cells of the Findings table
+    nic = _panel(html, "findings").split("id='rule-HW-EMULATED-NIC'")[1].split("</tbody>")[0]
+    assert "<td data-vm='%d'>demo/win-legacy</td>" % legacy in nic
+
+
+def test_rules_are_groups_with_an_anchor_and_a_detail_row(single):
+    html = render_html(single)
+    findings = _panel(html, "findings")
+    assert "<tbody class='rule' id='rule-HW-EMULATED-NIC' data-sev='critical'" in findings
+    assert "<tr class='more'><td colspan='8'><details" in findings
+    summary = _panel(html, "summary")
+    assert "href='#rule-" in summary  # top rules link to their row
+
+
+def test_summary_figures(single):
+    summary = _panel(render_html(single), "summary")
+    c = single.clusters[0]
+    windows = sum(1 for vm in c.vms if vm.os_family == "windows")
+    assert "<b>%d</b>Windows VMs" % windows in summary
+    assert "<b>%d</b>running" % sum(1 for vm in c.vms if vm.running) in summary
+    assert "Collection complete" in summary
+    assert single.tool_version in summary
+
+
+def test_collection_tab_lists_kinds_and_the_rbac_hints(hostile):
+    html = render_html(hostile)
+    col = _panel(html, "collection")
+    assert "Data not collected (4)" in col
+    assert "<td>Setting</td>" in col and "forbidden" in col
+    assert "examples/rbac-readonly.yaml" in col
+    assert "auth can-i list settings.harvesterhci.io -A" in col
+    assert "examples/rbac-guest-drivers.yaml" in col
+    assert "auth can-i create pods --subresource=exec -n " in col
+    assert "Guest agent" in col
+
+
+def test_collection_complete_and_no_hint_without_errors(single):
+    col = _panel(render_html(single), "collection")
+    assert "rbac-readonly.yaml" not in col
+    assert "<span class='st read'>read</span>" in col
+
+
+def test_a_partial_collection_links_to_the_collection_tab():
+    facts = ClusterFacts(errors=[make_error("read_failed", "Node: Forbidden", kind="Node")], collected=["VirtualMachine"])
+    c = ClusterAudit(name="c1", source="live", harvester_version=None, vms=[VMRecord("ns", "a")], cluster=facts,
+                     errors=list(facts.errors))
+    summary = _panel(render_html(AuditResult("0.7.0", "2026-12-03T00:00:00Z", [], [c])), "summary")
+    assert "href='#p-collection'" in summary and "Partial collection" in summary
+
+
+def test_multi_cluster_scopes(synthetic):
+    html = render_html(synthetic)
+    summary = _panel(html, "summary")
+    assert "<div class='scope' data-scope='*'>" in summary
+    assert "<section class='cluster' data-scope='1' data-only='1'>" in summary
+    assert "<tr data-c='1' data-vm=" in _panel(html, "vms")
+    assert _data(html)["clusters"] == ["alpha", "beta"]
+
+
+def test_hostile_strings_are_never_rendered_unescaped(hostile):
+    html = render_html(hostile)
+    assert EVIL not in html and QUOTES not in html
+    assert "<img" not in html.lower()
+    # every panel shows the hostile data, escaped
+    for t in TABS:
+        if t != "summary":
+            assert "&lt;img src=x onerror=alert(1)&gt;" in _panel(html, t), t
+    data = _data(html)
+    assert data["vms"][0]["n"] == H and data["clusters"] == [H]
+    assert data["vms"][1]["why"] == H
+
+
+def test_the_script_never_writes_markup():
+    for needle in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "Function("):
+        assert needle not in assets.JS, needle
+
+
+def test_assets_stay_small_and_free_of_external_resources():
+    size = len(assets.CSS.encode()) + len(assets.JS.encode())
+    assert size < 30 * 1024, size
+    for needle in ("src=", "url(", "@import", "http://", "https://", "\u2014", "\u2192"):
+        assert needle not in assets.CSS + assets.JS, needle
+
+
+def test_print_view_expands_everything():
+    assert "@media print" in assets.CSS
+    assert "beforeprint" in assets.JS and "afterprint" in assets.JS
+
+
+def test_without_scripts_nothing_interactive_is_left_behind(synthetic):
+    stripped = SCRIPT_RE.sub("", render_html(synthetic))
+    stripped = stripped[stripped.index("</head>"):]  # the stylesheet names states the script sets
+    for needle in ("<button", "<input", "<select", "role='tab'", "aria-sort"):
+        assert needle not in stripped, needle
+    assert not re.search(r"<[^>]*\shidden[\s>=]", stripped)

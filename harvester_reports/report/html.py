@@ -1,48 +1,52 @@
-"""Self-contained HTML report: no external script, stylesheet, font or image."""
+"""Self-contained HTML report: no external script, stylesheet, font or image.
+
+Without scripts every section is shown stacked, in order (the page is a plain document); the
+inline script adds tabs, sorting, filters, the cluster selector and the VM side panel. Every
+guest- or cluster-provided string goes through e() (markup) or _json_for_html() (the data block
+read by the script, which only builds nodes with textContent).
+"""
 import html
+import json
 import re
 from collections import defaultdict
 
 from harvester_reports.config import DEFAULTS
 from harvester_reports.drivers import driver_family, is_vmdp, version_tuple
+from harvester_reports.report.assets import CSS, JS
 from harvester_reports.report.tabular import VM_COLUMNS, driver_rows, vm_row
 
-CSS = """
-:root{--pine:#0c322c;--jungle:#30ba78;--persimmon:#fe7c3f;--fog:#efefef;--waterhole:#2453ff;--mint:#90ebcd}
-body{font-family:"SUSE",Poppins,system-ui,sans-serif;margin:0;color:var(--pine);background:#fff}
-header{background:var(--pine);color:#fff;padding:1.6rem 2rem 1.2rem;border-bottom:6px solid var(--jungle)}
-header h1{margin:0 0 .3rem;font-weight:600} header .meta{color:var(--mint);font-size:.9rem}
-section.cluster .meta{color:#555;font-size:.9rem}
-main{padding:1rem 2rem 2rem}
-h2{color:var(--pine);border-left:6px solid var(--jungle);padding-left:.6rem;margin-top:2rem}
-.kpis{display:flex;gap:1rem;margin:1rem 0;flex-wrap:wrap}
-.kpi{background:var(--pine);color:#fff;padding:.8rem 1.2rem;border-radius:6px;min-width:8rem}
-.kpi b{display:block;font-size:1.8rem;color:var(--jungle)}
-table{border-collapse:collapse;width:100%;margin:.5rem 0 1.5rem;font-size:.85rem}
-th,td{border-bottom:1px solid #dcdcdc;padding:.35rem .5rem;text-align:left;vertical-align:top}
-th{background:var(--pine);color:#fff;position:sticky;top:0}
-tr:nth-child(even) td{background:var(--fog)}
-.critical{color:#fff;background:var(--persimmon);padding:0 .4rem;border-radius:3px;font-weight:bold}
-.warning{color:var(--pine);background:#ffd8c2;padding:0 .4rem;border-radius:3px;font-weight:bold}
-.info{color:#fff;background:var(--waterhole);padding:0 .4rem;border-radius:3px}
-details{margin:.4rem 0;border:1px solid #dcdcdc;border-left:4px solid var(--jungle);border-radius:4px;padding:.4rem .8rem}
-summary{cursor:pointer} code{background:var(--fog);padding:0 .2rem}
-a{color:var(--waterhole)} input{padding:.4rem;width:20rem;margin:.5rem 0;border:1px solid var(--pine);border-radius:4px}
-.scroll{overflow-x:auto}
-.ver{padding:0 .4rem;border-radius:3px;font-family:monospace}
-.ver.latest{background:var(--jungle);color:#fff} .ver.older{background:#ffd8c2}
-p.note{color:#555;font-size:.9rem} table.compact{width:auto;min-width:24rem}
-"""
-# The filter box only exists when scripts run: without JS no dead control is shown.
-FILTER_JS = """
-[['vms','Filter VMs'],['drivers','Filter drivers']].forEach(function(p){var t=document.getElementById(p[0]);if(!t){return;}
-var q=document.createElement('input');q.placeholder=p[1];q.setAttribute('aria-label',p[1]);
-var w=t.parentNode;w.parentNode.insertBefore(q,w);
-q.addEventListener('input',function(){var v=q.value.toLowerCase();
-t.querySelectorAll('tbody tr').forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(v)>=0?'':'none';});});});
-"""
 ORDER = {"critical": 0, "warning": 1, "info": 2}
+SEVERITIES = ("critical", "warning", "info")
 CODE_RE = re.compile(r"`([^`]+)`")
+TABS = (("summary", "Summary"), ("findings", "Findings"), ("vms", "Virtual machines"), ("drivers", "Guest drivers"),
+        ("cluster", "Cluster"), ("collection", "Collection"))
+# VM table: column key -> (header, sort type); text is the default type
+VM_HEADERS = {
+    "namespace": ("namespace", ""), "name": ("name", ""), "os_family": ("OS family", ""), "os_name": ("OS", ""),
+    "running": ("running", ""), "node": ("node", ""), "vcpu": ("vCPU", "num"), "memory_gib": ("memory GiB", "num"),
+    "cpu_model": ("CPU model", ""), "dedicated_cpu": ("dedicated CPU", ""), "hyperv_count": ("Hyper-V", "num"),
+    "timers": ("timers", ""), "nic_models": ("NICs", ""), "multiqueue": ("multiqueue", ""),
+    "disk_buses": ("disk buses", ""), "cpu_limit": ("CPU limit", "num"), "cpu_request": ("CPU request", "num"),
+    "qos_class": ("QoS", ""), "machine_type": ("machine", ""), "firmware": ("firmware", ""),
+    "agent_connected": ("agent", ""), "drivers": ("drivers", ""), "vmware_origin": ("VMware origin", ""),
+    "is_dc": ("DC", ""),
+}
+# kinds read by the tool (live mode), with the resource name used in RBAC and kubectl
+KINDS = (
+    ("VirtualMachine", "virtualmachines.kubevirt.io"), ("VirtualMachineInstance", "virtualmachineinstances.kubevirt.io"),
+    ("KubeVirt", "kubevirts.kubevirt.io"), ("Node", "nodes"),
+    ("NetworkAttachmentDefinition", "network-attachment-definitions.k8s.cni.cncf.io"),
+    ("Setting", "settings.harvesterhci.io"),
+    ("VirtualMachineInstanceMigration", "virtualmachineinstancemigrations.kubevirt.io"),
+    ("PersistentVolumeClaim", "persistentvolumeclaims"), ("StorageClass", "storageclasses.storage.k8s.io"),
+    ("VirtualMachineBackup", "virtualmachinebackups.harvesterhci.io"), ("LonghornVolume", "volumes.longhorn.io"),
+    ("LonghornSetting", "settings.longhorn.io"), ("VlanConfig", "vlanconfigs.network.harvesterhci.io"),
+    ("ClusterNetwork", "clusternetworks.network.harvesterhci.io"), ("LauncherPod", "pods"),
+)
+LONG_COLUMNS = ("os_name", "cpu_model", "drivers")  # cut with an ellipsis, full text in the title
+DRIVER_ERRORS = ("exec_forbidden", "guest_drivers_failed")
+LABELS_OF_INTEREST = ("topology.kubernetes.io/zone", "topology.kubernetes.io/region", "host-model-cpu.node.kubevirt.io/",
+                      "node-role.kubernetes.io/", "harvesterhci.io/managed")
 
 
 def e(x) -> str:
@@ -70,125 +74,251 @@ def vm_cell(v) -> str:
     return e(v)
 
 
-def _kpis(n_vms, findings) -> str:
+def _plural(n, word):
+    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+
+def _json_for_html(obj) -> str:
+    """JSON safe inside a <script> element: no raw <, >, & or single quote, so no markup can appear."""
+    text = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+    for ch, rep in (("&", "\\u0026"), ("<", "\\u003c"), (">", "\\u003e"), ("'", "\\u0027"),
+                    ("\u2028", "\\u2028"), ("\u2029", "\\u2029")):
+        text = text.replace(ch, rep)
+    return text
+
+
+def _table(head, rows, cls="", tid="") -> str:
+    """head: [(label, sort type)]; rows: already-rendered <tr> strings."""
+    return "<div class='scroll%s'><table%s%s><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>" % (
+        " fit" if "compact" in cls else "", " id='%s'" % tid if tid else "", " class='%s'" % cls if cls else "",
+        "".join("<th data-type='%s'>%s</th>" % (t, e(h)) if t else "<th>%s</th>" % e(h) for h, t in head),
+        "".join(rows))
+
+
+class _Index:
+    """Lookups shared by the sections: VM index, findings per VM and per rule, counts."""
+
+    def __init__(self, result):
+        self.result = result
+        self.multi = len(result.clusters) > 1
+        self.vms = []  # (cluster index, cluster, vm)
+        self.vm_ids = {}  # (cluster index, "ns/name") -> vm index
+        for ci, c in enumerate(result.clusters):
+            for vm in c.vms:
+                self.vm_ids[(ci, "%s/%s" % (vm.namespace, vm.name))] = len(self.vms)
+                self.vms.append((ci, c, vm))
+        self.by_vm = defaultdict(list)  # vm index -> [finding]
+        self.by_rule = defaultdict(list)  # rule id -> [(cluster index, finding)]
+        for ci, c in enumerate(result.clusters):
+            for f in c.findings:
+                self.by_rule[f.rule_id].append((ci, f))
+                vi = self.vm_ids.get((ci, f.target))
+                if vi is not None:
+                    self.by_vm[vi].append(f)
+        self.rules = {r["id"]: r for r in result.rules}
+
+    def counts(self, rule_id, ci=None):
+        """(finding, pass, na, affected VMs) for one cluster, or all when ci is None."""
+        f = p = n = 0
+        for i, c in enumerate(self.result.clusters):
+            if ci is None or ci == i:
+                rc = c.counts.get(rule_id, {})
+                f, p, n = f + rc.get("finding", 0), p + rc.get("pass", 0), n + rc.get("na", 0)
+        affected = len({(i, x.target) for i, x in self.by_rule.get(rule_id, [])
+                        if (ci is None or ci == i) and (i, x.target) in self.vm_ids})
+        return f, p, n, affected
+
+
+def _scope_attr(ci):
+    return "*" if ci is None else str(ci)
+
+
+def _clusters(index, ci):
+    return [(i, c) for i, c in enumerate(index.result.clusters) if ci is None or ci == i]
+
+
+# --- Summary ---------------------------------------------------------------------------------
+
+def _kpis(index, ci) -> str:
+    vms = [vm for i, c in _clusters(index, ci) for vm in c.vms]
     sev = defaultdict(int)
-    for f in findings:
-        sev[f.severity] += 1
-    return ("<div class='kpis'><div class='kpi'><b>%d</b>VMs</div><div class='kpi'><b>%d</b>critical</div>"
-            "<div class='kpi'><b>%d</b>warning</div><div class='kpi'><b>%d</b>info</div></div>"
-            % (n_vms, sev["critical"], sev["warning"], sev["info"]))
+    for _, c in _clusters(index, ci):
+        for f in c.findings:
+            sev[f.severity] += 1
+    na = sum(index.counts(r["id"], ci)[2] for r in index.result.rules)
+    items = [(len(vms), "VMs", ""), (sum(1 for v in vms if v.os_family == "windows"), "Windows VMs", ""),
+             (sum(1 for v in vms if v.running), "running", "")]
+    items += [(sev[s], s, s) for s in SEVERITIES]
+    items.append((na, "checks not evaluable", "na"))
+    return "<div class='kpis'>%s</div>" % "".join(
+        "<div class='kpi%s'><b>%d</b>%s</div>" % (" k-" + cls if cls else "", n, e(label)) for n, label, cls in items)
 
 
-def _cluster_section(c) -> str:
-    out = ["<section class='cluster'><h2>Cluster %s</h2><div class='meta'>Source %s, Harvester %s</div>"
-           % (e(c.name), e(c.source), e(c.harvester_version or "unknown"))]
-    out.append(_kpis(len(c.vms), c.findings))
-    if c.errors:
-        out.append("<details open><summary>Data not collected (%d)</summary><ul>%s</ul></details>"
-                   % (len(c.errors), "".join("<li>%s</li>" % e(x.get("message", "")) for x in c.errors)))
-    out.append("</section>")
+def _collection_badge(index, ci) -> str:
+    errors = sum(len(c.errors) for _, c in _clusters(index, ci))
+    if not errors:
+        return "<p class='badge ok'>Collection complete</p>"
+    return ("<p class='badge partial'><a href='#p-collection'>Partial collection: %s not collected</a></p>"
+            % _plural(errors, "item"))
+
+
+def _top_rules(index, ci) -> str:
+    ranked = []
+    for r in index.result.rules:
+        affected = index.counts(r["id"], ci)[3]
+        if affected:
+            ranked.append((-affected, ORDER.get(r["severity"], 9), r["id"], r))
+    if not ranked:
+        return "<p class='note'>No rule found an affected VM.</p>"
+    return "<h3>Top rules by affected VMs</h3><ol class='top'>%s</ol>" % "".join(
+        "<li><span class='%s'>%s</span> <a href='#rule-%s'>%s</a> %s <span class='n'>%s</span></li>"
+        % (e(r["severity"]), e(r["severity"].upper()), e(r["id"]), e(r["id"]), e(r["title"]), _plural(-a, "VM"))
+        for a, _, _, r in sorted(ranked)[:5])
+
+
+def _cluster_meta(c) -> str:
+    return ("<p class='meta'>Source %s, Harvester %s, captured %s</p>"
+            % (e(c.source), e(c.harvester_version or "unknown"), e(c.cluster.collected_at or "unknown")))
+
+
+def _summary(index) -> str:
+    r = index.result
+    out = ["<div class='scope' data-scope='*'>"]
+    if index.multi:
+        out.append("<h3>All clusters</h3>")
+    else:
+        out.append(_cluster_meta(r.clusters[0]))
+    out.append(_kpis(index, None))
+    out.append(_collection_badge(index, None))
+    if index.multi:
+        rows = []
+        for ci, c in enumerate(r.clusters):
+            sev = defaultdict(int)
+            for f in c.findings:
+                sev[f.severity] += 1
+            rows.append("<tr data-c='%d'><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%d</td><td>%d</td><td>%d</td>"
+                        "<td>%s</td></tr>" % (ci, e(c.name), e(c.source), e(c.harvester_version or "unknown"),
+                                              len(c.vms), sev["critical"], sev["warning"], sev["info"],
+                                              "complete" if not c.errors else "partial (%d)" % len(c.errors)))
+        out.append(_table([("cluster", ""), ("source", ""), ("Harvester", "ver"), ("VMs", "num"), ("critical", "num"),
+                           ("warning", "num"), ("info", "num"), ("collection", "")], rows, cls="compact"))
+    out.append(_top_rules(index, None))
+    out.append("<p class='note'>Generated %s by harvester-reports %s.</p></div>" % (e(r.generated_at), e(r.tool_version)))
+    if index.multi:
+        for ci, c in enumerate(r.clusters):
+            out.append("<section class='cluster' data-scope='%d' data-only='1'><h3>Cluster %s</h3>%s%s%s%s</section>"
+                       % (ci, e(c.name), _cluster_meta(c), _kpis(index, ci), _collection_badge(index, ci),
+                          _top_rules(index, ci)))
     return "".join(out)
 
 
-def _rules_section(result, multi) -> str:
-    counts, by_rule = {}, defaultdict(list)
-    for c in result.clusters:
-        for rule_id, rc in c.counts.items():
-            total = counts.setdefault(rule_id, {"pass": 0, "finding": 0, "na": 0})
-            for k in total:
-                total[k] += rc.get(k, 0)
-        for f in c.findings:
-            by_rule[f.rule_id].append((c.name, f))
+# --- Findings --------------------------------------------------------------------------------
 
-    def count(rule):
-        return counts.get(rule["id"], {"pass": 0, "finding": 0, "na": 0})
+def _findings(index) -> str:
+    r = index.result
+    n_clusters = len(r.clusters)
 
     def bucket(rule):
-        c = count(rule)
-        if c["finding"]:
-            return 0
-        if c["pass"]:
-            return 1
-        return 2  # only "na": nothing was evaluable for this rule
+        f, p, _, _ = index.counts(rule["id"])
+        return 0 if f else (1 if p else 2)  # 2: only "na", nothing was evaluable
 
-    out = ["<h2>Findings by rule</h2>"]
-    for rule in sorted(result.rules, key=lambda r: (ORDER.get(r["severity"], 9), bucket(r), r["id"])):
-        c, items, sev = count(rule), by_rule.get(rule["id"], []), rule["severity"]
-        out.append("<details%s><summary><span class='%s'>%s</span> %s: %s "
-                   "(%d finding, %d pass, %d not evaluable)</summary>"
-                   % (" open" if items and sev == "critical" else "", e(sev), e(sev.upper()),
-                      e(rule["id"]), e(rule["title"]), c["finding"], c["pass"], c["na"]))
-        out.append("<p><b>Why.</b> %s</p><p><b>Fix.</b> %s</p><p><b>Restart needed.</b> %s</p>"
+    head = [("Rule", ""), ("Title", ""), ("Severity", "sev"), ("Scope", ""), ("Affected VMs", "num"),
+            ("Findings", "num"), ("Pass", "num"), ("Not evaluable", "num")]
+    out = ["<h2>Findings by rule</h2><div class='scroll'><table id='rules' class='rules'><thead><tr>%s</tr></thead>"
+           % "".join("<th data-type='%s'>%s</th>" % (t, h) if t else "<th>%s</th>" % h for h, t in head)]
+    for rule in sorted(r.rules, key=lambda x: (ORDER.get(x["severity"], 9), bucket(x), x["id"])):
+        rid, sev, items = rule["id"], rule["severity"], index.by_rule.get(rule["id"], [])
+        f, p, n, a = index.counts(rid)
+        per_cluster = ";".join("%d,%d,%d,%d" % index.counts(rid, ci) for ci in range(n_clusters))
+        out.append("<tbody class='rule' id='rule-%s' data-sev='%s' data-scope-v='%s' data-counts='%s'>"
+                   "<tr class='main'><td><code>%s</code></td><td>%s</td><td><span class='%s'>%s</span></td><td>%s</td>"
+                   "<td>%d</td><td>%d</td><td>%d</td><td>%d</td></tr>"
+                   % (e(rid), e(sev), e(rule.get("scope", "")), per_cluster, e(rid), e(rule["title"]), e(sev),
+                      e(sev.upper()), e(rule.get("scope", "")), a, f, p, n))
+        out.append("<tr class='more'><td colspan='8'><details%s><summary>Why, fix and affected targets</summary>"
+                   % (" open" if items and sev == "critical" else ""))
+        out.append("<p><b>Why.</b> %s</p><p class='fx'><b>Fix.</b> %s</p><p><b>Restart needed.</b> %s</p>"
                    % (md_code(rule.get("rationale", "")), md_code(rule.get("fix", "")),
                       "yes" if rule.get("restart") else "no"))
         if rule.get("references"):
-            out.append("<p><b>References.</b> %s</p>"
-                       % ", ".join(reference_link(u) for u in rule["references"]))
+            out.append("<p><b>References.</b> %s</p>" % ", ".join(reference_link(u) for u in rule["references"]))
         if items:
-            head = "<th>Cluster</th>" if multi else ""
-            out.append("<table><tr>%s<th>Target</th><th>Detail</th></tr>%s</table>" % (head, "".join(
-                "<tr>%s<td>%s</td><td>%s</td></tr>" % ("<td>%s</td>" % e(name) if multi else "", e(f.target), e(f.detail))
-                for name, f in items)))
-        out.append("</details>")
+            head_cells = "<th>Cluster</th>" if index.multi else ""
+            rows = []
+            for ci, x in items:
+                vi = index.vm_ids.get((ci, x.target))
+                rows.append("<tr data-c='%d'>%s<td%s>%s</td><td>%s</td></tr>" % (
+                    ci, "<td>%s</td>" % e(r.clusters[ci].name) if index.multi else "",
+                    "" if vi is None else " data-vm='%d'" % vi, e(x.target), e(x.detail)))
+            out.append("<table class='targets'><thead><tr>%s<th>Target</th><th>Detail</th></tr></thead><tbody>%s"
+                       "</tbody></table>" % (head_cells, "".join(rows)))
+        out.append("</details></td></tr></tbody>")
+    out.append("</table></div>")
     return "".join(out)
 
 
-def _vm_table(result) -> str:
-    out = ["<h2>Virtual machines</h2><div class='scroll'><table id='vms'><thead><tr><th>cluster</th>%s</tr></thead><tbody>"
-           % "".join("<th>%s</th>" % e(c) for c in VM_COLUMNS)]
-    for c in result.clusters:
-        for vm in c.vms:
-            row = vm_row(vm)
-            out.append("<tr><td>%s</td>%s</tr>" % (e(c.name), "".join("<td>%s</td>" % vm_cell(row[k]) for k in VM_COLUMNS)))
+# --- Virtual machines ------------------------------------------------------------------------
+
+def _vm_table(index) -> str:
+    head = "<th>cluster</th>" if index.multi else ""
+    for k in VM_COLUMNS:
+        label, typ = VM_HEADERS.get(k, (k, ""))
+        attrs = (" data-type='%s'" % typ if typ else "") + (" class='vmname'" if k == "name" else "")
+        head += "<th%s title='%s'>%s</th>" % (attrs, e(k), e(label))
+    head += "".join("<th data-type='num' title='%s findings'>%s</th>" % (s, s[:4]) for s in SEVERITIES)
+    out = ["<h2>Virtual machines</h2><div class='scroll'><table id='vms'><thead><tr>%s</tr></thead><tbody>" % head]
+    for vi, (ci, c, vm) in enumerate(index.vms):
+        row = vm_row(vm)
+        sev = defaultdict(int)
+        for f in index.by_vm.get(vi, []):
+            sev[f.severity] += 1
+        out.append("<tr data-c='%d' data-vm='%d'>%s%s%s</tr>" % (
+            ci, vi, "<td>%s</td>" % e(c.name) if index.multi else "",
+            "".join("<td class='long' title='%s'>%s</td>" % (vm_cell(row[k]), vm_cell(row[k])) if k in LONG_COLUMNS
+                    else "<td>%s</td>" % vm_cell(row[k]) for k in VM_COLUMNS),
+            "".join("<td>%s</td>" % (sev[s] or "") for s in SEVERITIES)))
     out.append("</tbody></table></div>")
     return "".join(out)
 
+
+# --- Guest drivers ---------------------------------------------------------------------------
 
 def _latest_known(family, reference):
     """The vmdp_latest version whose name is part of this driver family, else None."""
     return next((v for k, v in reference.items() if k in family), None)
 
 
-def _plural(n, word):
-    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+def _reasons_rows(reasons):
+    return "".join("<tr><td>%s</td><td>%d</td></tr>" % (e(r), n)
+                   for r, n in sorted(reasons.items(), key=lambda x: (-x[1], x[0])))
 
 
-def _drivers_section(result) -> str:
-    reference = {}
-    for c in result.clusters:
-        for k, v in (c.cluster.vmdp_latest or {}).items():
-            reference.setdefault(k, v)
-    reference = reference or dict(DEFAULTS["vmdp_latest"])  # report written before 0.6.0
-    vms = [(c.name, vm) for c in result.clusters for vm in c.vms]
-    with_data = [(cn, vm) for cn, vm in vms if vm.drivers]
-    by_source = defaultdict(int)
+def _drivers_synthesis(vms, reference) -> str:
+    """vms: [(cluster index, vm)]; the text of the 0.6 section, kept for every scope."""
+    with_data = [(ci, vm) for ci, vm in vms if vm.drivers]
+    by_source, reasons = defaultdict(int), defaultdict(int)
     for _, vm in with_data:
         by_source["agent" if any(d.get("source") == "agent" for d in vm.drivers) else "csv"] += 1
-    reasons = defaultdict(int)
     for _, vm in vms:
         if not vm.drivers:
             reasons[vm.drivers_reason or "unknown"] += 1
-    out = ["<h2>Guest drivers</h2>"]
-    missing = sum(reasons.values())
-    reason_rows = "".join("<tr><td>%s</td><td>%d</td></tr>" % (e(r), n)
-                          for r, n in sorted(reasons.items(), key=lambda x: (-x[1], x[0])))
     if not with_data:
-        out.append("<p>No driver data for the %s: %s.</p>" % (_plural(len(vms), "VM"), ", ".join(
-            "%s (%d)" % (e(r), n) for r, n in sorted(reasons.items(), key=lambda x: (-x[1], x[0])))))
-        out.append("<p class='note'>Collect them live with <code>--collect-guest-drivers</code>, or from the guests "
-                   "with <code>scripts/collect-guest-drivers.ps1</code> and <code>--drivers-csv</code>.</p>")
-        return "".join(out)
-    out.append("<p>%d of %s with driver data (guest agent %d, CSV %d).</p>"
-               % (len(with_data), _plural(len(vms), "VM"), by_source["agent"], by_source["csv"]))
+        return ("<p>No driver data for the %s: %s.</p><p class='note'>Collect them live with "
+                "<code>--collect-guest-drivers</code>, or from the guests with "
+                "<code>scripts/collect-guest-drivers.ps1</code> and <code>--drivers-csv</code>.</p>"
+                % (_plural(len(vms), "VM"), ", ".join("%s (%d)" % (e(r), n)
+                                                       for r, n in sorted(reasons.items(), key=lambda x: (-x[1], x[0])))))
+    out = ["<p>%d of %s with driver data (guest agent %d, CSV %d).</p>"
+           % (len(with_data), _plural(len(vms), "VM"), by_source["agent"], by_source["csv"])]
+    missing = sum(reasons.values())
     if missing:
-        out.append("<details><summary>VMs without driver data: %d</summary><table class='compact'><tr><th>Reason</th><th>VMs</th></tr>"
-                   "%s</table></details>" % (missing, reason_rows))
-    # synthesis: driver family -> version -> distinct VMs
+        out.append("<details><summary>VMs without driver data: %d</summary><table class='compact'><tr><th>Reason</th>"
+                   "<th>VMs</th></tr>%s</table></details>" % (missing, _reasons_rows(reasons)))
     families = defaultdict(lambda: defaultdict(set))
-    for cn, vm in with_data:
+    for ci, vm in with_data:
         for d in vm.drivers:
-            families[driver_family(d.get("name", ""))][d.get("version", "")].add((cn, vm.namespace, vm.name))
-    out.append("<table><tr><th>Driver</th><th>Versions (VMs)</th><th>VMs</th><th>Latest known</th></tr>")
+            families[driver_family(d.get("name", ""))][d.get("version", "")].add((ci, vm.namespace, vm.name))
+    rows = []
     for fam in sorted(families, key=lambda f: (not is_vmdp({"name": f}), f.lower())):
         versions, latest = families[fam], _latest_known(fam, reference)
         cells = []
@@ -198,38 +328,260 @@ def _drivers_section(result) -> str:
                 cls = " latest" if version_tuple(ver) >= version_tuple(latest) else " older"
             cells.append("<span class='ver%s'>%s</span> %s" % (cls, e(ver), _plural(len(versions[ver]), "VM")))
         total = len(set().union(*versions.values()))
-        out.append("<tr><td>%s%s</td><td>%s</td><td>%d</td><td>%s</td></tr>"
-                   % (e(fam), " <span class='warning'>mixed</span>" if len(versions) > 1 else "", "<br>".join(cells),
-                      total, e(latest or "")))
-    out.append("</table>")
+        rows.append("<tr><td>%s%s</td><td>%s</td><td>%d</td><td>%s</td></tr>"
+                    % (e(fam), " <span class='warning'>mixed</span>" if len(versions) > 1 else "", "<br>".join(cells),
+                       total, e(latest or "")))
+    out.append(_table([("Driver", ""), ("Versions (VMs)", "ver"), ("VMs", "num"), ("Latest known", "ver")], rows,
+                      cls="synthesis"))
+    return "".join(out)
+
+
+def _drivers_section(index) -> str:
+    result = index.result
+    reference = {}
+    for c in result.clusters:
+        for k, v in (c.cluster.vmdp_latest or {}).items():
+            reference.setdefault(k, v)
+    reference = reference or dict(DEFAULTS["vmdp_latest"])  # report written before 0.6.0
+    out = ["<h2>Guest drivers</h2><div class='scope' data-scope='*'>"]
+    out.append(_drivers_synthesis([(ci, vm) for ci, _, vm in index.vms], reference))
+    out.append("</div>")
+    if index.multi:
+        for ci, c in enumerate(result.clusters):
+            out.append("<div class='scope' data-scope='%d' data-only='1'><h3>Cluster %s</h3>%s</div>"
+                       % (ci, e(c.name), _drivers_synthesis([(ci, vm) for vm in c.vms], reference)))
     rows = list(driver_rows(result))
+    if not rows:
+        return "".join(out)
+    cluster_index = {id(c): ci for ci, c in enumerate(result.clusters)}
     out.append("<details><summary>Drivers per VM (%s)</summary><div class='scroll'><table id='drivers'><thead><tr>"
-               "<th>cluster</th><th>namespace</th><th>VM</th><th>driver</th><th>version</th><th>date</th>"
-               "<th>source</th></tr></thead><tbody>" % ("1 entry" if len(rows) == 1 else "%d entries" % len(rows)))
+               "<th>cluster</th><th>namespace</th><th class='vmname'>VM</th><th>driver</th><th data-type='ver'>version"
+               "</th><th>date</th><th>source</th></tr></thead><tbody>"
+               % ("1 entry" if len(rows) == 1 else "%d entries" % len(rows)))
     for c, vm, d in rows:
-        out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>"
-                   % tuple(e(x) for x in (c.name, vm.namespace, vm.name, d.get("name", ""), d.get("version", ""),
-                                          d.get("date", ""), d.get("source", ""))))
+        ci = cluster_index[id(c)]
+        out.append("<tr data-c='%d' data-vm='%d'>%s</tr>" % (
+            ci, index.vm_ids[(ci, "%s/%s" % (vm.namespace, vm.name))],
+            "".join("<td>%s</td>" % e(x) for x in (c.name, vm.namespace, vm.name, d.get("name", ""),
+                                                   d.get("version", ""), d.get("date", ""), d.get("source", "")))))
     out.append("</tbody></table></div></details>")
     return "".join(out)
 
 
+# --- Cluster ---------------------------------------------------------------------------------
+
+def _num(x, fmt="%g"):
+    return "" if x is None else fmt % x
+
+
+def _node_labels(labels):
+    keep = []
+    for k, v in sorted(labels.items()):
+        if any(k.startswith(p) for p in LABELS_OF_INTEREST):
+            keep.append(k.split("/", 1)[1] if k.startswith("host-model-cpu.") else ("%s=%s" % (k, v) if v else k))
+    return ", ".join(e(x) for x in keep)
+
+
+def _cluster_block(c) -> str:
+    f = c.cluster
+    out = []
+    rows = []
+    for n in f.nodes:
+        state = "unknown" if n.get("ready") is None else ("ready" if n.get("ready") else "not ready")
+        if n.get("unschedulable"):
+            state += ", cordoned"
+        if n.get("maintenance"):
+            state += ", maintenance " + str(n["maintenance"])
+        rows.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
+                    "<td>%s</td></tr>" % (
+                        e(n.get("name", "")), e(state), _num(n.get("cpu")), _num(n.get("memory_gib"), "%.1f"),
+                        _num(n.get("alloc_cpu")), _num(n.get("alloc_memory_gib"), "%.1f"), e(n.get("os_image", "")),
+                        e(n.get("kernel", "")), _node_labels(n.get("labels") or {})))
+    out.append("<h3>Nodes (%d)</h3>" % len(f.nodes))
+    out.append(_table([("node", ""), ("state", ""), ("CPU", "num"), ("memory GiB", "num"), ("allocatable CPU", "num"),
+                       ("allocatable GiB", "num"), ("OS image", "ver"), ("kernel", "ver"), ("labels of interest", "")],
+                      rows) if rows else "<p class='note'>No node read.</p>")
+    settings = [("Harvester version", f.version), ("Overcommit (%)", ", ".join(
+        "%s %s" % (k, v) for k, v in sorted(f.overcommit.items(), key=lambda x: str(x[0]))) if f.overcommit else None),
+        ("Migration bandwidth", f.migration_bandwidth), ("Migration network", f.migration_network),
+        ("Default CPU model", None if f.default_cpu_model is None else (f.default_cpu_model or "host-model (unset)")),
+        ("Default eviction strategy", f.default_eviction_strategy),
+        ("Default termination grace (s)", f.default_grace_seconds),
+        ("Guest memory overhead ratio", f.additional_guest_memory_overhead_ratio),
+        ("Backup target set", None if f.backup_target_set is None else ("yes" if f.backup_target_set else "no"))]
+    settings += sorted(f.harvester_settings.items()) + [("longhorn " + k, v) for k, v in sorted(f.longhorn_settings.items())]
+    settings += [("Latest known " + k, v) for k, v in sorted(f.vmdp_latest.items())]
+    out.append("<h3>Settings</h3>")
+    out.append(_table([("setting", ""), ("value", "")], ["<tr><td>%s</td><td>%s</td></tr>" % (e(k), e(v))
+                                                         for k, v in settings if v not in (None, "")], cls="compact kv"))
+    out.append("<h3>Networks</h3>")
+    if f.nads:
+        out.append(_table([("namespace", ""), ("network", ""), ("type", ""), ("cluster network", ""), ("MTU", "num"),
+                           ("disableContainerInterface", "")],
+                          ["<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
+                              e(n.get("namespace", "")), e(n.get("name", "")), e(n.get("type", "")),
+                              e(n.get("cluster_network", "")), _num(n.get("mtu"), "%d"),
+                              e("" if n.get("disable_container_interface") is None else n["disable_container_interface"]))
+                           for n in f.nads]))
+    else:
+        out.append("<p class='note'>No network attachment definition read.</p>")
+    if f.vlanconfigs:
+        out.append(_table([("VLAN config", ""), ("cluster network", ""), ("uplink MTU", "num")],
+                          ["<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (e(v.get("name", "")), e(v.get("cluster_network", "")),
+                                                                         _num(v.get("mtu"), "%d")) for v in f.vlanconfigs],
+                          cls="compact"))
+    if f.cluster_networks:
+        out.append("<p>Cluster networks: %s</p>" % ", ".join("<code>%s</code>" % e(x) for x in f.cluster_networks))
+    return "".join(out)
+
+
+def _cluster_section(index) -> str:
+    out = ["<h2>Cluster</h2>"]
+    for ci, c in enumerate(index.result.clusters):
+        out.append("<div class='scope' data-scope='%d'>%s%s</div>" % (
+            ci, "<h3 class='cname'>Cluster %s</h3>" % e(c.name) if index.multi else "", _cluster_block(c)))
+    return "".join(out)
+
+
+# --- Collection ------------------------------------------------------------------------------
+
+def _is_forbidden(err):
+    return err.get("code") == "exec_forbidden" or "forbidden" in str(err.get("message", "")).lower()
+
+
+def _exec_namespace(err):
+    m = re.search(r"in namespace (.+)\)$", str(err.get("message", "")))
+    if m:
+        return m.group(1)
+    return str(err.get("target", "")).split("/", 1)[0]
+
+
+def _collection_block(c, vm_items) -> str:
+    f = c.cluster
+    out = ["<p class='meta'>Source %s, captured %s</p>" % (e(c.source), e(f.collected_at or "unknown"))]
+    if c.errors:
+        out.append("<details open><summary>Data not collected (%d)</summary>" % len(c.errors))
+        out.append(_table([("kind", ""), ("target", ""), ("message", ""), ("code", "")], [
+            "<tr><td>%s</td><td>%s</td><td>%s</td><td><code>%s</code></td></tr>" % (
+                e(x.get("kind", "")), e(x.get("target", "")), e(x.get("message", "")), e(x.get("code", "")))
+            for x in c.errors]))
+        out.append("</details>")
+    else:
+        out.append("<p class='badge ok'>Every kind was read, no partial error.</p>")
+    kind_errors = {x["kind"]: x for x in c.errors if x.get("kind") and x.get("code") not in DRIVER_ERRORS
+                   and not x.get("target")}
+    forbidden = [k for k, _ in KINDS if k in kind_errors and _is_forbidden(kind_errors[k])]
+    if forbidden:
+        resources = dict(KINDS)
+        out.append("<div class='hint'><p><b>Permission denied on %s.</b> The read-only role is missing or older than "
+                   "this version (each version may read new kinds). Re-apply it, then check each kind with the audit "
+                   "kubeconfig:</p><pre>kubectl apply -f examples/rbac-readonly.yaml\n%s</pre></div>" % (
+                       ", ".join(e(k) for k in forbidden),
+                       "\n".join("kubectl --kubeconfig ./audit.yaml auth can-i list %s -A" % e(resources[k])
+                                 for k in forbidden)))
+    exec_ns = sorted({_exec_namespace(x) for x in c.errors if x.get("code") == "exec_forbidden"})
+    if exec_ns:
+        out.append("<div class='hint'><p><b>Exec forbidden in %s.</b> Guest driver collection needs "
+                   "<code>create</code> on <code>pods/exec</code> in each VM namespace: apply "
+                   "<code>examples/rbac-guest-drivers.yaml</code> (it creates the ClusterRole), add its RoleBinding in "
+                   "each namespace, then check:</p><pre>kubectl apply -f examples/rbac-guest-drivers.yaml\n%s</pre></div>"
+                   % (_plural(len(exec_ns), "namespace"), "\n".join(
+                       "kubectl -n %s create rolebinding harvester-reports-guest-drivers "
+                       "--clusterrole=harvester-reports-guest-drivers --serviceaccount=default:harvester-reports\n"
+                       "kubectl --kubeconfig ./audit.yaml auth can-i create pods --subresource=exec -n %s" % (e(ns), e(ns))
+                       for ns in exec_ns)))
+    rows = []
+    collected = set(f.collected)
+    for kind, resource in KINDS:
+        err = kind_errors.get(kind)
+        if err is not None:
+            status = "forbidden" if _is_forbidden(err) else "error"
+            msg = err.get("message", "")
+        elif kind in collected:
+            status, msg = "read", ""
+        else:
+            status = "absent" if collected else "not recorded"
+            msg = "" if collected else "report written before 0.4.0"
+        rows.append("<tr><td>%s</td><td><code>%s</code></td><td><span class='st %s'>%s</span></td><td>%s</td></tr>"
+                    % (e(kind), e(resource), status.replace(" ", "-"), status, e(msg)))
+    out.append("<h3>Kinds</h3>")
+    out.append(_table([("kind", ""), ("resource", ""), ("status", ""), ("message", "")], rows))
+    running = [(vi, vm) for vi, vm in vm_items if vm.running]
+    no_agent = [vm for _, vm in running if vm.agent_connected is False]
+    out.append("<h3>Guest agent</h3><p>%d of %s with the guest agent connected.</p>"
+               % (sum(1 for _, vm in running if vm.agent_connected), _plural(len(running), "running VM")))
+    if no_agent:
+        out.append("<details><summary>Running VMs without guest agent: %d</summary><p>%s</p></details>" % (
+            len(no_agent), ", ".join("<code>%s/%s</code>" % (e(vm.namespace), e(vm.name)) for vm in no_agent)))
+    per_ns = defaultdict(lambda: defaultdict(int))
+    for x in c.errors:
+        if x.get("code") in DRIVER_ERRORS or (x.get("code") == "read_timeout" and "guest drivers" in x.get("message", "")):
+            per_ns[_exec_namespace(x) if x.get("code") == "exec_forbidden"
+                   else str(x.get("target", "")).split("/", 1)[0]][x["code"]] += 1
+    if per_ns:
+        out.append("<h3>Guest driver collection errors</h3>")
+        out.append(_table([("namespace", ""), ("errors", "num"), ("codes", "")], [
+            "<tr><td>%s</td><td>%d</td><td>%s</td></tr>" % (
+                e(ns), sum(codes.values()), ", ".join("%s (%d)" % (e(k), v) for k, v in sorted(codes.items())))
+            for ns, codes in sorted(per_ns.items())], cls="compact"))
+    return "".join(out)
+
+
+def _collection_section(index) -> str:
+    out = ["<h2>Collection</h2>"]
+    for ci, c in enumerate(index.result.clusters):
+        items = [(vi, vm) for vi, (i, _, vm) in enumerate(index.vms) if i == ci]
+        out.append("<div class='scope' data-scope='%d'>%s%s</div>" % (
+            ci, "<h3 class='cname'>Cluster %s</h3>" % e(c.name) if index.multi else "", _collection_block(c, items)))
+    return "".join(out)
+
+
+# --- Data block for the side panel -----------------------------------------------------------
+
+def _vm_data(ci, vm):
+    """What the side panel needs beyond the VM table; its findings are read from the Findings
+    table (target cells carry data-vm), so the large detail strings are not written twice."""
+    return {
+        "c": ci, "ns": vm.namespace, "n": vm.name, "os": vm.os_name or vm.os_family, "st": vm.printable_status
+        or ("running" if vm.running else "stopped"), "node": vm.node, "cpu": [vm.vcpu, vm.sockets, vm.cores, vm.threads],
+        "mem": round(vm.memory_gib or 0, 2), "model": vm.cpu_model, "ded": vm.dedicated_cpu,
+        "mt": vm.machine_type, "fw": vm.firmware, "qos": vm.qos_class, "agent": vm.agent_connected,
+        "disks": [[d.get("name") or "", d.get("bus") or "", d.get("kind") or "", d.get("storage_class") or ""]
+                  for d in vm.disks or []],
+        "nics": [[n.get("name") or "", n.get("model") or "", n.get("network") or ""] for n in vm.nics or []],
+        "d": [[d.get("name", ""), d.get("version", ""), d.get("date", ""), d.get("source", "")] for d in vm.drivers],
+        "why": vm.drivers_reason,
+    }
+
+
+def _data(index) -> dict:
+    return {
+        "clusters": [c.name for c in index.result.clusters],
+        "errs": [len(c.errors) for c in index.result.clusters],
+        "vms": [_vm_data(ci, vm) for ci, _, vm in index.vms],
+    }
+
+
 def render_html(result) -> str:
     """One self-contained page for one or more clusters; readable with scripts disabled."""
+    index = _Index(result)
     n = len(result.clusters)
-    multi = n > 1
     title = e(result.clusters[0].name) if n == 1 else "%d clusters" % n
-    all_findings = [f for c in result.clusters for f in c.findings]
-    parts = ["<!doctype html><html lang='en'><head><meta charset='utf-8'><title>VM audit: %s</title>"
+    parts = ["<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+             "<meta name='viewport' content='width=device-width, initial-scale=1'><title>VM audit: %s</title>"
              "<style>%s</style></head><body>" % (title, CSS)]
     parts.append("<header><h1>VM hardware and performance audit</h1><div class='meta'>%d cluster%s (%s), "
-                 "generated %s, harvester-reports %s</div></header><main>"
+                 "generated %s, harvester-reports %s</div></header>"
                  % (n, "s" if n != 1 else "", ", ".join(e(c.name) for c in result.clusters),
                     e(result.generated_at), e(result.tool_version)))
-    parts.append(_kpis(sum(len(c.vms) for c in result.clusters), all_findings))
-    parts.extend(_cluster_section(c) for c in result.clusters)
-    parts.append(_rules_section(result, multi))
-    parts.append(_drivers_section(result))
-    parts.append(_vm_table(result))
-    parts.append("</main><script>%s</script></body></html>" % FILTER_JS)
+    parts.append("<nav class='toc' aria-label='Sections'>%s</nav><main>"
+                 % "".join("<a href='#p-%s'>%s</a>" % (t, label) for t, label in TABS))
+    sections = {"summary": lambda: "<h2>Summary</h2>" + _summary(index), "findings": lambda: _findings(index),
+                "vms": lambda: _vm_table(index), "drivers": lambda: _drivers_section(index),
+                "cluster": lambda: _cluster_section(index), "collection": lambda: _collection_section(index)}
+    for t, label in TABS:
+        parts.append("<section class='panel' id='p-%s' data-tab='%s' data-label='%s'>%s</section><!--/p-%s-->"
+                     % (t, t, label, sections[t](), t))
+    parts.append("</main><script type='application/json' id='hr-data'>%s</script><script>%s</script></body></html>"
+                 % (_json_for_html(_data(index)), JS))
     return "".join(parts)
