@@ -200,6 +200,19 @@ class HostRecord:
     disk_latency_ms: Dict[str, float] = field(default_factory=dict)  # max read / write over the window
     memory_available_ratio: Optional[float] = None
     cpu_frequency_mhz: Optional[float] = None
+    # 0.9.0 supportconfig data: system journal events (multipathd, iSCSI, kubelet pressure) by kind
+    # {"kinds": {kind: {"count", "first", "last", "days": {day: count}}}, "window": [first, last],
+    # "path_devices"}; link downs per interface {"downs", "first", "last"} (journal and kernel log);
+    # NIC firmware per driver {firmware: devices}; filesystems {"mount", "device", "type", "size",
+    # "use_pct", "inode_pct"}; local disks' SMART details; processes in D or Z state at capture
+    storage_events: Optional[dict] = None
+    link_flaps: Optional[Dict[str, dict]] = None
+    nic_firmware: Optional[Dict[str, Dict[str, int]]] = None
+    filesystems: Optional[List[dict]] = None
+    smart_disks: Optional[List[dict]] = None  # {"device", "model", "serial", "type", "health", "wear_pct", ...}
+    smart_unreadable: Optional[int] = None  # smartctl outputs that could not open their disk
+    smart_san: Optional[int] = None  # SAN LUNs left out of the SMART checks
+    stuck_processes: Optional[dict] = None  # {"d", "z", "d_cmds", "z_cmds"}
     bundle_sections: Dict[str, bool] = field(default_factory=dict)
     data_sources: Dict[str, List[str]] = field(default_factory=dict)
     sources: Dict[str, dict] = field(default_factory=dict)

@@ -1,0 +1,208 @@
+"""0.9.0 supportconfig data: journal storage events, link flaps and NIC firmware, filesystems,
+SMART details and D/Z processes (parsers on synthetic excerpts in the formats of real files)."""
+from harvester_reports.sources import nodes
+from harvester_reports.sources.nodes import (host_filesystems, parse_boot, parse_df, parse_journal, parse_kernel_log,
+                                             parse_supportconfig, read_node, read_supportconfig)
+from hostdata import (SAN_LUN, SMART_DENIED, basic_health, boot_dmesg, journal, kernel_log, smart_ata, smart_nvme,
+                      smart_scsi, smartmon, supportconfig_files, txz)
+
+STREAMED = {"messages.txt": parse_journal, "boot.txt": parse_boot}
+
+STORAGE_LINES = [
+    ("2026-11-07T15:51:50+00:00", "multipathd[3527]", "3624a9370000000000000000000000aa: sdcd - tur checker reports path is down"),
+    ("2026-11-07T15:51:51+00:00", "multipathd[3527]", "3624a9370000000000000000000000aa: sdce - tur checker reports path is down"),
+    ("2026-11-07T15:51:52+00:00", "multipathd[3527]", "3624a9370000000000000000000000aa: sdcd - tur checker reports path is down"),
+    ("2026-11-07T15:51:53+00:00", "multipathd[3527]", "3624a9370000000000000000000000aa: remaining active paths: 0"),
+    ("2026-11-07T15:52:00+00:00", "multipathd[3527]", "3624a9370000000000000000000000ab: remaining active paths: 1"),
+    ("2026-11-07T16:03:05+00:00", "kernel", " connection6:0: detected conn error (1020)"),
+    ("2026-11-07T16:03:16+00:00", "kernel", " session6: session recovery timed out after 10 secs"),
+    ("2026-11-08T09:00:00+00:00", "iscsid[2100]", "iscsid: connection7:0 login rejected: initiator failed authorization with target"),
+    ("2026-11-08T09:10:00+00:00", "multipathd[3527]", "65:16: reinstated"),
+    ("2026-11-08T09:20:00+00:00", "kernel", "device-mapper: multipath: 254:3: Failing path 65:32."),
+]
+LINK_LINES = [
+    ("2026-11-09T10:00:00+00:00", "kernel", "i40e 0000:3b:00.0 ens1f0: NIC Link is Down"),
+    ("2026-11-09T10:00:05+00:00", "kernel", "i40e 0000:3b:00.0 ens1f0: NIC Link is Up, 25 Gbps Full Duplex"),
+    ("2026-11-09T11:00:00+00:00", "kernel", "i40e 0000:3b:00.0 ens1f0: NIC Link is Down"),
+    ("2026-11-09T12:00:00+00:00", "kernel", "i40e 0000:3b:00.0 ens1f0: NIC Link is Down"),
+    ("2026-11-09T12:30:00+00:00", "kernel", "mlx5_core 0000:5e:00.0 ens2f0np0: Link down"),
+    ("2026-11-09T12:31:00+00:00", "kernel", "mgmt-bo: (slave ens2f1): link status definitely down, disabling slave"),
+    ("2026-11-09T12:32:00+00:00", "kernel", "[qede_unload:2442(hvboot0)]Link is down"),
+    ("2026-11-09T12:33:00+00:00", "kernel", "[qede_link_update:2629(ens3f4)]Link is down"),
+    ("2026-11-09T12:34:00+00:00", "kernel", "tap0001: Link is down"),
+    ("2026-11-09T12:35:00+00:00", "kernel", "ata3: SATA link down (SStatus 0 SControl 300)"),
+]
+FW_LINES = ["qede 37:00.00: Storm FW 8.59.1.0, Management FW 8.65.7.0 [MBI 8.65.23] [eth0]",
+            "qede 37:00.01: Storm FW 8.59.1.0, Management FW 8.65.7.0 [MBI 8.65.23] [eth1]",
+            "i40e 0000:3b:00.0: fw 8.5.67516 api 1.15 nvm 8.50 0x8000b6e2 1.3179.0 [8086:1572] [8086:0006]",
+            "mlx5_core 0000:5e:00.0: firmware version: 16.35.2000",
+            "smartpqi 0000:13:00.0: Firmware version: 8.00"]
+
+
+def blocks(text, size=7):
+    data = text.encode()
+    return (data[i:i + size] for i in range(0, len(data), size))
+
+
+def test_journal_counts_storage_events_by_kind_and_day():
+    out = parse_journal(blocks(journal(lines=STORAGE_LINES), size=64))
+    ev = out["storage_events"]
+    kinds = ev["kinds"]
+    assert kinds["path_down"]["count"] == 4 and ev["path_devices"] == 3  # sdcd, sdce, 65:32
+    assert kinds["path_down"]["days"] == {"2026-11-07": 3, "2026-11-08": 1}
+    assert kinds["all_paths_down"]["count"] == 1  # "remaining active paths: 1" is not counted
+    assert kinds["all_paths_down"]["first"] == "2026-11-07T15:51:53Z"
+    assert kinds["iscsi_conn_error"]["count"] == 1 and kinds["iscsi_recovery_timeout"]["count"] == 1
+    assert kinds["iscsi_login_rejected"]["count"] == 1 and kinds["path_reinstated"]["count"] == 1
+    assert ev["window"] == ["2026-11-20T08:00:00Z", "2026-11-26T07:21:56Z"]
+
+
+def test_link_flaps_per_interface_without_unloads_virtual_or_sata_links():
+    out = parse_journal(blocks(journal(lines=LINK_LINES), size=4096))
+    flaps = out["journal_link_flaps"]
+    assert set(flaps) == {"ens1f0", "ens2f0np0", "ens2f1", "ens3f4"}
+    assert flaps["ens1f0"] == {"downs": 3, "first": "2026-11-09T10:00:00Z", "last": "2026-11-09T12:00:00Z"}
+
+
+def test_nic_firmware_from_boot_dmesg_and_kernel_log():
+    out = parse_boot(blocks(boot_dmesg(FW_LINES), size=4096))["boot_nic_firmware"]
+    assert out == {"qede": {"Storm FW 8.59.1.0, Management FW 8.65.7.0": 2},
+                   "i40e": {"fw 8.5.67516 api 1.15 nvm 8.50": 1}, "mlx5_core": {"16.35.2000": 1}}
+    log = kernel_log(["Nov 06 10:00:01.000001 node-a kernel: " + l for l in FW_LINES[:1]]
+                     + ["Nov 09 10:00:00.000001 node-a kernel: ice 0000:3b:00.0 ens1f0: NIC Link is Down"])
+    k = parse_kernel_log([log], "2026-11-26T07:00:00Z")
+    assert k["kernel_nic_firmware"] == {"qede": {"Storm FW 8.59.1.0, Management FW 8.65.7.0": 1}}
+    assert k["kernel_link_flaps"]["ens1f0"]["downs"] == 1 and k["kernel_link_flaps"]["ens1f0"]["last"].startswith("2026-11-09")
+
+
+def test_boot_scan_stops_after_its_cap(monkeypatch):
+    monkeypatch.setattr(nodes, "BOOT_SCAN_MAX", 10)
+    monkeypatch.setattr(nodes, "KERNEL_CHUNK", 64)
+    text = boot_dmesg(["filler line %d" % i for i in range(50)] + FW_LINES)
+    assert parse_boot(blocks(text, 64))["boot_nic_firmware"] == {}
+
+
+def test_link_flaps_merge_keeps_the_source_with_most_downs():
+    j = {"eth0": {"downs": 2, "first": "a", "last": "b"}}
+    k = {"eth0": {"downs": 5, "first": "c", "last": "d"}, "eth1": {"downs": 1, "first": "", "last": ""}}
+    assert nodes.merge_link_flaps(j, k) == {"eth0": k["eth0"], "eth1": k["eth1"]}
+    assert nodes.merge_link_flaps(None, None) is None and nodes.merge_link_flaps({}, None) == {}
+
+
+def test_df_keeps_host_filesystems_only_with_inodes():
+    sc = nodes.SupportConfig({"basic-health-check.txt": basic_health()})
+    fs = host_filesystems(sc.section("basic-health-check.txt", "/bin/df -hT"), sc.section("basic-health-check.txt", "/bin/df -i"))
+    assert [f["mount"] for f in fs] == ["/oem", "/usr/local", "/var/lib/harvester/defaultdisk"]
+    usr = fs[1]
+    assert (usr["device"], usr["type"], usr["use_pct"], usr["inode_pct"], usr["size"]) == ("/dev/sda5", "ext4", 21, 3, "147G")
+
+
+def test_df_joins_a_wrapped_device_name_and_dedups_bind_mounts():
+    text = "\n".join([nodes_df_head(), "/dev/mapper/a-very-long-volume-group-name-root", "xfs 100G 90G 10G 90% /",
+                      "/dev/sdb1 ext4 100G 10G 90G 10% /var/lib/longhorn", "/dev/sdb1 ext4 100G 10G 90G 10% /var/lib/longhorn/x"])
+    rows = parse_df(text)
+    assert rows[0]["device"] == "/dev/mapper/a-very-long-volume-group-name-root" and rows[0]["use_pct"] == 90
+    assert [f["mount"] for f in host_filesystems(text, "")] == ["/", "/var/lib/longhorn"]
+    assert host_filesystems("", "") is None
+
+
+def nodes_df_head():
+    return "Filesystem     Type      Size  Used Avail Use% Mounted on"
+
+
+def _facts(**files):
+    sc_files = supportconfig_files()
+    sc_files.update(files)
+    return parse_supportconfig(read_supportconfig(txz(sc_files), streamed=STREAMED))
+
+
+def test_stuck_processes_d_and_z_with_their_commands():
+    ps = ["root       34093   33459  0.0  0.0      0     0 Zs   00:00:00 [timeout] <defunct>",
+          "root        4242       2  0.0  0.0      0     0 D    00:00:01 [kworker/u96:2+flush-254:3]",
+          "107         5150       1  9.0  6.3 9999999 99999 Dl   01:00:00 /usr/bin/qemu-system-x86_64 -name guest=demo_vm1"]
+    p = _facts(**{"basic-health-check.txt": basic_health(ps_rows=ps)})["stuck_processes"]
+    assert (p["d"], p["z"]) == (2, 1) and p["d_cmds"][0] == "[kworker/u96:2+flush-254:3]"
+    assert p["z_cmds"] == ["[timeout] <defunct>"]
+    assert _facts(**{"basic-health-check.txt": basic_health()})["stuck_processes"] == {"d": 0, "z": 0, "d_cmds": [],
+                                                                                      "z_cmds": []}
+    # ps produced nothing (the top 10 lists are empty too): unknown, not "no stuck process"
+    f = _facts(**{"basic-health-check.txt": basic_health(top=False)})
+    assert "stuck_processes" not in f and f["sections"]["processes"] is False
+
+
+def test_smart_details_of_ata_nvme_and_scsi_disks():
+    sm = smartmon({"sda": smart_ata(realloc=12, pending=2, life=15, temp=44), "nvme0n1": smart_nvme(used=91, media=3),
+                   "sdb": smart_scsi(used=4, defects=7, unc=5), "sdc": SMART_DENIED, "sdd": SAN_LUN})
+    f = _facts(**{"fs-smartmon.txt": sm})
+    disks = {d["device"]: d for d in f["smart_disks"]}
+    ata, nvme, scsi = disks["sda"], disks["nvme0n1"], disks["sdb"]
+    assert (ata["type"], ata["model"], ata["serial"], ata["health"]) == ("ata", "SSD 960GB DEMO", "DEMO0001", "PASSED")
+    assert (ata["reallocated"], ata["pending"], ata["uncorrectable"], ata["wear_pct"], ata["temperature_c"],
+            ata["power_on_hours"]) == (12, 2, 0, 85, 44, 12000)
+    assert (nvme["type"], nvme["wear_pct"], nvme["media_errors"], nvme["temperature_c"], nvme["power_on_hours"],
+            nvme["critical_warning"]) == ("nvme", 91, 3, 38, 21345, 0)
+    assert (scsi["type"], scsi["model"], scsi["wear_pct"], scsi["reallocated"], scsi["uncorrectable"],
+            scsi["temperature_c"], scsi["power_on_hours"]) == ("scsi", "DEMO SAS SSD 800", 4, 7, 5, 30, 30123)
+    assert f["smart_unreadable"] == 1 and f["smart_san"] == 1 and len(disks) == 3
+
+
+def test_smart_all_denied_and_absent():
+    f = _facts(**{"fs-smartmon.txt": smartmon({"sda": SMART_DENIED, "sdb": SMART_DENIED})})
+    assert f["smart_disks"] == [] and f["smart_unreadable"] == 2
+    files = supportconfig_files()
+    del files["fs-smartmon.txt"]
+    assert "smart_disks" not in parse_supportconfig(read_supportconfig(txz(files)))
+
+
+def test_messages_and_boot_are_streamed_never_kept():
+    files = supportconfig_files()
+    files["messages.txt"] = journal(lines=STORAGE_LINES + LINK_LINES)
+    files["boot.txt"] = boot_dmesg(FW_LINES)
+    sc = read_supportconfig(txz(files), streamed=STREAMED)
+    assert "messages.txt" not in sc.files and "boot.txt" not in sc.files
+    assert sc.streamed["messages.txt"]["storage_events"]["kinds"]["path_down"]["count"] == 4
+    assert "qede" in sc.streamed["boot.txt"]["boot_nic_firmware"]
+    assert "hardware.txt" in sc.files and "etc.txt" in sc.files  # the members after them are still read
+    # without streamed parsers both members are skipped, as before
+    assert not read_supportconfig(txz(files)).streamed
+
+
+def test_a_streamed_parser_that_stops_early_keeps_the_archive_in_sync():
+    files = supportconfig_files()
+    files["boot.txt"] = boot_dmesg(["x" * 200] * 200)
+
+    def first_block_only(blocks):
+        next(blocks)
+        return {"seen": 1}
+    sc = read_supportconfig(txz(files), streamed={"boot.txt": first_block_only})
+    assert sc.streamed["boot.txt"] == {"seen": 1} and "etc.txt" in sc.files and "systemd.txt" in sc.files
+
+
+def test_read_node_merges_journal_kernel_log_and_boot(tmp_path):
+    files = supportconfig_files()
+    files["messages.txt"] = journal(lines=LINK_LINES[:4])
+    files["boot.txt"] = boot_dmesg(FW_LINES)
+    files["basic-health-check.txt"] = basic_health()
+    tree = nodes.NodeTree("node-a")
+    data = txz(files)
+    tree.add("scc/scc_supportconfig_node-a-AbCd.txz", len(data), lambda: __import__("io").BytesIO(data))
+    log = kernel_log(["Nov 25 10:00:00.000001 node-a kernel: ixgbe 0000:01:00.0 eno1: NIC Link is Down"]).encode()
+    tree.add("logs/kernel.log", len(log), lambda: __import__("io").BytesIO(log))
+    facts, errors = read_node(tree, "2026-11-26T07:00:00Z")
+    assert errors == []
+    assert facts["link_flaps"]["ens1f0"]["downs"] == 3 and facts["link_flaps"]["eno1"]["downs"] == 1
+    assert facts["nic_firmware"]["qede"] == {"Storm FW 8.59.1.0, Management FW 8.65.7.0": 2}
+    assert facts["storage_events"]["window"][0] == "2026-11-20T08:00:00Z"
+    assert [f["mount"] for f in facts["filesystems"]][0] == "/oem"
+    assert not any(k.startswith(("journal_", "kernel_link", "kernel_nic", "boot_")) for k in facts)
+
+
+def test_day_segments_split_a_block_at_each_new_day():
+    text = ("2026-11-07T23:59:58+00:00 h k: a\n  continuation\n2026-11-07T23:59:59+00:00 h k: b\n"
+            "2026-11-08T00:00:01+00:00 h k: c\n2026-11-10T08:00:00+00:00 h k: d\n").encode()
+    segs = nodes._day_segments(text, len(text))
+    assert [d for d, _, _ in segs] == ["2026-11-07", "2026-11-08", "2026-11-10"]
+    assert [text[a:b].count(b" h k: ") for _, a, b in segs] == [2, 1, 1]
+    assert segs[0][1] == 0 and segs[-1][2] == len(text)
+    one = b"2026-11-07T01:00:00+00:00 h k: a\n"
+    assert nodes._day_segments(one, len(one)) == [("2026-11-07", 0, len(one))]

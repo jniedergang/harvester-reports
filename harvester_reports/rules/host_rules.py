@@ -33,6 +33,10 @@ KERNEL_BLK_MQ = "https://docs.kernel.org/block/blk-mq.html"
 CHRONY = "https://chrony-project.org/doc/4.6/chrony.conf.html"
 EVERPURE_DM = "https://support.everpuredata.com/r/linux/recommended-dmmultipath-settings"
 EVERPURE_SUSE_ISCSI = "https://support.everpuredata.com/r/linux/suse-iscsi-best-practices-multipath-configuration"
+MULTIPATH_DOC = "https://documentation.suse.com/sles/15-SP7/html/SLES-all/cha-multipath.html"
+KERNEL_BONDING = "https://docs.kernel.org/networking/bonding.html"
+SMARTMONTOOLS = "https://www.smartmontools.org/wiki/FAQ"
+KERNEL_PROC_STATES = "https://docs.kernel.org/filesystems/proc.html"
 
 # Multipath device settings recommended by storage vendors (values only, from their public pages).
 # A value given as a tuple accepts any of its members ("0" and "fail" both stop queueing at once).
@@ -805,6 +809,191 @@ def _ntp(vms, cluster, cfg):
     return _run("HOST-NTP", "warning", hosts, check)
 
 
+# --- 0.9.0: supportconfig data (journal, filesystems, SMART, processes, NIC firmware) -----------
+
+STORAGE_LABELS = (("path_down", "path down"), ("all_paths_down", "all paths lost"),
+                  ("queue_if_no_path", "queueing without path"), ("iscsi_conn_error", "iSCSI connection error"),
+                  ("iscsi_login_rejected", "iSCSI login rejected"),
+                  ("iscsi_recovery_timeout", "iSCSI session recovery timed out"),
+                  ("path_reinstated", "path reinstated"), ("kubelet_eviction", "kubelet eviction"),
+                  ("node_pressure", "node pressure"))
+PATH_FAILURES = ("path_down", "iscsi_conn_error", "iscsi_login_rejected", "queue_if_no_path")
+
+
+def _storage_events(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        if h.storage_events is None:
+            return ("na", _missing(h, "bundle", "system journal (messages.txt of the supportconfig)"))
+        kinds = h.storage_events.get("kinds") or {}
+        window = h.storage_events.get("window") or ["", ""]
+        parts = []
+        for kind, label in STORAGE_LABELS:
+            ev = kinds.get(kind)
+            if not ev or not ev.get("count"):
+                continue
+            text = "%s %s line(s)" % (label, _n(ev["count"]))
+            if kind == "path_down" and h.storage_events.get("path_devices"):
+                text += " on %d path(s)" % h.storage_events["path_devices"]
+            if ev.get("first"):
+                text += " (%s to %s)" % (ev["first"][:16].replace("T", " "), ev["last"][:16].replace("T", " "))
+            parts.append(text)
+        failures = sum((kinds.get(k) or {}).get("count", 0) for k in PATH_FAILURES)
+        lost = sum((kinds.get(k) or {}).get("count", 0) for k in ("all_paths_down", "iscsi_recovery_timeout"))
+        pressure = sum((kinds.get(k) or {}).get("count", 0) for k in ("kubelet_eviction", "node_pressure"))
+        days = defaultdict(int)
+        for k in PATH_FAILURES + ("all_paths_down", "iscsi_recovery_timeout"):
+            for day, n in ((kinds.get(k) or {}).get("days") or {}).items():
+                days[day] += n
+        busiest = max(sorted(days.items()), key=lambda dn: dn[1]) if days else None
+        detail = "; ".join(parts) + ("; busiest day %s (%s lines)" % (busiest[0], _n(busiest[1])) if busiest else "") \
+            + ("; journal %s to %s" % (_day(window[0]), _day(window[1])) if window and window[0] else "")
+        if lost:
+            return ("finding", detail, "critical")
+        if failures >= cfg["host_storage_path_events_warn"]:
+            return ("finding", detail, "warning")
+        if failures or pressure:
+            return ("finding", detail, "info")
+        return ("pass", detail)
+    return _run("HOST-STORAGE-PATH-EVENTS", "warning", hosts, check)
+
+
+def _link_flaps(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    limit = cfg["host_link_flaps_warn"]
+
+    def check(h):
+        if h.link_flaps is None:
+            return ("na", _missing(h, "bundle", "link state history (system journal or kernel log)"))
+        flaps = sorted(h.link_flaps.items(), key=lambda kv: (-kv[1].get("downs", 0), kv[0]))
+        text = ", ".join("%s %d down(s), last %s" % (i, ev.get("downs", 0), (ev.get("last") or "?")[:16].replace("T", " "))
+                         for i, ev in flaps[:8]) + (", ..." if len(flaps) > 8 else "")
+        bad = [i for i, ev in flaps if ev.get("downs", 0) >= limit]
+        if bad:
+            return ("finding", "%d interface(s) with %d or more link downs: %s" % (len(bad), limit, text))
+        return ("pass", text)
+    return _run("HOST-LINK-FLAPS", "warning", hosts, check)
+
+
+def _nic_firmware_skew(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    per_driver = defaultdict(list)
+    for h in _peers(hosts):
+        for drv, fws in (h.nic_firmware or {}).items():
+            per_driver[drv].append(tuple(sorted(fws)))
+
+    def check(h):
+        if not h.nic_firmware:
+            return ("na", _missing(h, "bundle", "NIC firmware (driver lines of the kernel log, journal or boot.txt)")
+                    if h.nic_firmware is None else "no NIC firmware line in the logs read (printed at boot only)")
+        issues = []
+        for drv, fws in sorted(h.nic_firmware.items()):
+            mine = tuple(sorted(fws))
+            values = per_driver.get(drv) or []
+            if len(values) < 2:
+                continue
+            common, n = _majority(values)
+            if mine != common and n > 1:
+                issues.append("%s firmware %s, %d other node(s) %s" % (drv, " / ".join(mine), n, " / ".join(common)))
+        return ("finding", "; ".join(issues)) if issues else (
+            "pass", "; ".join("%s %s" % (d, " / ".join(sorted(f))) for d, f in sorted(h.nic_firmware.items())))
+    return _run("HOST-NIC-FIRMWARE-SKEW", "info", hosts, _compared(check))
+
+
+def _fs_full(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    warn, crit = cfg["host_fs_warn_percent"], cfg["host_fs_critical_percent"]
+
+    def check(h):
+        if h.filesystems is None:
+            return ("na", _missing(h, "bundle", "filesystems (df of the supportconfig)"))
+        issues, severity = [], "warning"
+        for f in h.filesystems:
+            for key, label in (("use_pct", "space"), ("inode_pct", "inodes")):
+                pct = f.get(key)
+                if pct is not None and pct >= warn:
+                    if pct >= crit:
+                        severity = "critical"
+                    issues.append("%s %d%% %s used (%s, %s)" % (f["mount"], pct, label, f.get("device"), f.get("size")))
+        if issues:
+            return ("finding", "; ".join(issues), severity)
+        return ("pass", "%d filesystem(s), fullest %s" % (len(h.filesystems), max(
+            ("%s %s%%" % (f["mount"], f["use_pct"]) for f in h.filesystems if f.get("use_pct") is not None),
+            key=lambda x: int(x.rsplit(" ", 1)[1][:-1]), default="none")))
+    return _run("HOST-FS-FULL", "warning", hosts, check)
+
+
+def _disk_health(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        if h.smart_disks is None:
+            return ("na", _missing(h, "bundle", "SMART details (fs-smartmon of the supportconfig)"))
+        unreadable = ("smartctl could not read %d disk(s) in the supportconfig (permission denied in its container): "
+                      "their health is unknown" % h.smart_unreadable) if h.smart_unreadable else ""
+        if not h.smart_disks:
+            if unreadable:
+                return ("na", unreadable)
+            return ("pass", "only SAN LUNs (%d), no local disk with SMART data" % (h.smart_san or 0)) if h.smart_san \
+                else ("na", "no smartctl output with disk data")
+        issues, severity = [], "info"
+        rank = {"info": 0, "warning": 1, "critical": 2}
+
+        def add(text, sev):
+            nonlocal severity
+            issues.append(text)
+            severity = sev if rank[sev] > rank[severity] else severity
+        for d in h.smart_disks:
+            name = "%s (%s%s)" % (d.get("device"), d.get("model") or "?", ", serial %s" % d["serial"] if d.get("serial") else "")
+            if d.get("critical_warning"):
+                add("%s NVMe critical warning 0x%02x" % (name, d["critical_warning"]), "critical")
+            if d.get("wear_pct") is not None and d["wear_pct"] >= cfg["host_disk_wear_warn_percent"]:
+                add("%s %d%% of its endurance used" % (name, d["wear_pct"]), "warning")
+            for key, label in (("pending", "pending sector(s)"), ("uncorrectable", "uncorrectable error(s)"),
+                               ("media_errors", "media error(s)")):
+                if d.get(key):
+                    add("%s %s %s" % (name, _n(d[key]), label), "warning")
+            if d.get("reallocated"):
+                add("%s %s reallocated sector(s)" % (name, _n(d["reallocated"])),
+                    "warning" if d["reallocated"] >= cfg["host_disk_reallocated_warn"] else "info")
+            if d.get("temperature_c") is not None and d["temperature_c"] >= cfg["host_disk_temperature_warn_celsius"]:
+                add("%s at %d C" % (name, d["temperature_c"]), "warning")
+        if issues:
+            return ("finding", "; ".join(issues + ([unreadable] if unreadable else [])), severity)
+        return ("pass", "%d local disk(s) healthy%s" % (len(h.smart_disks), "; " + unreadable if unreadable else ""))
+    return _run("HOST-DISK-HEALTH", "warning", hosts, check)
+
+
+def _stuck_processes(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        p = h.stuck_processes
+        if p is None:
+            return ("na", _missing(h, "bundle", "process states (ps output of the supportconfig basic health check)"))
+        if p.get("d"):
+            return ("finding", "%d process(es) in D state (uninterruptible, usually waiting on storage) at capture: %s%s"
+                    % (p["d"], ", ".join(p.get("d_cmds") or []),
+                       "; %d zombie(s)" % p["z"] if p.get("z") else ""), "warning")
+        if p.get("z"):
+            return ("finding", "%d zombie process(es) at capture: %s" % (p["z"], ", ".join(p.get("z_cmds") or [])), "info")
+        return ("pass", "")
+    return _run("HOST-STUCK-PROCESSES", "warning", hosts, check)
+
+
 def _rule(rid, title, severity, rationale, fix, refs, check, restart=False):
     return Rule(rid, title, severity, "host", rationale, fix, restart, refs, check_fleet=check)
 
@@ -955,4 +1144,48 @@ HOST_RULES = [
           "(node_timex_offset_seconds), not the offset from the NTP server.",
           "Set the ntp-servers setting and check that every host reaches the servers (timedatectl, chronyc).",
           [CHRONY, HV_ADVANCED], _ntp),
+    _rule("HOST-STORAGE-PATH-EVENTS", "Storage path failures or node pressure in the system journal", "warning",
+          "multipathd and iSCSI lines in the journal of the supportconfig show storage paths going down and coming "
+          "back: repeated path losses precede I/O hangs, and \"remaining active paths: 0\" or an iSCSI \"session "
+          "recovery timed out\" means every path of a LUN was lost (critical). Counted per kind with the first and "
+          "last time and the busiest day, from host_storage_path_events_warn path down and iSCSI error lines (10) a "
+          "warning, fewer is information. Kubelet eviction and node pressure lines are shown too (information).",
+          "Match the times with the switch, array and host network logs; check the iSCSI interfaces, cabling and "
+          "array controller events, then the multipath settings (HOST-MULTIPATH-PROFILE).",
+          [MULTIPATH_DOC, OPEN_ISCSI, EVERPURE_SUSE_ISCSI], _storage_events),
+    _rule("HOST-LINK-FLAPS", "Network interface link going down repeatedly", "warning",
+          "Link down lines of the NIC drivers and of bonding in the journal and the kernel log (a driver unload at "
+          "shutdown is not counted; virtual interfaces are left out). From host_link_flaps_warn downs (3) of one "
+          "interface a flapping link: cable, optics, switch port or NIC firmware. Also makes network checks possible "
+          "without Prometheus.",
+          "Check the cable, optics and switch port counters of the interface, and the NIC firmware (HOST-NIC-FIRMWARE-SKEW).",
+          [HV_NETWORK, KERNEL_BONDING], _link_flaps),
+    _rule("HOST-NIC-FIRMWARE-SKEW", "NIC firmware differs between hosts", "info",
+          "The firmware a NIC driver prints when it probes the card (qede, i40e, mlx5...), compared per driver "
+          "between hosts: a host left on another firmware behaves differently (link, offloads, known bugs). Known "
+          "only when the probe lines are still in the logs read (dmesg or journal of the boot).",
+          "Align the NIC firmware of every host to the version validated by the server vendor, in a maintenance window.",
+          [HV_HOST], _nic_firmware_skew, restart=True),
+    _rule("HOST-FS-FULL", "Host filesystem almost full", "warning",
+          "A full system or data filesystem (or one out of inodes) stops the kubelet, containerd, Longhorn or "
+          "logging on the host. Space and inodes of the host filesystems from df (memory, overlay and pod volume "
+          "mounts and the read-only OS image left out): from host_fs_warn_percent (85 %) a warning, from "
+          "host_fs_critical_percent (95 %) critical.",
+          "Free space (old images: `crictl rmi --prune`, logs, orphan Longhorn replicas) or grow the disk.",
+          [HV_TROUBLESHOOT], _fs_full),
+    _rule("HOST-DISK-HEALTH", "Local disk wear, bad sectors or temperature from SMART", "warning",
+          "SMART details of the local disks (smartctl --all of the supportconfig; SAN LUNs left out): endurance "
+          "used from host_disk_wear_warn_percent (80 %), pending or uncorrectable sectors and NVMe media errors, "
+          "reallocated sectors (from host_disk_reallocated_warn, 100, a warning), temperature from "
+          "host_disk_temperature_warn_celsius (65 C), and an NVMe critical warning (critical). A failed overall "
+          "health is reported by HOST-DISK-ERRORS. Not evaluable when smartctl could not open the disks in the "
+          "supportconfig container.",
+          "Plan the replacement of worn or failing disks with the server vendor; check cooling for hot disks.",
+          [SMARTMONTOOLS, HV_TROUBLESHOOT], _disk_health),
+    _rule("HOST-STUCK-PROCESSES", "Processes stuck in D state or zombies on a host", "warning",
+          "Processes in uninterruptible sleep (D) at the capture usually wait on storage that does not answer (a "
+          "lost path, a hung NFS or iSCSI target): they cannot be killed and block the tasks that depend on them. "
+          "Zombies (Z) are only information.",
+          "Find what the D-state processes wait on (`cat /proc/<pid>/stack`, dmesg hung task lines, storage paths).",
+          [KERNEL_PROC_STATES, HV_TROUBLESHOOT], _stuck_processes),
 ]

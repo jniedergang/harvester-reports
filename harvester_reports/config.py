@@ -57,6 +57,14 @@ DEFAULTS = {
     "host_nic_drops_per_second": 100.0,  # receive + transmit drops
     "host_ntp_max_offset_seconds": 0.1,
     "longhorn_disk_min_available_percentage": 25,  # used when the Longhorn setting is not read
+    # 0.9.0 supportconfig data
+    "host_storage_path_events_warn": 10,  # path down + iSCSI error lines in the journal from which a warning
+    "host_link_flaps_warn": 3,  # link downs of one interface in the logs read
+    "host_fs_warn_percent": 85,  # space or inode usage of a host filesystem
+    "host_fs_critical_percent": 95,
+    "host_disk_wear_warn_percent": 80,  # SSD / NVMe endurance used
+    "host_disk_reallocated_warn": 100,  # reallocated sectors (grown defects) from which a warning, info below
+    "host_disk_temperature_warn_celsius": 65,
 }
 
 

@@ -115,6 +115,97 @@ def supportconfig_files(host="node-a", model=None, numa=2, total_kib=268435456, 
             "boot.txt": section("/bin/uname -a", "Linux %s 6.12.0-1-default" % host)}
 
 
+# 0.9.0: journal, basic health check, SMART details and dmesg, in the formats of real
+# supportconfigs (journalctl --output=short-iso, df -hT, ps through awk, smartctl --all); values invented.
+def journal(host="node-a", lines=()):
+    """messages.txt: the journal section, lines (time, unit, message) or ready-made strings."""
+    body = ["2026-11-20T08:00:00+00:00 %s systemd[1]: Started Session 1 of User rancher." % host]
+    for line in lines:
+        body.append(line if isinstance(line, str) else "%s %s %s: %s" % (line[0], host, line[1], line[2]))
+    body.append("2026-11-26T07:21:56+00:00 %s supportconfig[4242]: System Logs..." % host)
+    return section("/bin/journalctl --no-pager --output=short-iso --lines 200000", "\n".join(body))
+
+
+DF_HEAD = "Filesystem     Type      Size  Used Avail Use% Mounted on"
+
+
+def basic_health(df_rows=None, inode_rows=None, ps_rows=(), top=True):
+    """basic-health-check.txt: df -hT, df -i, the D/Z awk filter and the top 10 lists."""
+    df_rows = df_rows if df_rows is not None else [
+        "/dev/loop0     ext2      3.0G  2.1G  722M  75% /", "overlay        overlay   252G   15M  252G   1% /var",
+        "/dev/sda5      ext4      147G   29G  111G  21% /usr/local", "/dev/sda2      ext4       42M  127K   39M   1% /oem",
+        "tmpfs          tmpfs     126G   12K  126G   1% /var/lib/kubelet/pods/0000/volumes/kubernetes.io~projected/x",
+        "/dev/sda6      ext4      269G   24G  232G  10% /var/lib/harvester/defaultdisk",
+        "/dev/longhorn/pvc-0001 ext4 10G 9.9G 100M 99% /var/lib/kubelet/plugins/kubernetes.io/csi/x/mount"]
+    inode_rows = inode_rows if inode_rows is not None else [
+        "/dev/loop0        196608  35835    160773   19% /", "/dev/sda5        9830400 254585   9575815    3% /usr/local",
+        "/dev/sda2          12824     26     12798    1% /oem", "/dev/sda6       17956864     40  17956824    1% /var/lib/harvester/defaultdisk"]
+    out = section("/bin/df -hT", "\n".join([DF_HEAD] + list(df_rows)))
+    out += section("/bin/df -i", "\n".join(["Filesystem        Inodes  IUsed     IFree IUse% Mounted on"] + list(inode_rows)))
+    out += ("#==[ Checking Health of Processes ]=================#\n"
+            "# awk '$8 ~ /D|Z/' /var/log/scc_supportconfig_node-a-AbCdEf/psout.Demo01\n%s\n\n" % "\n".join(ps_rows))
+    rows = " 3.1 4242 107      /usr/bin/qemu-system-x86_64 -name guest=demo_vm1" if top else ""
+    out += "#==[ Summary ]======================================#\n# Top 10 Memory Processes\n%%MEM   PID USER     CMD\n%s\n\n" % rows
+    return out
+
+
+def smart_ata(model="SSD 960GB DEMO", serial="DEMO0001", health="PASSED", realloc=0, pending=0, unc=0, life=97,
+              temp=31, hours=12000):
+    return ("smartctl 7.5 2025-04-30 r5714 [x86_64-linux-6.12.0-1-default] (SUSE RPM)\n"
+            "=== START OF INFORMATION SECTION ===\nDevice Model:     %s\nSerial Number:    %s\n\n"
+            "=== START OF READ SMART DATA SECTION ===\nSMART overall-health self-assessment test result: %s\n\n"
+            "ID# ATTRIBUTE_NAME          FLAG     VALUE WORST THRESH TYPE      UPDATED  WHEN_FAILED RAW_VALUE\n"
+            "  5 Reallocated_Sector_Ct   0x0033   100   100   010    Pre-fail  Always       -       %d\n"
+            "  9 Power_On_Hours          0x0032   099   099   000    Old_age   Always       -       %d\n"
+            "177 Wear_Leveling_Count     0x0013   %03d   %03d   000    Pre-fail  Always       -       42\n"
+            "194 Temperature_Celsius     0x0022   069   052   000    Old_age   Always       -       %d (Min/Max 20/48)\n"
+            "197 Current_Pending_Sector  0x0012   100   100   000    Old_age   Always       -       %d\n"
+            "198 Offline_Uncorrectable   0x0010   100   100   000    Old_age   Offline      -       %d\n"
+            % (model, serial, health, realloc, hours, life, life, temp, pending, unc))
+
+
+def smart_nvme(model="NVME DEMO 1.6TB", serial="NVDEMO01", used=3, temp=38, media=0, warning="0x00"):
+    return ("smartctl 7.5\n=== START OF INFORMATION SECTION ===\nModel Number:                       %s\n"
+            "Serial Number:                      %s\n\n=== START OF SMART DATA SECTION ===\n"
+            "SMART overall-health self-assessment test result: PASSED\n\nSMART/Health Information (NVMe Log 0x02)\n"
+            "Critical Warning:                   %s\nTemperature:                        %d Celsius\n"
+            "Available Spare:                    100%%\nPercentage Used:                    %d%%\n"
+            "Power On Hours:                     21,345\nMedia and Data Integrity Errors:    %d\n"
+            % (model, serial, warning, temp, used, media))
+
+
+def smart_scsi(vendor="DEMO", product="SAS SSD 800", serial="SASDEMO1", used=2, defects=0, unc=0, temp=30):
+    return ("smartctl 7.5\n=== START OF INFORMATION SECTION ===\nVendor:               %s\nProduct:              %s\n"
+            "Serial number:        %s\n\n=== START OF READ SMART DATA SECTION ===\nSMART Health Status: OK\n\n"
+            "Percentage used endurance indicator: %d%%\nCurrent Drive Temperature:     %d C\n"
+            "Accumulated power on time, hours:minutes 30123:12\nElements in grown defect list: %d\n\n"
+            "Error counter log:\n           Errors Corrected by           Total   Correction     Gigabytes    Total\n"
+            "               ECC          rereads/    errors   algorithm      processed    uncorrected\n"
+            "           fast | delayed   rewrites  corrected  invocations   [10^9 bytes]  errors\n"
+            "read:          0        0         0         0          0      12345.678           %d\n"
+            "write:         0        0         0         0          0       9876.543           0\n"
+            % (vendor, product, serial, used, temp, defects, unc))
+
+
+SMART_DENIED = ("smartctl 7.5 2025-04-30 r5714 [x86_64-linux-6.12.0-1-default] (SUSE RPM)\n"
+                "Copyright (C) 2002-25, Bruce Allen, Christian Franke, www.smartmontools.org\n\n"
+                "Smartctl open device: /dev/sdc failed: Operation not permitted\n")
+SAN_LUN = ("smartctl 7.5\n=== START OF INFORMATION SECTION ===\nVendor:               PURE\nProduct:              FlashArray\n"
+           "Serial number:        DEMOLUN1\nSMART Health Status: OK\n")
+
+
+def smartmon(disks):
+    """fs-smartmon.txt from {device: smartctl output}."""
+    return "".join(section("/sbin/smartctl --all /dev/%s" % dev, body) for dev, body in disks.items())
+
+
+def boot_dmesg(lines=()):
+    """boot.txt: dmesg -T of the boot, then the journal of the boot."""
+    return (section("/bin/uname -a", "Linux node-a 6.12.0-1-default")
+            + section("/bin/dmesg -T", "\n".join("[Fri Nov  6 10:00:%02d 2026] [  T648] %s" % (i, l) for i, l in enumerate(lines)))
+            + section("/bin/journalctl --boot=0 --no-pager --output=short-iso", "2026-11-06T10:00:00+00:00 node-a kernel: x"))
+
+
 def txz(files, prefix="scc_supportconfig_node-a-AbCdEf", extra=()):
     """A supportconfig archive in memory; extra: (name, bytes) members added as-is."""
     buf = io.BytesIO()

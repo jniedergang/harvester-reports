@@ -23,7 +23,11 @@ from harvester_reports.errors import make_error
 
 # supportconfig files the host rules read; every other member of the archive is skipped unread
 WANTED = ("basic-environment.txt", "hardware.txt", "memory.txt", "fs-diskio.txt", "fs-iscsi.txt",
-          "fs-smartmon.txt", "systemd.txt", "etc.txt")
+          "fs-smartmon.txt", "systemd.txt", "etc.txt", "basic-health-check.txt")
+# supportconfig files read as a stream of byte blocks and never kept: the system journal
+# (messages.txt, 200 000 lines) and boot.txt (dmesg, then the journal of the boot: 2.4 GB seen)
+STREAMED = ("messages.txt", "boot.txt")
+BOOT_SCAN_MAX = 16 * 1024 * 1024  # boot.txt is scanned for NIC firmware lines up to this many bytes
 MAX_NODE_ZIP = 1024 * 1024 * 1024  # a node zip read from inside a zipped bundle
 MAX_ARCHIVE = 512 * 1024 * 1024  # a compressed supportconfig archive
 MAX_MEMBER = 96 * 1024 * 1024  # one kept supportconfig file, uncompressed
@@ -67,6 +71,7 @@ class SupportConfig:
     def __init__(self, files: Dict[str, str]):
         self.files = files
         self.problems: List[Tuple[str, str]] = []  # (error code, message) of a partial read
+        self.streamed: Dict[str, dict] = {}  # results of the streamed members' parsers
         self._index: Dict[str, Dict[str, str]] = {}
 
     def sections(self, name: str) -> Dict[str, str]:
@@ -179,14 +184,17 @@ class _Budget(Exception):
 
 
 def read_supportconfig(data: bytes, wanted: Iterable[str] = WANTED, max_member: Optional[int] = None,
-                       max_members: Optional[int] = None, max_total: Optional[int] = None) -> SupportConfig:
+                       max_members: Optional[int] = None, max_total: Optional[int] = None,
+                       streamed: Optional[Dict[str, Callable]] = None) -> SupportConfig:
     """Stream a supportconfig .txz held in memory; keep only the wanted files (by base name). The
     tar headers are walked directly (tarfile's own stream mode is several times slower on the
     gigabytes of a large boot.txt, which is skipped unread). GNU long name / long link and pax
     headers (path, size) are applied to the next member. An unsafe member name or an unreadable
     stream refuses the archive (UnsafeArchive); a resource limit (a kept file above max_member, more
     than max_members members, more than max_total decompressed bytes) keeps what was read and is
-    recorded in SupportConfig.problems as (error code, message)."""
+    recorded in SupportConfig.problems as (error code, message). streamed: {base name: parser}, a
+    parser taking an iterator of byte blocks of that member (it may stop early, the rest is skipped)
+    and returning a dict, kept in SupportConfig.streamed; the member itself is never held."""
     if len(data) > MAX_ARCHIVE:
         raise UnsafeArchive("supportconfig archive above %d MiB" % (MAX_ARCHIVE // 1048576))
     wanted = set(wanted)
@@ -196,6 +204,8 @@ def read_supportconfig(data: bytes, wanted: Iterable[str] = WANTED, max_member: 
     problems: List[Tuple[str, str]] = []
     stream = _XzStream(data, MAX_DECOMPRESSED if max_total is None else max_total)
     pending: Dict[str, str] = {}  # extended header values for the next member
+    results: Dict[str, dict] = {}
+    streamed = streamed or {}
     try:
         for count in range(max_members + 1):
             header = stream.read(512)
@@ -230,6 +240,20 @@ def read_supportconfig(data: bytes, wanted: Iterable[str] = WANTED, max_member: 
             # data follows regular files and unknown types only (as tarfile reads them)
             if not (info.isreg() or info.type not in tarfile.SUPPORTED_TYPES):
                 size = 0
+            if info.isreg() and base in streamed and base not in results:
+                read = [0]
+
+                def blocks(left=size):
+                    while left > 0:
+                        block = stream.read(min(KERNEL_CHUNK, left))
+                        if not block:
+                            raise EOFError("archive member truncated")
+                        left -= len(block)
+                        read[0] += len(block)
+                        yield block
+                results[base] = streamed[base](blocks())
+                stream.skip(_padded(size) - read[0])
+                continue
             if info.isreg() and base in wanted and base not in files:
                 if size > max_member:
                     problems.append(("host_files_too_large", "supportconfig member %s above the %d byte limit, skipped"
@@ -245,6 +269,7 @@ def read_supportconfig(data: bytes, wanted: Iterable[str] = WANTED, max_member: 
         raise UnsafeArchive("unreadable supportconfig archive: %s" % (str(exc) or type(exc).__name__))
     sc = SupportConfig(files)
     sc.problems = problems
+    sc.streamed = results
     return sc
 
 
@@ -656,6 +681,27 @@ def parse_supportconfig(sc: SupportConfig) -> dict:
     if td:
         out.update(parse_timedatectl(td))
     out.update(parse_basic_environment(sc))
+    if "basic-health-check.txt" in sc.files or "fs-diskio.txt" in sc.files:
+        df_t = (sc.section("basic-health-check.txt", "/bin/df -hT", prefix=True)
+                or sc.section("fs-diskio.txt", "/bin/df -Th", prefix=True))
+        df_i = sc.section("basic-health-check.txt", "/bin/df -i", prefix=True)
+        filesystems = host_filesystems(df_t, df_i)
+        note("df", filesystems is not None)
+        if filesystems is not None:
+            out["filesystems"] = filesystems
+    stuck = parse_stuck_processes(sc)
+    note("processes", stuck is not None)
+    if stuck is not None:
+        out["stuck_processes"] = stuck
+    smart = parse_smart_details(sc)
+    if smart is not None:
+        out.update(smart)
+    journal = sc.streamed.get("messages.txt")
+    note("journal", journal is not None)
+    if journal:
+        out.update(journal)
+    if sc.streamed.get("boot.txt"):
+        out.update(sc.streamed["boot.txt"])
     return out
 
 
@@ -799,6 +845,7 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
     events: Dict[str, dict] = {}
     window: List[str] = []
     clocksource = None
+    scan = _LineScan(stamp)
     for src in (source,) + more_sources:
         first_block, last_line = True, b""
         for block, end in _chunks(src):
@@ -810,6 +857,7 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
                         break
                 first_block = False
             last_line = _last_line(block, end) or last_line
+            scan.scan(block, end)
             for kind, needles in EVENTS:
                 for needle in needles:
                     n = block.count(needle, 0, end)
@@ -837,10 +885,416 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
         ts = stamp(last_line.decode("utf-8", "replace")) if last_line else None
         if ts:
             window.append(ts)
-    out = {"kernel_events": events, "kernel_log_window": [min(window), max(window)] if window else ["", ""]}
+    out = {"kernel_events": events, "kernel_log_window": [min(window), max(window)] if window else ["", ""],
+           "kernel_link_flaps": scan.flaps, "kernel_nic_firmware": scan.firmware_counts()}
     if clocksource:
         out["clocksource"] = clocksource
     return out
+
+
+# --- system journal, link flaps and NIC firmware ---------------------------------------------
+
+# kind -> substrings of one journal line (multipathd, iscsid, the kernel iSCSI layer and the
+# kubelet). Counted per occurrence with bytes.find over whole-line blocks, never line by line.
+STORAGE_EVENTS = (
+    ("path_down", (b"checker reports path is down", b"Failing path", b"mark as failed")),
+    ("path_reinstated", (b": reinstated",)),
+    ("all_paths_down", (b"remaining active paths: 0\n",)),
+    ("queue_if_no_path", (b"queue_if_no_path", b"Entering recovery mode")),
+    ("iscsi_conn_error", (b"detected conn error", b"Kernel reported iSCSI connection")),
+    ("iscsi_login_rejected", (b"login rejected",)),
+    ("iscsi_recovery_timeout", (b"session recovery timed out",)),
+    ("kubelet_eviction", (b"eviction manager:",)),
+    ("node_pressure", (b"NodeHasMemoryPressure", b"NodeHasDiskPressure", b"NodeHasPIDPressure")),
+)
+PATH_DEVICE_RE = re.compile(rb"(?:: ([\w-]+) - \w+ checker reports path is down|Failing path (\d+:\d+))")
+MAX_PATH_DEVICES = 5000
+# link down lines of the NIC drivers and of bonding; the interface is read from the line
+LINK_DOWN = (b"Link is ", b"Link down", b"link status definitely down")  # "Link is " also matches up lines: filtered
+LINK_IFACE_RES = (
+    re.compile(r"\[qede_link_update:\d+\(([^)\s]+)\)\]Link is down"),  # qede (qede_unload: an unload, not a flap)
+    re.compile(r"\(slave ([^)\s]+)\): link status definitely down"),  # bonding
+    re.compile(r"link status definitely down for interface ([^,\s]+)"),  # older bonding
+    re.compile(r"(?:^|\s)([A-Za-z][\w.@-]*):? NIC Link is Down"),  # igb, ixgbe, i40e, ice, bnxt_en, e1000e
+    re.compile(r"(?:^|\s)([A-Za-z][\w.@-]*): Link (?:is )?[Dd]own"),  # tg3, mlx5 ("Link down"), phylib
+)
+VIRTUAL_IFACES = ("tap", "veth", "k6t-", "vnet", "cali", "flannel", "cni", "lxc", "vxlan", "docker", "kube-")
+MAX_LINK_IFACES = 256
+# NIC firmware printed by the drivers at probe time
+FW_NEEDLES = (b"Storm FW", b"irmware version", b": fw ")
+NIC_DRIVERS = ("qede", "qed", "i40e", "ice", "ixgbe", "igb", "igc", "e1000e", "mlx5_core", "mlx4_core", "bnxt_en", "tg3",
+               "be2net", "qlcnic", "nfp", "sfc", "enic", "cxgb4", "liquidio", "ionic", "atlantic", "iavf", "txgbe",
+               "ngbe", "hinic", "octeon_ep")
+FW_LINE_RE = re.compile(r"(?:kernel: |\] )(?:\[\s*[\w.]+\] )?([a-z][\w-]*) ([0-9a-fA-F:.]+): (.*)$")
+MAX_FIRMWARE = 64
+
+
+def _iso_day(line: bytes) -> str:
+    return line[:10].decode("ascii", "replace") if re.match(rb"\d{4}-\d\d-\d\d", line[:10]) else ""
+
+
+def _walk(block: bytes, end: int, needle: bytes, limit: int = 1000000):
+    """Start offsets of the lines of block[:end] containing needle (each line once per needle)."""
+    i, n = block.find(needle, 0, end), 0
+    while i >= 0 and n < limit:
+        start = block.rfind(b"\n", 0, i) + 1
+        yield start
+        n += 1
+        stop = block.find(b"\n", i, end)
+        if stop < 0:
+            return
+        i = block.find(needle, stop, end)
+
+
+def _line(block: bytes, start: int) -> bytes:
+    stop = block.find(b"\n", start)
+    return block[start:stop if stop >= 0 else len(block)]
+
+
+class _LineScan:
+    """Link flaps and NIC firmware from kernel lines (journal, kernel log, dmesg), shared by the
+    journal, kernel log and boot.txt readers. stamp(line str) -> ISO time or None."""
+
+    def __init__(self, stamp):
+        self.stamp = stamp
+        self.flaps: Dict[str, dict] = {}
+        self.firmware: Dict[str, Dict[str, set]] = {}
+        self.booting = False  # the previous block held a boot: its probe lines may continue here
+
+    def scan(self, block: bytes, end: int, links: bool = True) -> None:
+        if links:
+            for needle in LINK_DOWN:
+                for start in _walk(block, end, needle):
+                    text = _line(block, start).decode("utf-8", "replace")
+                    if "qede_unload" in text or not ("Link is Down" in text or "Link is down" in text
+                                                     or needle != b"Link is "):
+                        continue
+                    iface = next((m.group(1) for m in (r.search(text) for r in LINK_IFACE_RES) if m), None)
+                    if not iface or iface.startswith(VIRTUAL_IFACES) or ":" in iface:
+                        continue
+                    if iface not in self.flaps and len(self.flaps) >= MAX_LINK_IFACES:
+                        continue
+                    ev = self.flaps.setdefault(iface, {"downs": 0, "first": "", "last": ""})
+                    ev["downs"] += 1
+                    ts = self.stamp(text)
+                    if ts:
+                        ev["first"] = ts if not ev["first"] or ts < ev["first"] else ev["first"]
+                        ev["last"] = max(ev["last"], ts)
+        # NIC probe lines follow a kernel start: blocks without one (and not right after one) are skipped
+        booting = block.find(b"Linux version", 0, end) >= 0
+        if not (booting or self.booting or not links):
+            return
+        self.booting = booting
+        for needle in FW_NEEDLES:
+            for start in _walk(block, end, needle, 4096):
+                m = FW_LINE_RE.search(_line(block, start).decode("utf-8", "replace"))
+                if not m or m.group(1) not in NIC_DRIVERS:
+                    continue
+                fw = _firmware_text(m.group(1), m.group(3))
+                per = self.firmware.setdefault(m.group(1), {})
+                if fw and (fw in per or len(per) < MAX_FIRMWARE):
+                    per.setdefault(fw, set()).add(m.group(2))
+
+    def firmware_counts(self) -> Dict[str, Dict[str, int]]:
+        return {drv: {fw: len(devs) for fw, devs in per.items()} for drv, per in self.firmware.items() if per}
+
+
+def _firmware_text(driver: str, rest: str) -> str:
+    """The firmware version part of a driver probe line, without device names and PCI ids."""
+    m = re.search(r"(Storm FW \S+?),? (Management FW \S+)", rest)
+    if m:
+        return "%s, %s" % (m.group(1), m.group(2))
+    m = re.search(r"\bfw (\S+) api (\S+) nvm (\S+)", rest)
+    if m:
+        return "fw %s api %s nvm %s" % m.groups()
+    m = re.search(r"[Ff]irmware version:? *([\w.\-]+)", rest)
+    if m:
+        return m.group(1)
+    return re.sub(r"\[[^\]]*\]", "", rest).strip()[:80] if "fw" in rest.lower() else ""
+
+
+def merge_link_flaps(*sources: Optional[Dict[str, dict]]) -> Optional[Dict[str, dict]]:
+    """Per interface, the source with the most link downs (the journal and the kernel log overlap)."""
+    present = [x for x in sources if x is not None]
+    if not present:
+        return None
+    out: Dict[str, dict] = {}
+    for flaps in present:
+        for iface, ev in flaps.items():
+            if iface not in out or ev["downs"] > out[iface]["downs"]:
+                out[iface] = dict(ev)
+    return out
+
+
+def merge_firmware(*sources: Optional[Dict[str, Dict[str, int]]]) -> Optional[Dict[str, Dict[str, int]]]:
+    present = [x for x in sources if x is not None]
+    if not present:
+        return None
+    out: Dict[str, Dict[str, int]] = {}
+    for fw in present:
+        for drv, per in fw.items():
+            for text, n in per.items():
+                out.setdefault(drv, {})[text] = max(out.get(drv, {}).get(text, 0), n)
+    return out
+
+
+DATE_LINE_RE = re.compile(rb"\n(\d{4}-\d\d-\d\d)T")
+
+
+def _day_segments(block: bytes, end: int) -> List[Tuple[str, int, int]]:
+    """(day, start, stop) ranges of a block of journal lines (short-iso: each line starts with its
+    date), found with a few searches per day: counting per range never walks the lines."""
+    m = DATE_LINE_RE.search(block, 0, end)
+    first = _iso_day(block[:10]) or (m.group(1).decode() if m else "")
+    last = _iso_day(_last_line(block, end)[:10])
+    if not first or not last or first == last:
+        return [(first or last, 0, end)]
+    out, pos, day = [], 0, first
+    while len(out) < 400:
+        k = block.rfind(b"\n" + day.encode() + b"T", pos, end)
+        k = pos if k < 0 else k + 1  # the start of the last line of this day
+        m = DATE_LINE_RE.search(block, k, end)
+        if not m:
+            out.append((day, pos, end))
+            return out
+        out.append((day, pos, m.start() + 1))
+        pos, day = m.start() + 1, m.group(1).decode()
+    out.append(("", pos, end))
+    return out
+
+
+def parse_journal(blocks, capture: Optional[str] = None) -> dict:
+    """Storage path, iSCSI and kubelet pressure events by kind (count, first, last, per day), link
+    flaps and NIC firmware lines, and the window covered, from the system journal of the
+    supportconfig (messages.txt: `journalctl --output=short-iso`)."""
+    scan = _LineScan(lambda line: _stamp(line, 2000))
+    kinds: Dict[str, dict] = {}
+    devices: set = set()
+    first, last = "", ""
+    for block, end in _chunks(blocks):
+        if not first:
+            for line in _first_lines(block, end, 40):
+                ts = _stamp(line.decode("utf-8", "replace"), 2000)
+                if ts:
+                    first = ts
+                    break
+        tail = _last_line(block, end)
+        ts = _stamp(tail.decode("utf-8", "replace"), 2000) if tail else None
+        last = ts or last
+        segments = _day_segments(block, end)
+        for kind, needles in STORAGE_EVENTS:
+            hit = False
+            for needle in needles:
+                n = block.count(needle, 0, end)
+                if not n:
+                    continue
+                hit = True
+                ev = kinds.setdefault(kind, {"count": 0, "first": "", "last": "", "days": {}})
+                ev["count"] += n
+                lines = (_line(block, block.rfind(b"\n", 0, block.find(needle, 0, end)) + 1),
+                         _line(block, block.rfind(b"\n", 0, block.rfind(needle, 0, end)) + 1))
+                stamps = [_stamp(x[:40].decode("utf-8", "replace"), 2000) or "" for x in lines]
+                if stamps[0] and stamps[1]:
+                    ev["first"] = stamps[0] if not ev["first"] or stamps[0] < ev["first"] else ev["first"]
+                    ev["last"] = max(ev["last"], stamps[1])
+                for day, a, b in segments:
+                    k = n if len(segments) == 1 else block.count(needle, a, b)
+                    if k and day:
+                        ev["days"][day] = ev["days"].get(day, 0) + k
+            if hit and kind == "path_down" and len(devices) < MAX_PATH_DEVICES:
+                devices.update(list({a or b for a, b in PATH_DEVICE_RE.findall(block, 0, end)})
+                               [:MAX_PATH_DEVICES - len(devices)])
+        scan.scan(block, end)
+    out = {"storage_events": {"kinds": kinds, "window": [first, last], "path_devices": len(devices)},
+           "journal_link_flaps": scan.flaps, "journal_nic_firmware": scan.firmware_counts()}
+    return out
+
+
+def parse_boot(blocks) -> dict:
+    """NIC firmware lines of boot.txt (dmesg of the boot, then its journal), read up to BOOT_SCAN_MAX."""
+    scan = _LineScan(lambda line: None)
+    seen = 0
+    for block, end in _chunks(blocks):
+        scan.scan(block, end, links=False)
+        seen += end
+        if seen >= BOOT_SCAN_MAX:
+            break
+    return {"boot_nic_firmware": scan.firmware_counts()}
+
+
+# --- basic-health-check: filesystems and processes --------------------------------------------
+
+# filesystems that are not host storage: memory, kernel and container overlays
+FS_IGNORED_TYPES = ("tmpfs", "devtmpfs", "overlay", "squashfs", "iso9660", "efivarfs", "proc", "sysfs", "nsfs",
+                    "shm", "ramfs", "autofs", "cgroup", "cgroup2", "fuse.lxcfs", "nfs", "nfs4")
+# mounts of pods and volumes (Longhorn devices, CSI staging) belong to VMs and pods, not to the host
+FS_IGNORED_MOUNTS = ("/var/lib/kubelet/pods/", "/var/lib/kubelet/plugins", "/run/k3s/", "/run/containerd/",
+                     "/var/lib/rancher/rke2/agent/containerd/", "/proc", "/sys")
+MAX_FILESYSTEMS = 64
+
+
+def parse_df(text: str) -> List[dict]:
+    """[{"device", "type", "mount", "size", "use_pct"}] from `df -hT` or `df -i` (type ""), a device
+    name alone on its line (df wraps long names) joined with the next line."""
+    rows, carry = [], ""
+    lines = [l for l in (text or "").splitlines() if l.strip()]
+    if not lines or not lines[0].startswith("Filesystem"):
+        return []
+    typed = "Type" in lines[0]
+    for line in lines[1:]:
+        parts = (carry + " " + line).split() if carry else line.split()
+        carry = ""
+        if len(parts) == 1:
+            carry = parts[0]
+            continue
+        need = 7 if typed else 6
+        if len(parts) < need or not parts[need - 2].endswith("%"):
+            continue
+        mount = " ".join(parts[need - 1:])
+        pct = parts[need - 2].rstrip("%")
+        rows.append({"device": parts[0], "type": parts[1] if typed else "", "mount": mount,
+                     "size": parts[2 if typed else 1], "use_pct": int(pct) if pct.isdigit() else None})
+    return rows
+
+
+def host_filesystems(df_t: Optional[str], df_i: Optional[str]) -> Optional[List[dict]]:
+    """Host filesystems with their space and inode usage: one entry per device (its shortest mount),
+    memory, overlay and pod volume mounts left out, and the OS image (/dev/loop*) too."""
+    space = parse_df(df_t or "")
+    if not space:
+        return None
+    inodes = {r["mount"]: r["use_pct"] for r in parse_df(df_i or "")}
+    out: Dict[str, dict] = {}
+    for r in space:
+        if r["type"] in FS_IGNORED_TYPES or r["type"].startswith("fuse") or not r["device"].startswith("/dev/"):
+            continue
+        if r["device"].startswith(("/dev/loop", "/dev/longhorn/")) or r["mount"].startswith(FS_IGNORED_MOUNTS):
+            continue
+        entry = {"mount": r["mount"], "device": r["device"], "type": r["type"], "size": r["size"],
+                 "use_pct": r["use_pct"], "inode_pct": inodes.get(r["mount"])}
+        prev = out.get(r["device"])
+        if prev is None or len(r["mount"]) < len(prev["mount"]):
+            if len(out) < MAX_FILESYSTEMS or prev is not None:
+                out[r["device"]] = entry
+    return sorted(out.values(), key=lambda x: x["mount"])
+
+
+PS_ROW_RE = re.compile(r"^\S+\s+\d+\s+\d+\s+")
+MAX_PROCESSES = 20
+
+
+def parse_stuck_processes(sc: SupportConfig) -> Optional[dict]:
+    """Processes in D (uninterruptible sleep) or Z (zombie) state at capture, from the awk filter of
+    basic-health-check over `ps axwwo user,pid,ppid,%cpu,%mem,vsz,rss,stat,time,cmd`. None when the
+    filter is absent, or when ps produced nothing (the top 10 lists are empty too)."""
+    body = sc.section("basic-health-check.txt", "awk '$8 ~ /D|Z/'", prefix=True)
+    if body is None:
+        return None
+    rows = [l for l in body.splitlines() if PS_ROW_RE.match(l)]
+    tops = [sc.section("basic-health-check.txt", "Top 10 CPU Processes"),
+            sc.section("basic-health-check.txt", "Top 10 Memory Processes")]
+    if not rows and not any(re.search(r"^\s*[\d.]+\s+\d+\s", t or "", re.M) for t in tops):
+        return None
+    out = {"d": 0, "z": 0, "d_cmds": [], "z_cmds": []}
+    for row in rows:
+        parts = row.split(None, 9)
+        if len(parts) < 10:
+            continue
+        stat, cmd = parts[7], parts[9][:120]
+        kind = "d" if "D" in stat else ("z" if "Z" in stat else None)
+        if kind:
+            out[kind] += 1
+            if len(out[kind + "_cmds"]) < MAX_PROCESSES:
+                out[kind + "_cmds"].append(cmd)
+    return out
+
+
+# --- SMART details -----------------------------------------------------------------------------
+
+# vendors of storage arrays and virtual disks: their LUNs report no media health of their own
+SAN_VENDORS = ("PURE", "NETAPP", "DGC", "3PARDATA", "LIO-ORG", "IET", "NIMBLE", "HUAWEI", "EMC", "IBM", "HITACHI",
+               "FUJITSU", "DELL", "COMPELNT", "QEMU", "VMWARE", "MSFT", "LONGHORN", "SYNOLOGY", "TrueNAS")
+SAN_PRODUCTS = ("FlashArray", "VIRTUAL-DISK", "2145", "OPEN-V", "VRAID", "LUN", "Virtual disk", "SYMMETRIX")
+SMART_UNREADABLE = ("Operation not permitted", "Unable to detect device type", "Permission denied",
+                    "No such device", "failed: ")
+ATA_ATTR_RE = re.compile(r"^\s*(\d{1,3})\s+([\w-]+)\s+0x[0-9a-fA-F]+\s+(\d+)\s+(\d+)\s+(\S+)\s+\S+\s+\S+\s+\S+\s+(\d+)", re.M)
+# normalised value = life left in percent
+ATA_LIFE = ("Wear_Leveling_Count", "Media_Wearout_Indicator", "SSD_Life_Left", "Percent_Lifetime_Remain",
+            "Remaining_Lifetime_Perc")
+MAX_SMART_DISKS = 64
+
+
+def _num(text: Optional[str]) -> Optional[int]:
+    """The leading integer of a smartctl value ("12,345", "35 Celsius", "3%")."""
+    m = re.match(r"\s*(\d[\d,]*)", text or "")
+    return int(m.group(1).replace(",", "")) if m else None
+
+
+def parse_smart_details(sc: SupportConfig) -> Optional[dict]:
+    """Per local disk: model, serial, health, wear (percent used), reallocated / pending /
+    uncorrectable sectors, media errors, temperature, power-on hours, NVMe critical warning; plus the
+    number of smartctl outputs that could not open their disk and of SAN LUNs left out. None when
+    fs-smartmon.txt has no smartctl output at all."""
+    if "fs-smartmon.txt" not in sc.files:
+        return None
+    disks, unreadable, san, total = [], 0, 0, 0
+    for head, body in sc.sections("fs-smartmon.txt").items():
+        m = re.match(r"\S*smartctl --all (/dev/\S+)", head)
+        if not m:
+            continue
+        total += 1
+        kv = _kv(body)
+        model = kv.get("Device Model") or kv.get("Model Number") or " ".join(
+            x for x in (kv.get("Vendor"), kv.get("Product")) if x)
+        vendor = (kv.get("Vendor") or "").strip()
+        if not model:
+            unreadable += 1 if any(x in body for x in SMART_UNREADABLE) or body.strip() else 0
+            continue
+        if vendor.upper() in SAN_VENDORS or any(p in model for p in SAN_PRODUCTS):
+            san += 1
+            continue
+        if len(disks) >= MAX_SMART_DISKS:
+            continue
+        d = {"device": m.group(1).rsplit("/", 1)[-1], "model": model, "serial": kv.get("Serial Number")
+             or kv.get("Serial number") or "", "type": "nvme" if "Model Number" in kv else ("ata" if "Device Model" in kv
+                                                                                             else "scsi")}
+        h = re.search(r"(?:SMART overall-health self-assessment test result|SMART Health Status):\s*(\S+)", body)
+        d["health"] = h.group(1).rstrip(".") if h else ""
+        attrs = {name: (int(value), int(raw)) for _, name, value, _, _, raw in ATA_ATTR_RE.findall(body)}
+        if attrs:
+            for name, key in (("Reallocated_Sector_Ct", "reallocated"), ("Current_Pending_Sector", "pending"),
+                              ("Offline_Uncorrectable", "uncorrectable"), ("Power_On_Hours", "power_on_hours")):
+                if name in attrs:
+                    d[key] = attrs[name][1]
+            temp = attrs.get("Temperature_Celsius") or attrs.get("Airflow_Temperature_Cel")
+            if temp:
+                d["temperature_c"] = temp[1] % 1000 if temp[1] < 1000 else temp[1] & 0xFF
+            life = next((attrs[n][0] for n in ATA_LIFE if n in attrs), None)
+            if life is not None and 0 <= life <= 100:
+                d["wear_pct"] = 100 - life
+        for label, key in (("Percentage Used", "wear_pct"), ("Percentage used endurance indicator", "wear_pct"),
+                           ("Media and Data Integrity Errors", "media_errors"), ("Power On Hours", "power_on_hours"),
+                           ("Elements in grown defect list", "reallocated")):
+            if label in kv and _num(kv[label]) is not None:
+                d[key] = _num(kv[label])
+        temp = kv.get("Temperature") or kv.get("Current Drive Temperature")
+        if temp and _num(temp) is not None and "temperature_c" not in d:
+            d["temperature_c"] = _num(temp)
+        if "Critical Warning" in kv:
+            try:
+                d["critical_warning"] = int(kv["Critical Warning"].split()[0], 16)
+            except (ValueError, IndexError):
+                pass
+        on = re.search(r"Accumulated power on time, hours:minutes (\d+):", body)
+        if on and "power_on_hours" not in d:
+            d["power_on_hours"] = int(on.group(1))
+        unc = [int(x.group(1)) for x in re.finditer(r"^(?:read|write|verify):\s+(?:\S+\s+){6}(\d+)\s*$", body, re.M)]
+        if unc and "uncorrectable" not in d:
+            d["uncorrectable"] = sum(unc)
+        disks.append(d)
+    if not total:
+        return None
+    return {"smart_disks": disks, "smart_unreadable": unreadable, "smart_san": san}
 
 
 # --- OEM and configuration files -------------------------------------------------------------
@@ -1051,7 +1505,7 @@ def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]
             try:
                 with opener() as fh:
                     data = fh.read(MAX_ARCHIVE + 1)
-                sc = read_supportconfig(data)
+                sc = read_supportconfig(data, streamed={"messages.txt": parse_journal, "boot.txt": parse_boot})
                 del data
                 for code, message in sc.problems:
                     err(code, message)
@@ -1079,7 +1533,16 @@ def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]
                 facts["bundle_parts"].append("kernel log")
         except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
             facts.pop("kernel_events", None)
+            facts.pop("kernel_link_flaps", None)
             err("host_files_unreadable", "kernel log: %s" % exc)
+    # link flaps and NIC firmware: journal, kernel log and boot.txt overlap, merged per interface / driver
+    flaps = merge_link_flaps(facts.pop("journal_link_flaps", None), facts.pop("kernel_link_flaps", None))
+    if flaps is not None:
+        facts["link_flaps"] = flaps
+    firmware = merge_firmware(facts.pop("journal_nic_firmware", None), facts.pop("kernel_nic_firmware", None),
+                              facts.pop("boot_nic_firmware", None))
+    if firmware is not None:
+        facts["nic_firmware"] = firmware
     oem = []
     for rel in sorted(r for r in tree.files if OEM_RE.search(r)):
         name = OEM_RE.search(rel).group(2)

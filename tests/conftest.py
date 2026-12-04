@@ -47,6 +47,11 @@ def hostile_result():
         multipath={"defaults": {H: H}, "devices": [{"vendor": H, "product": H, "no_path_retry": H}]},
         disks=[{"model": H, "count": 1, "names": [H], "scheduler": H, "smart": H, "size": H}],
         kernel_events={H: {"count": 1, "first": H, "last": H}}, kernel_log_window=[H, H], kubelet_reserved={H: H},
+        storage_events={"kinds": {H: {"count": 1, "first": H, "last": H, "days": {H: 1}}}, "window": [H, H]},
+        link_flaps={H: {"downs": 1, "first": H, "last": H}}, nic_firmware={H: {H: 1}},
+        filesystems=[{"mount": H, "device": H, "type": H, "size": H, "use_pct": 99, "inode_pct": 1}],
+        smart_disks=[{"device": H, "model": H, "serial": H, "health": H, "wear_pct": 1}], smart_unreadable=1,
+        stuck_processes={"d": 1, "z": 1, "d_cmds": [H], "z_cmds": [H]},
         data_sources={"cpu_model": [H, H]}, sources={"api": {"status": H, "detail": H, "captured_at": H}})]
     rules = [{"id": rule_id, "severity": "critical", "title": H, "scope": H, "restart": False,
               "references": [H, "https://example.test/" + H], "rationale": H + " `" + H + "`", "fix": "`" + H + "`"}]

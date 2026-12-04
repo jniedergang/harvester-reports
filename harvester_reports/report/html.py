@@ -431,6 +431,43 @@ def _multipath_text(mp) -> str:
     return "\n".join(lines)
 
 
+def _smart_text(h) -> str:
+    if h.smart_disks is None:
+        return ""
+    lines = []
+    for d in h.smart_disks:
+        extra = ", ".join("%s %s" % (label, d[key]) for key, label in (
+            ("wear_pct", "wear %"), ("reallocated", "reallocated"), ("pending", "pending"), ("uncorrectable", "uncorrectable"),
+            ("media_errors", "media errors"), ("temperature_c", "C"), ("power_on_hours", "hours")) if d.get(key) is not None)
+        lines.append("%s: %s, serial %s, %s%s" % (d.get("device"), d.get("model") or "?", d.get("serial") or "?",
+                                                  d.get("health") or "health unknown", ", " + extra if extra else ""))
+    if h.smart_unreadable:
+        lines.append("%d disk(s) not readable by smartctl in the supportconfig" % h.smart_unreadable)
+    if h.smart_san:
+        lines.append("%d SAN LUN(s) left out" % h.smart_san)
+    return "\n".join(lines) or "no smartctl output"
+
+
+def _storage_events_text(ev) -> str:
+    if ev is None:
+        return ""
+    kinds = ev.get("kinds") or {}
+    lines = ["%s: %d (%s to %s)" % (k, v.get("count", 0), (v.get("first") or "")[:16], (v.get("last") or "")[:16])
+             for k, v in sorted(kinds.items())]
+    window = ev.get("window") or ["", ""]
+    lines.append("journal %s to %s" % ((window[0] or "?")[:19], (window[1] or "?")[:19]))
+    return "\n".join(lines)
+
+
+def _stuck_text(p) -> str:
+    if p is None:
+        return ""
+    if not p.get("d") and not p.get("z"):
+        return "none"
+    return "\n".join(x for x in ("D: %d %s" % (p["d"], ", ".join(p.get("d_cmds") or [])) if p.get("d") else "",
+                                 "Z: %d %s" % (p["z"], ", ".join(p.get("z_cmds") or [])) if p.get("z") else "") if x)
+
+
 def _host_topics(h):
     """[(topic, [(label, text, field)])]: what the host side panel shows, with the field whose
     source and capture time is printed next to the value."""
@@ -483,7 +520,12 @@ def _host_topics(h):
                 d.get("path") or d.get("name"), _fmt(d.get("available_gib")), _fmt(d.get("maximum_gib")),
                 "" if d.get("schedulable") is not False else ", not schedulable") for d in h.longhorn_disks or []),
              "longhorn_disks"),
-            ("Disk latency ms (max)", _fmt(h.disk_latency_ms), "disk_latency_ms")]),
+            ("Disk latency ms (max)", _fmt(h.disk_latency_ms), "disk_latency_ms"),
+            ("Filesystems", "\n".join("%s: %s%% of %s, inodes %s%% (%s %s)" % (
+                f.get("mount"), _fmt(f.get("use_pct")), f.get("size") or "?", _fmt(f.get("inode_pct")) or "?",
+                f.get("device") or "", f.get("type") or "") for f in h.filesystems or []), "filesystems"),
+            ("SMART (local disks)", _smart_text(h), "smart_disks"),
+            ("Storage path events (journal)", _storage_events_text(h.storage_events), "storage_events")]),
         ("Network", [
             ("Interfaces", "\n".join("%s: MTU %s%s%s%s" % (
                 n["name"], _fmt(n.get("mtu")), ", %s Mb/s" % n["speed_mbps"] if n.get("speed_mbps") else "",
@@ -492,7 +534,12 @@ def _host_topics(h):
                 if (n.get("rx_errors") or 0) + (n.get("tx_errors") or 0) else "") for n in h.nics or []), "nics"),
             ("Bonds", "\n".join("%s: %s of %s active" % (b["name"], b.get("active"), b.get("slaves"))
                                  for b in h.bonds or []), "bonds"),
-            ("MTU summary", mtu_summary(h), "nics")]),
+            ("MTU summary", mtu_summary(h), "nics"),
+            ("Link downs (logs)", "\n".join("%s: %d, last %s" % (i, ev.get("downs", 0), (ev.get("last") or "?")[:19])
+                                              for i, ev in sorted((h.link_flaps or {}).items()))
+             or ("none" if h.link_flaps is not None else ""), "link_flaps"),
+            ("NIC firmware", "\n".join("%s: %s" % (drv, ", ".join("%s (%d)" % kv for kv in sorted(fws.items())))
+                                        for drv, fws in sorted((h.nic_firmware or {}).items())), "nic_firmware")]),
         ("Versions", [("Kernel", h.kernel, "kernel"), ("OS image", h.os_image, "os_image"),
                       ("Kubelet", h.kubelet_version, "kubelet_version"),
                       ("Container runtime", h.container_runtime, "container_runtime"),
@@ -502,7 +549,8 @@ def _host_topics(h):
             ("Clock offset s", _fmt(h.ntp_offset_seconds), "ntp_offset_seconds"),
             ("Kernel log window", " to ".join(x[:19] for x in h.kernel_log_window) if any(h.kernel_log_window) else "",
              "kernel_log_window"),
-            ("Kernel events", events or ("none" if h.kernel_events is not None else ""), "kernel_events")]),
+            ("Kernel events", events or ("none" if h.kernel_events is not None else ""), "kernel_events"),
+            ("Processes in D / Z state", _stuck_text(h.stuck_processes), "stuck_processes")]),
     ]
     return [(t, [r for r in rows if r[1]]) for t, rows in topics]
 

@@ -462,19 +462,25 @@ needs a guest or VM restart.
 | `HOST-CPU-MISMATCH` | CPU model or features differ between hosts | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `HOST-CPU-OVERCOMMIT` | Host vCPU overcommit above the configured ratio | warning | [link](https://kubevirt.io/user-guide/compute/node_overcommit/) |
 | `HOST-DISK-ERRORS` | Disk I/O errors in the kernel log or failing SMART health | warning | [link](https://docs.harvesterhci.io/v1.8/troubleshooting/harvester) |
+| `HOST-DISK-HEALTH` | Local disk wear, bad sectors or temperature from SMART | warning | [link](https://www.smartmontools.org/wiki/FAQ) |
 | `HOST-DISK-SCHEDULER` | I/O scheduler other than none or mq-deadline on flash devices | info | [link](https://docs.kernel.org/block/blk-mq.html) |
+| `HOST-FS-FULL` | Host filesystem almost full | warning | [link](https://docs.harvesterhci.io/v1.8/troubleshooting/harvester) |
 | `HOST-ISCSI-INITIATOR-DUP` | Same iSCSI initiator name on several hosts | critical | [link](https://github.com/open-iscsi/open-iscsi/blob/master/README) |
 | `HOST-ISCSI-PATHS` | iSCSI paths per target differ between hosts or below the minimum | warning | [link](https://github.com/open-iscsi/open-iscsi/blob/master/README) |
 | `HOST-KERNEL-ERRORS` | Hardware errors, lockups or OOM kills in the kernel log | warning | [link](https://docs.harvesterhci.io/v1.8/troubleshooting/harvester) |
 | `HOST-LINK` | Uplink down or at a different speed | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
+| `HOST-LINK-FLAPS` | Network interface link going down repeatedly | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
 | `HOST-MEM-OVERCOMMIT` | Guest memory of running VMs above the host allocatable memory | warning | [link](https://kubevirt.io/user-guide/compute/node_overcommit/) |
 | `HOST-MTU` | Interface MTU differs between hosts or below the cluster network | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
 | `HOST-MULTIPATH-PROFILE` | Multipath settings differ from the storage vendor values | warning | [link](https://support.everpuredata.com/r/linux/recommended-dmmultipath-settings) |
 | `HOST-NIC-ERRORS` | Interface errors or drops above the threshold | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
+| `HOST-NIC-FIRMWARE-SKEW` | NIC firmware differs between hosts | info | [link](https://docs.harvesterhci.io/v1.8/host/) |
 | `HOST-NTP` | Host clock not synchronised | warning | [link](https://chrony-project.org/doc/4.6/chrony.conf.html) |
 | `HOST-NUMA-FIT` | Running VM larger than one NUMA node of its host | warning | [link](https://kubevirt.io/user-guide/compute/numa/) |
 | `HOST-POWER-PROFILE` | CPU power saving favours energy over latency | info | [link](https://docs.kernel.org/admin-guide/pm/cpufreq.html) |
 | `HOST-RESERVED-LOW` | Too little memory reserved for the host system | warning | [link](https://github.com/harvester/harvester/issues/12523) |
+| `HOST-STORAGE-PATH-EVENTS` | Storage path failures or node pressure in the system journal | warning | [link](https://documentation.suse.com/sles/15-SP7/html/SLES-all/cha-multipath.html) |
+| `HOST-STUCK-PROCESSES` | Processes stuck in D state or zombies on a host | warning | [link](https://docs.kernel.org/filesystems/proc.html) |
 | `HOST-SWAP` | Swap enabled on a host | warning | [link](https://kubernetes.io/docs/concepts/cluster-administration/swap-memory-management/) |
 | `HOST-THP-HUGEPAGES` | Huge pages reserved but unused | info | [link](https://docs.kernel.org/admin-guide/mm/transhuge.html) |
 | `HOST-VENDOR-RULES-MISSING` | Storage or kernel OEM files present on some hosts only | warning | [link](https://docs.harvesterhci.io/v1.8/host/) |
