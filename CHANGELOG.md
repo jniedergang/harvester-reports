@@ -33,7 +33,11 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   and host (Node) and shown in the side panels; rules `EVENTS-WARNINGS` (by reason, configuration
   key `events_repeat_warn`) and `PDB-BLOCKS-DRAIN` (KubeVirt migration and Longhorn instance
   manager budgets left out). A bundle holds the events of some namespaces only: the Collection
-  tab names them, and the VMs of the others are "not read", not "no event".
+  tab names them, and the VMs of the others are "not read", not "no event"; without any events
+  file `EVENTS-WARNINGS` is not evaluable. The Collection tab also names the namespaces whose
+  PodDisruptionBudgets were read (a bundle omits empty lists: a namespace it collected has none
+  unless `bundleGenerationError.log` says listing them failed); `PDB-BLOCKS-DRAIN` is not evaluable
+  when a VM namespace is not among them or a budget has no status.
 - New kinds read (read-only, added to the role of `access create`, to
   `examples/rbac-readonly.yaml` and to `access check`): `events` (core group only: the
   `events.k8s.io` copies of the same objects are not read) and `poddisruptionbudgets.policy`.
@@ -41,8 +45,8 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   not evaluable.
 - JSON: hosts gain `storage_events`, `link_flaps`, `nic_firmware`, `filesystems`, `smart_disks`,
   `smart_unreadable`, `smart_san`, `stuck_processes` and `warning_events`; VMs gain
-  `warning_events`; the cluster gains `warning_events`, `event_namespaces` and `pdbs` (additive: a
-  report written before 0.9.0 loads with them unknown).
+  `warning_events`; the cluster gains `warning_events`, `event_namespaces`, `pdbs` and
+  `pdb_namespaces` (additive: a report written before 0.9.0 loads with them unknown).
 
 ### Changed
 

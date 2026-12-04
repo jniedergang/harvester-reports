@@ -38,6 +38,10 @@ STAMP_RE = re.compile(r"(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)Z")
 # metadata.yaml at the root of a bundle (support bundle kit): bundlecreatedat: "2026-03-17T13:56:01Z"
 METADATA = "metadata.yaml"
 CREATED_RE = re.compile(r"^bundle_?created_?at:\s*[\"']?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", re.I | re.M)
+# bundleGenerationError.log next to yamls/: one line per list the bundle could not read, for example
+# "Failed to get /apis/policy/v1/namespaces/<ns>/poddisruptionbudgets: <reason>"
+GENERATION_ERRORS = "bundleGenerationError.log"
+PDB_ERROR_RE = re.compile(r"/apis/policy/v1(?:beta1)?/namespaces/([^/\s:]+)/poddisruptionbudgets\b")
 # metadata, spec and status keys kept from a virt-launcher pod (see slim_launcher_pod)
 # metadata.managedFields of a list item in block style: about half of the lines of a bundle file,
 # never used; removed before parsing to halve the YAML load time
@@ -126,7 +130,28 @@ def _metadata_time(yamls: str):
     return m.group(1) + "Z" if m else None
 
 
-def _load_dir(root: str, groups=None, stamp_source=None) -> Snapshot:
+def _collected_namespaces(names):
+    """Namespaces with at least one file under yamls/namespaced/<ns>/ (paths with "/" separators)."""
+    out = set()
+    for member in names:
+        path = "/" + member
+        if "/yamls/namespaced/" in path:
+            parts = path.split("/yamls/namespaced/", 1)[1].split("/")
+            if len(parts) > 1 and parts[0] and parts[-1]:
+                out.add(parts[0])
+    return out
+
+
+def _pdb_unreadable(yamls: str):
+    """Namespaces whose PodDisruptionBudgets the bundle failed to list (bundleGenerationError.log)."""
+    try:
+        with open(os.path.join(os.path.dirname(yamls), GENERATION_ERRORS), encoding="utf-8", errors="replace") as fh:
+            return set(PDB_ERROR_RE.findall(fh.read(16 * 1024 * 1024)))
+    except OSError:
+        return set()
+
+
+def _load_dir(root: str, groups=None, stamp_source=None, namespaces=None) -> Snapshot:
     try:
         import yaml
     except ImportError:
@@ -139,6 +164,11 @@ def _load_dir(root: str, groups=None, stamp_source=None) -> Snapshot:
     snap.collected_at = _collected_at(stamp_source or yamls) or _metadata_time(yamls)
     seen_groups = set(groups or ())
     snap.event_namespaces = set()
+    pdb_files = set()
+    if namespaces is None:
+        namespaces = _collected_namespaces(
+            os.path.relpath(os.path.join(d, f), os.path.dirname(yamls)).replace(os.sep, "/")
+            for d, _, fs in os.walk(os.path.join(yamls, "namespaced")) for f in fs)
     for dirpath, _, files in os.walk(yamls):
         rel = os.path.relpath(dirpath, yamls)
         if rel != ".":
@@ -171,11 +201,18 @@ def _load_dir(root: str, groups=None, stamp_source=None) -> Snapshot:
                     snap.event_namespaces.add(parts[1])
             elif kind == "PodDisruptionBudget":
                 items = [slim_pdb(x) for x in items]
+                parts = os.path.relpath(path, yamls).split(os.sep)
+                if parts[0] == "namespaced" and len(parts) > 1:
+                    pdb_files.add(parts[1])
             snap.add(kind, items)
     # a bundle omits empty lists: a kind whose API group was collected but has no file has no object
     for (_, group), kind in FILES.items():
         if group in seen_groups and kind not in snap.collected and kind not in {e.get("kind") for e in snap.errors}:
             snap.collected.add(kind)
+    if "PodDisruptionBudget" in snap.collected:
+        # a bundle omits empty lists: a namespace it collected (its directory holds files) without
+        # a poddisruptionbudgets file has none, unless the bundle logged that it failed to list them
+        snap.pdb_namespaces = pdb_files | (set(namespaces) - _pdb_unreadable(yamls))
     return snap
 
 
@@ -203,10 +240,10 @@ def load_bundle(path: str, host_files: bool = True) -> Snapshot:
                 for member in names:
                     if (("/yamls/" in "/" + member and member.endswith(".yaml")
                             and os.path.basename(member) in FILE_NAMES)
-                            or (os.path.basename(member) == METADATA and member.count("/") <= 1)):
+                            or (os.path.basename(member) in (METADATA, GENERATION_ERRORS) and member.count("/") <= 1)):
                         zf.extract(member, tmp)
             stamp = next((n for n in names if STAMP_RE.search(n)), None) or os.path.basename(path)
-            snap = _load_dir(tmp, groups=_zip_groups(names), stamp_source=stamp)
+            snap = _load_dir(tmp, groups=_zip_groups(names), stamp_source=stamp, namespaces=_collected_namespaces(names))
     else:
         snap = _load_dir(path)
     if host_files:

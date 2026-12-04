@@ -260,6 +260,7 @@ class ClusterFacts:
     warning_events: Optional[List[dict]] = None
     event_namespaces: Optional[List[str]] = None
     pdbs: Optional[List[dict]] = None
+    pdb_namespaces: Optional[List[str]] = None  # those whose PDBs were read (None: all, a live read)
 
 
 def _os_family(vm: dict, vmi: dict) -> Tuple[str, str]:
@@ -493,6 +494,7 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
         c.event_namespaces = None if snap.event_namespaces is None else sorted(snap.event_namespaces)
     if "PodDisruptionBudget" in snap.collected:
         c.pdbs = [_pdb(p) for p in snap.objects.get("PodDisruptionBudget", [])]
+        c.pdb_namespaces = None if snap.pdb_namespaces is None else sorted(snap.pdb_namespaces)
     for s in snap.objects.get("LonghornSetting", []):
         if s["metadata"]["name"] in LONGHORN_SETTINGS_KEPT:
             c.longhorn_settings[s["metadata"]["name"]] = str(s.get("value") if s.get("value") is not None else "")

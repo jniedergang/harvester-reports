@@ -16,7 +16,8 @@ LONGHORN_DRAIN = "https://longhorn.io/docs/1.9.0/maintenance/maintenance/"
 
 def _events_warnings(vms, cluster, cfg):
     events = cluster.warning_events
-    if events is None:
+    if events is None or cluster.event_namespaces == []:
+        # not read, or a bundle without any events file: unknown, never "no warning"
         return [], counts(n=1)
     if not events:
         return [], counts(p=1)
@@ -56,13 +57,18 @@ def _pdb_blocks_drain(vms, cluster, cfg):
     pdbs = cluster.pdbs
     if pdbs is None:
         return [], counts(n=1)
-    findings, expected, ok = [], 0, 0
+    # a bundle holds the budgets of the namespaces it collected only: a VM namespace not among them
+    # leaves the drain of its VMs' nodes unknown (cluster.pdb_namespaces None: a live read, all)
+    read = None if cluster.pdb_namespaces is None else set(cluster.pdb_namespaces)
+    unread = sorted({vm.namespace for vm in vms} - read) if read is not None else []
+    findings, unknown = [], 0
     for p in sorted(pdbs, key=lambda x: (x.get("namespace", ""), x.get("name", ""))):
-        if p.get("disruptions_allowed") is None or p.get("disruptions_allowed") > 0 or not p.get("expected_pods"):
-            ok += 1
-            continue
         if expected_pdb(p):
-            expected += 1
+            continue
+        if p.get("disruptions_allowed") is None or p.get("expected_pods") is None:
+            unknown += 1  # no status yet (or not read): whether it blocks a drain is unknown
+            continue
+        if p["disruptions_allowed"] > 0 or not p["expected_pods"]:
             continue
         budget = ("minAvailable %s" % p["min_available"] if p.get("min_available") is not None
                   else "maxUnavailable %s" % p.get("max_unavailable"))
@@ -71,7 +77,8 @@ def _pdb_blocks_drain(vms, cluster, cfg):
                                 "%s with %s of %s pod(s) healthy: no disruption allowed, draining a node that runs one "
                                 "of its pods waits (selector %s)" % (budget, p.get("current_healthy"),
                                                                       p.get("expected_pods"), selector)))
-    return findings, counts(f=len(findings), p=(1 if not findings else 0))
+    gap = 1 if unread or unknown else 0
+    return findings, counts(f=len(findings), n=gap, p=(1 if not findings and not gap else 0))
 
 
 EVENTS_RULES = [
@@ -80,7 +87,8 @@ EVENTS_RULES = [
          "ready...) aggregated by reason, with the object most concerned. Events live about an hour unless they "
          "repeat: they show what is failing now. A reason whose event repeated events_repeat_warn times (10) or more "
          "is a warning. The events of a VM, its virt-launcher pod and volumes, and of a node, are shown in their side "
-         "panel. A support bundle holds the events of some namespaces only (the Collection tab lists them).",
+         "panel. A support bundle holds the events of some namespaces only (the Collection tab lists them); without any "
+         "events file the rule is not evaluable.",
          "Read the events of the object (`kubectl describe`), fix the cause named by the reason (storage, network, "
          "scheduling), then check that the event stops repeating.",
          False, [K8S_EVENTS], check_fleet=_events_warnings),
@@ -89,7 +97,9 @@ EVENTS_RULES = [
          "the replicas) makes a drain of any node running one of its pods wait forever: maintenance mode and "
          "upgrades stall on that node. Expected budgets are left out: those KubeVirt creates for a VM during its "
          "live migration (owned by the VMI, named kubevirt-disruption-budget-*), and Longhorn's instance manager "
-         "budgets, which Longhorn removes itself during a drain according to its node drain policy.",
+         "budgets, which Longhorn removes itself during a drain according to its node drain policy. Not evaluable when "
+         "the PodDisruptionBudgets of a VM namespace were not read (the Collection tab lists the namespaces read from a "
+         "support bundle) or a budget has no status yet.",
          "Scale the workload so that at least one disruption is allowed, relax minAvailable or maxUnavailable, or "
          "move the single replica off the node before the maintenance.",
          False, [K8S_PDB, K8S_DRAIN, KV_MIGRATION_PDB, LONGHORN_DRAIN], check_fleet=_pdb_blocks_drain),

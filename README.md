@@ -382,7 +382,10 @@ its VM when it concerns the VM, its VMI, its virt-launcher pod or the volume cla
 of one of its disks, and to its host when it concerns the Node: the VM and host side panels list
 them under "Recent warnings". A support bundle holds the events of some namespaces only (the
 Collection tab names them): a VM of another namespace shows that its events were not read, never
-"no event".
+"no event", and a bundle without any events file leaves `EVENTS-WARNINGS` not evaluable. The
+Collection tab also names the namespaces whose PodDisruptionBudgets were read: a bundle omits
+empty lists, so a namespace it collected without a `poddisruptionbudgets.yaml` has none, unless its
+`bundleGenerationError.log` says listing them failed.
 
 - `EVENTS-WARNINGS` (cluster) aggregates the events by reason (FailedMigration,
   FailedAttachVolume, FailedMount, Evicted, NodeNotReady...), one finding per reason with the most
@@ -393,7 +396,9 @@ Collection tab names them): a VM of another namespace shows that its events were
   waits forever. Two kinds are expected and left out: the budgets KubeVirt creates for a VM during
   its live migration (owned by the VirtualMachineInstance, named `kubevirt-disruption-budget-*`),
   and Longhorn's instance manager budgets (`longhorn-system/instance-manager-*`), which Longhorn
-  removes itself during a drain according to its node drain policy.
+  removes itself during a drain according to its node drain policy. It is not evaluable when the
+  budgets of a VM namespace were not read, or when a budget has no status yet (a blocking budget
+  that was read is still reported).
 
 Both kinds are read-only additions to the role of `access create` and to
 `examples/rbac-readonly.yaml` (get and list on `events` in the core group, never on the

@@ -814,6 +814,11 @@ def _collection_block(c, vm_items) -> str:
         out.append("<p class='note'>Warning events in the support bundle: %s (a bundle holds the events of some "
                    "namespaces only; the VMs of the others show no event data).</p>"
                    % (", ".join("<code>%s</code>" % e(ns) for ns in f.event_namespaces) or "no namespace"))
+    if f.pdb_namespaces is not None:
+        out.append("<p class='note'>PodDisruptionBudgets in the support bundle: read in %d namespace(s), %s (a namespace "
+                   "the bundle did not collect, or failed to list, is unknown: PDB-BLOCKS-DRAIN is then not "
+                   "evaluable).</p>" % (len(f.pdb_namespaces), ", ".join("<code>%s</code>" % e(ns)
+                                                                        for ns in f.pdb_namespaces) or "none"))
     hosts = c.cluster.hosts
     if hosts:
         out.append("<h3>Host data sources</h3>")

@@ -93,6 +93,9 @@ class Snapshot:
     # 0.9.0: namespaces whose events a bundle holds (a bundle collects the events of some
     # namespaces only); None for a live read, where every namespace's events are listed
     event_namespaces: Optional[Set[str]] = None
+    # namespaces whose PodDisruptionBudgets a bundle holds (read, or collected with none); None for
+    # a live read, where every namespace's budgets are listed
+    pdb_namespaces: Optional[Set[str]] = None
 
     def add(self, kind: str, items: List[dict]) -> None:
         self.objects.setdefault(kind, []).extend(items)

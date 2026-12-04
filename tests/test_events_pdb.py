@@ -168,3 +168,71 @@ def test_rules_not_evaluable_without_the_kinds_and_pass_when_empty():
           "disruptions_allowed": 0, "expected_pods": 1}
     assert RULES["PDB-BLOCKS-DRAIN"].check_fleet([], ClusterFacts(pdbs=[lh]), CFG) == ([], {"pass": 1, "finding": 0,
                                                                                           "na": 0})
+
+
+def test_events_warnings_not_evaluable_when_the_bundle_holds_no_events_file():
+    assert RULES["EVENTS-WARNINGS"].check_fleet([], ClusterFacts(warning_events=[], event_namespaces=[]), CFG) == (
+        [], {"pass": 0, "finding": 0, "na": 1})
+    # a live read lists every namespace's events: empty is a pass
+    assert RULES["EVENTS-WARNINGS"].check_fleet([], ClusterFacts(warning_events=[], event_namespaces=None), CFG)[1][
+        "pass"] == 1
+
+
+def test_bundle_without_any_events_file_makes_events_warnings_not_evaluable(bundle):
+    ns = os.path.join(bundle, "yamls", "namespaced")
+    for sub in ("demo/v1", "demo/events.k8s.io/v1", "default/v1"):
+        path = os.path.join(ns, sub, "events.yaml")
+        if os.path.exists(path):
+            os.remove(path)
+    c = audit(bundle=bundle, cluster_name="demo").clusters[0]
+    assert c.cluster.event_namespaces == [] and c.counts["EVENTS-WARNINGS"] == {"pass": 0, "finding": 0, "na": 1}
+
+
+def _pdb_facts(pdbs, namespaces):
+    from harvester_reports.model import _pdb
+    return ClusterFacts(pdbs=[_pdb(p) for p in pdbs], pdb_namespaces=namespaces)
+
+
+def test_pdb_blocks_drain_not_evaluable_when_a_vm_namespace_was_not_read():
+    vms = [VMRecord(namespace="demo", name="vm1"), VMRecord(namespace="other", name="vm2")]
+    fine = pdb("web", allowed=1, expected=3)
+    assert RULES["PDB-BLOCKS-DRAIN"].check_fleet(vms, _pdb_facts([fine], ["demo"]), CFG) == (
+        [], {"pass": 0, "finding": 0, "na": 1})
+    assert RULES["PDB-BLOCKS-DRAIN"].check_fleet(vms, _pdb_facts([fine], ["demo", "other"]), CFG) == (
+        [], {"pass": 1, "finding": 0, "na": 0})
+    # a live read lists every namespace (None)
+    assert RULES["PDB-BLOCKS-DRAIN"].check_fleet(vms, _pdb_facts([fine], None), CFG)[1]["pass"] == 1
+    # a blocking budget read is reported even when another namespace is unknown
+    found, c = RULES["PDB-BLOCKS-DRAIN"].check_fleet(vms, _pdb_facts([pdb("single-db")], ["demo"]), CFG)
+    assert [f.target for f in found] == ["pdb/demo/single-db"] and c == {"pass": 0, "finding": 1, "na": 1}
+
+
+def test_pdb_without_status_is_not_evaluable_not_ok():
+    no_status = pdb("db")
+    del no_status["status"]
+    vms = [VMRecord(namespace="demo", name="vm1")]
+    assert RULES["PDB-BLOCKS-DRAIN"].check_fleet(vms, _pdb_facts([no_status], ["demo"]), CFG) == (
+        [], {"pass": 0, "finding": 0, "na": 1})
+
+
+def test_bundle_records_the_namespaces_whose_pdbs_were_read(bundle):
+    # a bundle omits empty lists: a namespace collected (its directory is there) without a
+    # poddisruptionbudgets file has none; a listing error of the bundle makes it unknown
+    c = audit(bundle=bundle, cluster_name="demo").clusters[0]
+    assert {"demo", "longhorn-system", "default"} <= set(c.cluster.pdb_namespaces)
+    html = render_html(audit(bundle=bundle, cluster_name="demo"))
+    assert "PodDisruptionBudgets in the support bundle:" in html
+    os.remove(os.path.join(bundle, "yamls", "namespaced", "demo", "policy", "v1", "poddisruptionbudgets.yaml"))
+    with open(os.path.join(bundle, "bundleGenerationError.log"), "w") as fh:
+        fh.write("Failed to get /apis/policy/v1/namespaces/demo/poddisruptionbudgets: the server has asked for the "
+                 "client to provide credentials\n")
+    c = audit(bundle=bundle, cluster_name="demo").clusters[0]
+    assert "demo" not in c.cluster.pdb_namespaces and "longhorn-system" in c.cluster.pdb_namespaces
+    assert c.counts["PDB-BLOCKS-DRAIN"] == {"pass": 0, "finding": 0, "na": 1}
+
+
+def test_zipped_bundle_records_the_pdb_namespaces(bundle, tmp_path):
+    archive = shutil.make_archive(str(tmp_path / "zipped" / os.path.basename(bundle)), "zip",
+                                  os.path.dirname(bundle), os.path.basename(bundle))
+    c = audit(bundle=archive, cluster_name="demo").clusters[0]
+    assert {"demo", "longhorn-system", "default"} <= set(c.cluster.pdb_namespaces)
