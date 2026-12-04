@@ -20,6 +20,8 @@ KV_NUMA = "https://kubevirt.io/user-guide/compute/numa/"
 KV_HW = "https://kubevirt.io/user-guide/compute/virtual_hardware/"
 K8S_RESERVED = "https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/"
 GKE_RESERVED = "https://cloud.google.com/kubernetes-engine/docs/concepts/plan-node-sizes#memory_reservations"
+HV_MEM_RESERVE_ISSUE = "https://github.com/harvester/harvester/issues/12523"
+HV_NODE_FREEZE_ISSUE = "https://github.com/harvester/harvester/issues/12269"
 K8S_SWAP = "https://kubernetes.io/docs/concepts/cluster-administration/swap-memory-management/"
 LONGHORN_SETTINGS = "https://longhorn.io/docs/1.9.0/references/settings/"
 OPEN_ISCSI = "https://github.com/open-iscsi/open-iscsi/blob/master/README"
@@ -824,10 +826,15 @@ HOST_RULES = [
           "kubelet itself. Below the kube-reserved memory managed Kubernetes services size by tiers (GKE, AKS: "
           "25 % of the first 4 GiB, 20 % of the next 4, 10 % of the next 8, 6 % of the next 112, 2 % above "
           "128 GiB, about 27 GiB for 1 TiB) a busy host has no margin: the management plane competes with the "
-          "VMs (a management cluster OOM came from this).",
-          "Set system-reserved and kube-reserved memory (and eviction thresholds) for the host size in the RKE2 "
-          "kubelet arguments, then restart the kubelet node by node.",
-          [K8S_RESERVED, GKE_RESERVED, HV_HOST], _reserved_low, restart=True),
+          "VMs (a management cluster OOM came from this). This is Harvester's default, not a local misconfiguration: "
+          "the installer reserves CPU only (system-reserved / kube-reserved cpu) and leaves the kubelet memory "
+          "eviction at 100Mi, so allocatable memory equals capacity; see harvester/harvester#12523 and #12269.",
+          "Lower the memory overcommit ratio (Harvester overcommit-config setting, applied live) while the "
+          "upstream issue is open. Reserving memory by hand (system-reserved and kube-reserved memory and an "
+          "eviction threshold in an extra RKE2 config file, then a kubelet restart node by node) is outside the "
+          "tested defaults: check it with SUSE support first.",
+          [HV_MEM_RESERVE_ISSUE, HV_NODE_FREEZE_ISSUE, K8S_RESERVED, GKE_RESERVED, HV_HOST], _reserved_low,
+          restart=True),
     _rule("HOST-NUMA-FIT", "Running VM larger than one NUMA node of its host", "warning",
           "A VM with more vCPUs or memory than one NUMA node, without a guest NUMA topology, spreads over nodes: "
           "remote memory access slows it, a frequent cause of unexplained VM slowness on large hosts.",

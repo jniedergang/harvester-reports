@@ -311,7 +311,9 @@ node-exporter series); a host out of a rule's scope (no iSCSI, no SAN, no runnin
 node without the `kubevirt.io/schedulable=true` label for `HOST-CPU-MISMATCH`) passes. A host of
 the bundle that matches no node of the cluster (removed or renamed since the capture) is shown,
 but left out of the rules that compare hosts (not evaluable there).
-`HOST-RESERVED-LOW` compares capacity minus allocatable memory with the kube-reserved memory that
+`HOST-RESERVED-LOW` reports Harvester's default rather than a local mistake: the installer reserves
+CPU only, so allocatable memory equals capacity (harvester/harvester#12523, #12269); its fix
+recommends lowering memory overcommit first. It compares capacity minus allocatable memory with the kube-reserved memory that
 managed Kubernetes services size by tiers ([GKE](https://cloud.google.com/kubernetes-engine/docs/concepts/plan-node-sizes#memory_reservations),
 AKS): 25 % of the first 4 GiB, 20 % of the next 4 GiB, 10 % of the next 8 GiB, 6 % of the next
 112 GiB and 2 % above 128 GiB (about 27 GiB for 1 TiB; `host_reserved_tiers`,
@@ -472,7 +474,7 @@ needs a guest or VM restart.
 | `HOST-NTP` | Host clock not synchronised | warning | [link](https://chrony-project.org/doc/4.6/chrony.conf.html) |
 | `HOST-NUMA-FIT` | Running VM larger than one NUMA node of its host | warning | [link](https://kubevirt.io/user-guide/compute/numa/) |
 | `HOST-POWER-PROFILE` | CPU power saving favours energy over latency | info | [link](https://docs.kernel.org/admin-guide/pm/cpufreq.html) |
-| `HOST-RESERVED-LOW` | Too little memory reserved for the host system | warning | [link](https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/) |
+| `HOST-RESERVED-LOW` | Too little memory reserved for the host system | warning | [link](https://github.com/harvester/harvester/issues/12523) |
 | `HOST-SWAP` | Swap enabled on a host | warning | [link](https://kubernetes.io/docs/concepts/cluster-administration/swap-memory-management/) |
 | `HOST-THP-HUGEPAGES` | Huge pages reserved but unused | info | [link](https://docs.kernel.org/admin-guide/mm/transhuge.html) |
 | `HOST-VENDOR-RULES-MISSING` | Storage or kernel OEM files present on some hosts only | warning | [link](https://docs.harvesterhci.io/v1.8/host/) |

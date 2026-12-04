@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
 changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
 
+## [0.8.1] - unreleased
+
+### Changed
+
+- `HOST-RESERVED-LOW` says the missing memory reservation is Harvester's default (the installer
+  reserves CPU only, allocatable memory equals capacity), links harvester/harvester#12523 and
+  #12269, and recommends lowering memory overcommit first; reserving memory by hand is to be checked
+  with SUSE support.
+
 ## [0.8.0] - 2026-12-03
 
 ### Added
