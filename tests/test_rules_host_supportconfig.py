@@ -154,3 +154,12 @@ def test_disk_health_nvme_spare_below_threshold_and_raid_logical_volumes_only():
     assert got["spare"] == ("critical", "nvme0n1 (NVME DEMO, serial N1) available spare 5% below its threshold 10%")
     assert "spare-ok" not in got and "raid" not in got
     assert counts == {"pass": 1, "finding": 1, "na": 1}
+
+
+def test_storage_events_logged_after_the_bundle_time_are_not_in_the_future():
+    # the supportconfig of a node runs after the bundle's start time: its journal can end later
+    ev = events(window_end="2026-11-26T07:25:00Z", day="2026-11-26T07:20:00Z", path_down=2)
+    ev["window"][0] = "2026-11-26T03:00:00Z"
+    got, _ = run("HOST-STORAGE-PATH-EVENTS", [host("a", storage_events=ev, sources=captured("2026-11-26T07:07:50Z"))])
+    assert "0 day(s) before the capture" in got["a"][1] and "-1 day" not in got["a"][1]
+    assert "journal 2026-11-26 to 2026-11-26 (4 hours)" in got["a"][1]

@@ -849,8 +849,9 @@ def _storage_events(vms, cluster, cfg):
         cutoff = capture - datetime.timedelta(days=recent_days) if capture else None
 
         def age(ts):
+            # a node's supportconfig runs after the bundle's start time: a later line is 0 days old
             t = _utc_time(ts)
-            return (capture - t).days if capture and t else None
+            return int(max(0, (capture - t).total_seconds()) // 86400) if capture and t else None
 
         def recent(kind):
             days = (kinds.get(kind) or {}).get("days") or {}
@@ -891,10 +892,10 @@ def _storage_events(vms, cluster, cfg):
         if busiest:
             parts.append("busiest day %s (%s events)" % (busiest[0], _n(busiest[1])))
         if window and window[0]:
-            span = (_utc_time(window[1]) - _utc_time(window[0])).days if _utc_time(window[0]) and _utc_time(window[1]) \
-                else None
-            parts.append("journal %s to %s%s" % (_day(window[0]), _day(window[1]),
-                                                 " (%d days)" % span if span is not None else ""))
+            start, stop = _utc_time(window[0]), _utc_time(window[1])
+            hours = int((stop - start).total_seconds() // 3600) if start and stop else None
+            span = "" if hours is None else (" (%d hours)" % hours if hours < 48 else " (%d days)" % (hours // 24))
+            parts.append("journal %s to %s%s" % (_day(window[0]), _day(window[1]), span))
         detail = "; ".join(parts)
         if lost and lost_recent:
             return ("finding", detail, "critical")
