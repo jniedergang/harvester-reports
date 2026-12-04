@@ -73,7 +73,8 @@ def test_rbac_role_and_access_check_cover_events_and_pdbs():
     rules = readonly_manifests()[1]["rules"]
     assert {"apiGroups": [""], "resources": ["nodes", "persistentvolumeclaims", "pods", "events"],
             "verbs": ["get", "list"]} in rules
-    assert {"apiGroups": ["events.k8s.io"], "resources": ["events"], "verbs": ["get", "list"]} in rules
+    # events.k8s.io is never read (the core copies are): not granted
+    assert not any("events.k8s.io" in r["apiGroups"] for r in rules)
     assert {"apiGroups": ["policy"], "resources": ["poddisruptionbudgets"], "verbs": ["get", "list"]} in rules
     resources = [i[1] for i in check_items(False, [])]
     assert "events" in resources and "poddisruptionbudgets.policy" in resources

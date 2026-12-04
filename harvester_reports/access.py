@@ -61,7 +61,6 @@ def readonly_manifests(namespace: str = "default") -> List[dict]:
                                    "kubevirts"]),
             rule(["subresources.kubevirt.io"], ["virtualmachineinstances/guestosinfo"], ["get"]),
             rule([""], ["nodes", "persistentvolumeclaims", "pods", "events"]),
-            rule(["events.k8s.io"], ["events"]),
             rule(["policy"], ["poddisruptionbudgets"]),
             rule(["storage.k8s.io"], ["storageclasses"]),
             rule(["k8s.cni.cncf.io"], ["network-attachment-definitions"]),

@@ -26,9 +26,6 @@ rules:
   # events: only type=Warning ones are listed, reduced to reason, object, count, times and message
   resources: [nodes, persistentvolumeclaims, pods, events]
   verbs: [get, list]
-- apiGroups: ["events.k8s.io"]
-  resources: [events]
-  verbs: [get, list]
 - apiGroups: ["policy"]
   resources: [poddisruptionbudgets]
   verbs: [get, list]

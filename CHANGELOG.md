@@ -35,9 +35,10 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   manager budgets left out). A bundle holds the events of some namespaces only: the Collection
   tab names them, and the VMs of the others are "not read", not "no event".
 - New kinds read (read-only, added to the role of `access create`, to
-  `examples/rbac-readonly.yaml` and to `access check`): `events` (core and `events.k8s.io`) and
-  `poddisruptionbudgets.policy`. Re-run `access create` (or re-apply the example) to grant them;
-  without them the two rules are not evaluable.
+  `examples/rbac-readonly.yaml` and to `access check`): `events` (core group only: the
+  `events.k8s.io` copies of the same objects are not read) and `poddisruptionbudgets.policy`.
+  Re-run `access create` (or re-apply the example) to grant them; without them the two rules are
+  not evaluable.
 - JSON: hosts gain `storage_events`, `link_flaps`, `nic_firmware`, `filesystems`, `smart_disks`,
   `smart_unreadable`, `smart_san`, `stuck_processes` and `warning_events`; VMs gain
   `warning_events`; the cluster gains `warning_events`, `event_namespaces` and `pdbs` (additive: a

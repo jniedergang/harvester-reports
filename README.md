@@ -396,9 +396,10 @@ Collection tab names them): a VM of another namespace shows that its events were
   removes itself during a drain according to its node drain policy.
 
 Both kinds are read-only additions to the role of `access create` and to
-`examples/rbac-readonly.yaml` (get and list on `events` in the core and `events.k8s.io` groups,
-and on `poddisruptionbudgets` in `policy`). Re-run `access create` (or re-apply the example) to
-grant them; `access check` tests them; without them both rules are not evaluable.
+`examples/rbac-readonly.yaml` (get and list on `events` in the core group, never on the
+`events.k8s.io` copies, and on `poddisruptionbudgets` in `policy`). Re-run `access create` (or
+re-apply the example) to grant them; `access check` tests them; without them both rules are not
+evaluable.
 
 ## Optional inputs
 
