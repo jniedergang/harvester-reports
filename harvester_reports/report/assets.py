@@ -254,6 +254,9 @@ var ul=el('ul');fs.forEach(function(f){var rid=f.tb.id.slice(5),link=el('button'
 link.addEventListener('click',function(){go({tab:'findings',vm:null,rule:rid});});
 var li=el('li',{},[el('span',{cls:s,text:s.toUpperCase()}),' ',link,' '+f.tb.rows[0].cells[1].textContent]);
 if(f.detail)li.appendChild(el('div',{cls:'det',text:f.detail}));if(fx){var p=fx.cloneNode(true);p.className='fix';li.appendChild(p);}ul.appendChild(li);});panel.appendChild(ul);});
+panel.appendChild(el('h3',{text:'Recent warnings'+(v.ev?' ('+v.ev.length+')':'')}));
+if(!v.ev||!v.ev.length)panel.appendChild(el('p',{cls:'note',text:v.ev?'No Warning event.':'Events not read for this namespace.'}));
+else{var eu=el('ul');v.ev.forEach(function(x){eu.appendChild(el('li',{},[el('b',{text:x[0]}),' x'+x[1]+(x[2]?', last '+x[2]:'')+' on '+x[3],el('div',{cls:'det',text:x[4]})]));});panel.appendChild(eu);}
 panel.appendChild(el('h3',{text:'Guest drivers'}));
 if(v.d.length){var tb=el('tbody');v.d.forEach(function(x){tb.appendChild(el('tr',{},x.map(function(c){return el('td',{text:c});})));});
 panel.appendChild(el('table',{},[el('thead',{},[el('tr',{},['driver','version','date','source','signature'].map(function(h){return el('th',{text:h});}))]),tb]));}

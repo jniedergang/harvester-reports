@@ -6,7 +6,7 @@ import zipfile
 
 from harvester_reports.config import YAML_REQUIRED
 from harvester_reports.errors import SourceError, make_error, read_error_reason
-from harvester_reports.snapshot import Snapshot, slim_launcher_pod
+from harvester_reports.snapshot import Snapshot, slim_event, slim_launcher_pod, slim_pdb
 
 # (file name in a bundle, api group directory) -> kind
 FILES = {
@@ -29,6 +29,9 @@ FILES = {
     # 0.8.0: host analysis
     ("nodes.yaml", "longhorn.io"): "LonghornNode",
     ("vlanstatuses.yaml", "network.harvesterhci.io"): "VlanStatus",
+    # 0.9.0: core v1 events (the events.k8s.io copies of the same objects are not read) and PDBs
+    ("events.yaml", "v1"): "Event",
+    ("poddisruptionbudgets.yaml", "policy"): "PodDisruptionBudget",
 }
 FILE_NAMES = {name for name, _ in FILES}
 STAMP_RE = re.compile(r"(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)Z")
@@ -135,6 +138,7 @@ def _load_dir(root: str, groups=None, stamp_source=None) -> Snapshot:
         raise SourceError("no yamls/ directory found in the bundle", code="bundle_no_yamls")
     snap.collected_at = _collected_at(stamp_source or yamls) or _metadata_time(yamls)
     seen_groups = set(groups or ())
+    snap.event_namespaces = set()
     for dirpath, _, files in os.walk(yamls):
         rel = os.path.relpath(dirpath, yamls)
         if rel != ".":
@@ -160,6 +164,13 @@ def _load_dir(root: str, groups=None, stamp_source=None) -> Snapshot:
                 snap.errors.append(make_error("bundle_file_unreadable", "cannot read %s: %s" % (relf, read_error_reason(exc)),
                                               kind=kind, target=relf))
                 continue
+            if kind == "Event":
+                items = [slim_event(x) for x in items if x.get("type") == "Warning"]
+                parts = os.path.relpath(path, yamls).split(os.sep)
+                if parts[0] == "namespaced" and len(parts) > 1:
+                    snap.event_namespaces.add(parts[1])
+            elif kind == "PodDisruptionBudget":
+                items = [slim_pdb(x) for x in items]
             snap.add(kind, items)
     # a bundle omits empty lists: a kind whose API group was collected but has no file has no object
     for (_, group), kind in FILES.items():

@@ -23,7 +23,14 @@ rules:
 - apiGroups: [""]
   # pods: listed only with the label selector kubevirt.io=virt-launcher, and only their scheduling
   # fields are kept (RBAC cannot restrict a list by label: see the README least-privilege note)
-  resources: [nodes, persistentvolumeclaims, pods]
+  # events: only type=Warning ones are listed, reduced to reason, object, count, times and message
+  resources: [nodes, persistentvolumeclaims, pods, events]
+  verbs: [get, list]
+- apiGroups: ["events.k8s.io"]
+  resources: [events]
+  verbs: [get, list]
+- apiGroups: ["policy"]
+  resources: [poddisruptionbudgets]
   verbs: [get, list]
 - apiGroups: ["storage.k8s.io"]
   resources: [storageclasses]

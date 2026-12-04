@@ -456,6 +456,7 @@ needs a guest or VM restart.
 | `DRIVER-MIX` | Mixed guest driver versions | info | [link](https://github.com/SUSE/vmdp/releases) |
 | `DRIVER-NOT-WHQL` | VMDP driver not WHQL signed | info | [link](https://www.suse.com/download/suse-vmdp/) |
 | `DRIVER-OUTDATED` | Guest driver older than the latest known release | info | [link](https://github.com/SUSE/vmdp/releases) |
+| `EVENTS-WARNINGS` | Kubernetes Warning events | info | [link](https://kubernetes.io/docs/reference/kubernetes-api/cluster-resources/event-v1/) |
 | `EVICTION-STRATEGY-NONE` | VM shut down instead of migrated during node maintenance | warning | [link](https://kubevirt.io/user-guide/cluster_admin/node_maintenance/) |
 | `HOST-BOND-DEGRADED` | Bond with inactive members | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
 | `HOST-CLOCKSOURCE` | Host clocksource is not tsc | warning | [link](https://docs.kernel.org/timers/timekeeping.html) |
@@ -505,6 +506,7 @@ needs a guest or VM restart.
 | `NODE-HYGIENE` | Node state differences | info | [link](https://docs.harvesterhci.io/v1.8/host/) |
 | `NODE-OVERCOMMIT` | Host overcommit above thresholds | info | |
 | `PANIC-DEVICE` | Hyper-V panic device on a Windows VM | warning | [link](https://www.qemu.org/docs/master/system/i386/hyperv.html) |
+| `PDB-BLOCKS-DRAIN` | PodDisruptionBudget that blocks node drains | warning | [link](https://kubernetes.io/docs/tasks/run-application/configure-pdb/) |
 | `RUNSTRATEGY-HA-GAP` | VM not restarted automatically after a failure | info | [link](https://kubevirt.io/user-guide/compute/run_strategies/) |
 | `SNAPSHOT-ACCUMULATION` | Old or numerous VM snapshots | info | [link](https://docs.harvesterhci.io/v1.8/vm/backup-restore) |
 | `UPGRADE-MIGRATION-FAILURE-POLICY` | Upgrade policy for VMs that cannot be migrated | info | [link](https://docs.harvesterhci.io/v1.8/upgrade/index) |

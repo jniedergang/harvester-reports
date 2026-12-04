@@ -10,7 +10,7 @@ from typing import Callable, List, Optional
 
 from harvester_reports.drivers import parse_guest_devices
 from harvester_reports.errors import ConfigError, SourceError, make_error
-from harvester_reports.snapshot import Snapshot, slim_launcher_pod
+from harvester_reports.snapshot import Snapshot, slim_event, slim_launcher_pod, slim_pdb
 
 # kind -> kubectl resource name
 RESOURCES = {
@@ -33,7 +33,12 @@ RESOURCES = {
     # 0.8.0: host analysis
     "LonghornNode": "nodes.longhorn.io",
     "VlanStatus": "vlanstatuses.network.harvesterhci.io",
+    # 0.9.0: Warning events (only these are listed) and PodDisruptionBudgets
+    "Event": "events",
+    "PodDisruptionBudget": "poddisruptionbudgets.policy",
 }
+# kind -> field selector: only Warning events are listed
+FIELD_SELECTORS = {"Event": "type=Warning"}
 # kind -> label selector: only virt-launcher pods are listed, and only their scheduling fields kept
 SELECTORS = {"LauncherPod": "kubevirt.io=virt-launcher"}
 # kinds whose API may not exist on a cluster (Longhorn not installed, older Harvester): absence is not an error
@@ -139,6 +144,8 @@ def _read(runner: Callable[[List[str]], str], guest: bool) -> Snapshot:
         args = ["get", resource, "-A", "-o", "json"]
         if kind in SELECTORS:
             args[2:2] = ["-l", SELECTORS[kind]]
+        if kind in FIELD_SELECTORS:
+            args[2:2] = ["--field-selector", FIELD_SELECTORS[kind]]
         try:
             items = _get_json(runner, args).get("items") or []
         except KubectlError as exc:
@@ -148,6 +155,10 @@ def _read(runner: Callable[[List[str]], str], guest: bool) -> Snapshot:
             continue
         if kind == "LauncherPod":
             items = [slim_launcher_pod(p) for p in items if (p.get("status") or {}).get("phase") == "Running"]
+        elif kind == "Event":
+            items = [slim_event(e) for e in items if e.get("type") == "Warning"]
+        elif kind == "PodDisruptionBudget":
+            items = [slim_pdb(p) for p in items]
         snap.add(kind, items)
     if not snap.objects:
         first = snap.errors[0]

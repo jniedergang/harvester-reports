@@ -125,6 +125,9 @@ class VMRecord:
     # 0.6.0: why drivers is empty ("" when it is not, or unknown in a report written before 0.6.0):
     # bundle mode, collection not enabled, VM not running, no guest agent, exec forbidden...
     drivers_reason: str = ""
+    # 0.9.0: Warning events of the VM, its VMI, virt-launcher pods and volumes ({"reason", "kind", "name",
+    # "count", "first", "last", "message", "component"}); None when the events of its namespace were not read
+    warning_events: Optional[List[dict]] = None
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -213,6 +216,7 @@ class HostRecord:
     smart_unreadable: Optional[int] = None  # smartctl outputs that could not open their disk
     smart_san: Optional[int] = None  # SAN LUNs left out of the SMART checks
     stuck_processes: Optional[dict] = None  # {"d", "z", "d_cmds", "z_cmds"}
+    warning_events: Optional[List[dict]] = None  # Warning events of the Node object (as on VMRecord)
     bundle_sections: Dict[str, bool] = field(default_factory=dict)
     data_sources: Dict[str, List[str]] = field(default_factory=dict)
     sources: Dict[str, dict] = field(default_factory=dict)
@@ -249,6 +253,13 @@ class ClusterFacts:
     # 0.8.0: one record per node (host analysis), and the vlanstatuses read (node -> cluster networks)
     hosts: List[HostRecord] = field(default_factory=list)
     vlan_status: List[dict] = field(default_factory=list)  # {"node", "cluster_network", "vlan_config", "ready"}
+    # 0.9.0: Warning events ({"namespace", "reason", "kind", "name", "count", "first", "last", "message",
+    # "component"}) and PodDisruptionBudgets ({"namespace", "name", "owners", "selector", "min_available",
+    # "max_unavailable", "disruptions_allowed", "expected_pods", "current_healthy", "desired_healthy"});
+    # None when not read; event_namespaces: those whose events were read (None: all, a live read)
+    warning_events: Optional[List[dict]] = None
+    event_namespaces: Optional[List[str]] = None
+    pdbs: Optional[List[dict]] = None
 
 
 def _os_family(vm: dict, vmi: dict) -> Tuple[str, str]:
@@ -476,6 +487,12 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
                               "vlan_config": str(st.get("vlanConfig") or ""),
                               "ready": None if ready is None else ready.get("status") == "True"})
     c.cluster_networks = sorted(cn["metadata"]["name"] for cn in snap.objects.get("ClusterNetwork", []))
+    if "Event" in snap.collected:
+        c.warning_events = [_event(e) for e in snap.objects.get("Event", [])]
+        c.warning_events.sort(key=lambda x: (x["last"], x["count"]), reverse=True)
+        c.event_namespaces = None if snap.event_namespaces is None else sorted(snap.event_namespaces)
+    if "PodDisruptionBudget" in snap.collected:
+        c.pdbs = [_pdb(p) for p in snap.objects.get("PodDisruptionBudget", [])]
     for s in snap.objects.get("LonghornSetting", []):
         if s["metadata"]["name"] in LONGHORN_SETTINGS_KEPT:
             c.longhorn_settings[s["metadata"]["name"]] = str(s.get("value") if s.get("value") is not None else "")
@@ -505,6 +522,77 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
             except ValueError:
                 pass  # unreadable: left at None, the per-VM reserved-memory logic applies
     return c
+
+
+def _event(e: dict) -> dict:
+    inv = e.get("involvedObject") or {}
+    return {"namespace": str((e.get("metadata") or {}).get("namespace") or inv.get("namespace") or ""),
+            "reason": str(e.get("reason") or ""), "kind": str(inv.get("kind") or ""), "name": str(inv.get("name") or ""),
+            "count": _int_or(e.get("count"), 1) or 1, "first": str(e.get("firstTimestamp") or ""),
+            "last": str(e.get("lastTimestamp") or ""), "message": str(e.get("message") or ""),
+            "component": str((e.get("source") or {}).get("component") or "")}
+
+
+def _pdb(p: dict) -> dict:
+    meta, spec, status = p.get("metadata") or {}, p.get("spec") or {}, p.get("status") or {}
+    sel = spec.get("selector") or {}
+    return {"namespace": str(meta.get("namespace") or ""), "name": str(meta.get("name") or ""),
+            "owners": [str(o.get("kind") or "") for o in meta.get("ownerReferences") or []],
+            "selector": {str(k): str(v) for k, v in (sel.get("matchLabels") or {}).items()},
+            "min_available": None if spec.get("minAvailable") is None else str(spec["minAvailable"]),
+            "max_unavailable": None if spec.get("maxUnavailable") is None else str(spec["maxUnavailable"]),
+            "disruptions_allowed": _int_or(status.get("disruptionsAllowed"), None),
+            "expected_pods": _int_or(status.get("expectedPods"), None),
+            "current_healthy": _int_or(status.get("currentHealthy"), None),
+            "desired_healthy": _int_or(status.get("desiredHealthy"), None)}
+
+
+LAUNCHER_POD_RE = re.compile(r"^virt-launcher-(.+)-[a-z0-9]{5}$")
+MAX_EVENTS_PER_TARGET = 20
+
+
+def _attach_events(vms, facts: ClusterFacts) -> None:
+    """Warning events onto their VM (VirtualMachine, VirtualMachineInstance, virt-launcher pod,
+    PersistentVolumeClaim or DataVolume of one of its disks) and their host (Node). A VM whose
+    namespace's events were not read keeps None."""
+    if facts.warning_events is None:
+        return
+    read = None if facts.event_namespaces is None else set(facts.event_namespaces)
+    by_key = {vm.key: vm for vm in vms}
+    claims = {}
+    for vm in vms:
+        if read is None or vm.namespace in read:
+            vm.warning_events = []
+        for d in vm.disks:
+            if d.get("claim"):
+                claims[(vm.namespace, d["claim"])] = vm
+    hosts = {h.name: h for h in facts.hosts}
+    short = {}
+    for h in facts.hosts:
+        short.setdefault(h.name.split(".", 1)[0], []).append(h)
+        if (h.sources.get("api") or {}).get("status") == "ok" and (read is None or "default" in read):
+            h.warning_events = []  # Node events are written in the default namespace
+            h.data_sources["warning_events"] = ["api", facts.collected_at or ""]
+    for ev in facts.warning_events:
+        kind, ns, name = ev["kind"], ev["namespace"], ev["name"]
+        target = None
+        if kind in ("VirtualMachine", "VirtualMachineInstance"):
+            target = by_key.get((ns, name))
+        elif kind == "Pod":
+            m = LAUNCHER_POD_RE.match(name)
+            target = by_key.get((ns, m.group(1))) if m else None
+        elif kind in ("PersistentVolumeClaim", "DataVolume"):
+            target = claims.get((ns, name))
+        elif kind == "Node":
+            target = hosts.get(name)
+            if target is None:
+                same = short.get(name.split(".", 1)[0]) or []
+                target = same[0] if len(same) == 1 else None
+            if target is not None and target.warning_events is None:
+                target.warning_events = []
+        if target is not None and target.warning_events is not None \
+                and len(target.warning_events) < MAX_EVENTS_PER_TARGET:
+            target.warning_events.append(ev)
 
 
 def _ns_name(o: dict) -> Tuple[str, str]:
@@ -681,4 +769,5 @@ def build_model(snap: Snapshot, config: dict):
     facts.vmdp_latest = dict(config.get("vmdp_latest") or {})
     from harvester_reports.hosts import build_hosts
     facts.hosts = build_hosts(snap, vms, facts)
+    _attach_events(vms, facts)
     return vms, facts

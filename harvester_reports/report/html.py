@@ -43,6 +43,7 @@ KINDS = (
     ("LonghornSetting", "settings.longhorn.io"), ("VlanConfig", "vlanconfigs.network.harvesterhci.io"),
     ("ClusterNetwork", "clusternetworks.network.harvesterhci.io"), ("LauncherPod", "pods"),
     ("LonghornNode", "nodes.longhorn.io"), ("VlanStatus", "vlanstatuses.network.harvesterhci.io"),
+    ("Event", "events"), ("PodDisruptionBudget", "poddisruptionbudgets.policy"),
 )
 LONG_COLUMNS = ("os_name", "cpu_model", "drivers")  # cut with an ellipsis, full text in the title
 DRIVER_ERRORS = ("exec_forbidden", "guest_drivers_failed")
@@ -551,6 +552,9 @@ def _host_topics(h):
              "kernel_log_window"),
             ("Kernel events", events or ("none" if h.kernel_events is not None else ""), "kernel_events"),
             ("Processes in D / Z state", _stuck_text(h.stuck_processes), "stuck_processes")]),
+        ("Recent warnings", [("Warning events", "\n".join("%s x%s, last %s: %s" % (r[0], r[1], r[2] or "?", r[4])
+                                                           for r in map(_event_row, h.warning_events or []))
+                              or ("none" if h.warning_events is not None else ""), "warning_events")]),
     ]
     return [(t, [r for r in rows if r[1]]) for t, rows in topics]
 
@@ -806,6 +810,10 @@ def _collection_block(c, vm_items) -> str:
                     % (e(kind), e(resource), status.replace(" ", "-"), status, e(msg)))
     out.append("<h3>Kinds</h3>")
     out.append(_table([("kind", ""), ("resource", ""), ("status", ""), ("message", "")], rows))
+    if f.event_namespaces is not None:
+        out.append("<p class='note'>Warning events in the support bundle: %s (a bundle holds the events of some "
+                   "namespaces only; the VMs of the others show no event data).</p>"
+                   % (", ".join("<code>%s</code>" % e(ns) for ns in f.event_namespaces) or "no namespace"))
     hosts = c.cluster.hosts
     if hosts:
         out.append("<h3>Host data sources</h3>")
@@ -863,7 +871,14 @@ def _vm_data(ci, vm):
         "d": [[d.get("name", ""), d.get("version", ""), d.get("date", ""), d.get("source", ""), d.get("signature", "")]
               for d in vm.drivers],
         "why": vm.drivers_reason,
+        # 0.9.0: Warning events (None: the events of its namespace were not read)
+        "ev": None if vm.warning_events is None else [_event_row(x) for x in vm.warning_events],
     }
+
+
+def _event_row(x):
+    return [x.get("reason", ""), x.get("count", 1), (x.get("last") or "")[:19].replace("T", " "),
+            ("%s %s" % (x.get("kind", ""), x.get("name", ""))).strip(), x.get("message", "")]
 
 
 def _data(index) -> dict:
