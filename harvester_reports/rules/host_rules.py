@@ -1155,7 +1155,8 @@ HOST_RULES = [
           [MULTIPATH_DOC, OPEN_ISCSI, EVERPURE_SUSE_ISCSI], _storage_events),
     _rule("HOST-LINK-FLAPS", "Network interface link going down repeatedly", "warning",
           "Link down lines of the NIC drivers and of bonding in the journal and the kernel log (a driver unload at "
-          "shutdown is not counted; virtual interfaces are left out). From host_link_flaps_warn downs (3) of one "
+          "shutdown is not counted; virtual interfaces are left out; a bond slave's flap, logged by its driver and by "
+          "bonding, counts once). From host_link_flaps_warn downs (3) of one "
           "interface a flapping link: cable, optics, switch port or NIC firmware. Also makes network checks possible "
           "without Prometheus.",
           "Check the cable, optics and switch port counters of the interface, and the NIC firmware (HOST-NIC-FIRMWARE-SKEW).",

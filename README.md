@@ -360,8 +360,8 @@ path of a LUN lost ("remaining active paths: 0") or an iSCSI session recovery ti
 from `host_storage_path_events_warn` path down and iSCSI error lines (10), information below (and
 for kubelet eviction or node pressure lines), with the busiest day named; `HOST-LINK-FLAPS` warns
 from `host_link_flaps_warn` link downs of one interface (3; a qede driver unload at shutdown and
-virtual interfaces are not counted; journal and kernel log overlap, so per interface the source
-with the most downs is kept); `HOST-NIC-FIRMWARE-SKEW` compares the firmware per NIC driver between
+virtual interfaces are not counted; journal and kernel log overlap, and a bond slave's flap is
+logged by its driver and by bonding, so per interface the source with the most downs is kept); `HOST-NIC-FIRMWARE-SKEW` compares the firmware per NIC driver between
 hosts (information; known only while the probe lines are still in the logs read);
 `HOST-FS-FULL` warns from `host_fs_warn_percent` (85 %) of space or inodes used, critical from
 `host_fs_critical_percent` (95 %); `HOST-DISK-HEALTH` reads the SMART details

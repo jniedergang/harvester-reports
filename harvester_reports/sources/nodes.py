@@ -911,10 +911,14 @@ PATH_DEVICE_RE = re.compile(rb"(?:: ([\w-]+) - \w+ checker reports path is down|
 MAX_PATH_DEVICES = 5000
 # link down lines of the NIC drivers and of bonding; the interface is read from the line
 LINK_DOWN = (b"Link is ", b"Link down", b"link status definitely down")  # "Link is " also matches up lines: filtered
-LINK_IFACE_RES = (
-    re.compile(r"\[qede_link_update:\d+\(([^)\s]+)\)\]Link is down"),  # qede (qede_unload: an unload, not a flap)
+# bonding logs the link loss of a slave too, besides its NIC driver: those lines are counted apart
+# and, per interface, the larger of the two counts is kept (one real flap is never counted twice)
+BOND_IFACE_RES = (
     re.compile(r"\(slave ([^)\s]+)\): link status definitely down"),  # bonding
     re.compile(r"link status definitely down for interface ([^,\s]+)"),  # older bonding
+)
+LINK_IFACE_RES = (
+    re.compile(r"\[qede_link_update:\d+\(([^)\s]+)\)\]Link is down"),  # qede (qede_unload: an unload, not a flap)
     re.compile(r"(?:^|\s)([A-Za-z][\w.@-]*):? NIC Link is Down"),  # igb, ixgbe, i40e, ice, bnxt_en, e1000e
     re.compile(r"(?:^|\s)([A-Za-z][\w.@-]*): Link (?:is )?[Dd]own"),  # tg3, mlx5 ("Link down"), phylib
 )
@@ -957,7 +961,8 @@ class _LineScan:
 
     def __init__(self, stamp):
         self.stamp = stamp
-        self.flaps: Dict[str, dict] = {}
+        self.driver_flaps: Dict[str, dict] = {}  # link down lines of the NIC drivers
+        self.bond_flaps: Dict[str, dict] = {}  # link down lines of bonding for its slaves
         self.firmware: Dict[str, Dict[str, set]] = {}
         self.booting = False  # the previous block held a boot: its probe lines may continue here
 
@@ -969,12 +974,16 @@ class _LineScan:
                     if "qede_unload" in text or not ("Link is Down" in text or "Link is down" in text
                                                      or needle != b"Link is "):
                         continue
-                    iface = next((m.group(1) for m in (r.search(text) for r in LINK_IFACE_RES) if m), None)
+                    iface = next((m.group(1) for m in (r.search(text) for r in BOND_IFACE_RES) if m), None)
+                    flaps = self.bond_flaps
+                    if iface is None:
+                        iface = next((m.group(1) for m in (r.search(text) for r in LINK_IFACE_RES) if m), None)
+                        flaps = self.driver_flaps
                     if not iface or iface.startswith(VIRTUAL_IFACES) or ":" in iface:
                         continue
-                    if iface not in self.flaps and len(self.flaps) >= MAX_LINK_IFACES:
+                    if iface not in flaps and len(flaps) >= MAX_LINK_IFACES:
                         continue
-                    ev = self.flaps.setdefault(iface, {"downs": 0, "first": "", "last": ""})
+                    ev = flaps.setdefault(iface, {"downs": 0, "first": "", "last": ""})
                     ev["downs"] += 1
                     ts = self.stamp(text)
                     if ts:
@@ -994,6 +1003,11 @@ class _LineScan:
                 per = self.firmware.setdefault(m.group(1), {})
                 if fw and (fw in per or len(per) < MAX_FIRMWARE):
                     per.setdefault(fw, set()).add(m.group(2))
+
+    @property
+    def flaps(self) -> Dict[str, dict]:
+        """Link downs per interface: the driver's or bonding's count, whichever is larger."""
+        return merge_link_flaps(self.driver_flaps, self.bond_flaps)
 
     def firmware_counts(self) -> Dict[str, Dict[str, int]]:
         return {drv: {fw: len(devs) for fw, devs in per.items()} for drv, per in self.firmware.items() if per}

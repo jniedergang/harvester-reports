@@ -206,3 +206,19 @@ def test_day_segments_split_a_block_at_each_new_day():
     assert segs[0][1] == 0 and segs[-1][2] == len(text)
     one = b"2026-11-07T01:00:00+00:00 h k: a\n"
     assert nodes._day_segments(one, len(one)) == [("2026-11-07", 0, len(one))]
+
+
+def test_a_bonded_nic_flap_logged_by_the_driver_and_by_bonding_counts_once():
+    # each real flap of a bond slave is logged twice: by the NIC driver and by bonding
+    lines = []
+    for hour in ("10", "11"):
+        lines += [("2026-11-09T%s:00:00+00:00" % hour, "kernel", "ice 0000:3b:00.1 ens1f1: NIC Link is Down"),
+                  ("2026-11-09T%s:00:01+00:00" % hour, "kernel",
+                   "bond-mgmt: (slave ens1f1): link status definitely down, disabling slave"),
+                  ("2026-11-09T%s:00:09+00:00" % hour, "kernel", "ice 0000:3b:00.1 ens1f1: NIC Link is up 25 Gbps Full Duplex")]
+    flaps = parse_journal(blocks(journal(lines=lines), size=4096))["journal_link_flaps"]
+    assert flaps["ens1f1"]["downs"] == 2  # below host_link_flaps_warn (3)
+    assert flaps["ens1f1"]["last"].startswith("2026-11-09T11:00:0")
+    # a slave seen by bonding only (driver without link lines) is still counted
+    only_bond = [("2026-11-09T10:00:00+00:00", "kernel", "bond0: (slave eno2): link status definitely down, disabling slave")]
+    assert parse_journal(blocks(journal(lines=only_bond), size=4096))["journal_link_flaps"]["eno2"]["downs"] == 1
