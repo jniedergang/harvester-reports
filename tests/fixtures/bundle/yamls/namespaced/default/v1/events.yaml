@@ -1,0 +1,14 @@
+apiVersion: v1
+items:
+- apiVersion: v1
+  count: 2
+  firstTimestamp: "2026-11-30T07:40:00Z"
+  involvedObject: {apiVersion: v1, kind: Node, name: node-b}
+  kind: Event
+  lastTimestamp: "2026-11-30T07:42:00Z"
+  message: 'Node node-b status is now: NodeNotReady (synthetic)'
+  metadata: {name: node-b.18000000000000b1, namespace: default}
+  reason: NodeNotReady
+  source: {component: node-controller}
+  type: Warning
+kind: List

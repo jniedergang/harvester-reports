@@ -221,8 +221,9 @@ python3 harvester-reports.pyz audit --kubeconfig ./audit.yaml --bundle supportbu
 
 ## 5. Read the report
 
-Open `report-prod/report.html` in a browser. Start with the critical findings at the top,
-then warnings; each one lists the affected VMs, why it matters and the fix. The guest drivers
+Open `report-prod/report.html` in a browser. It opens on the Problems tab: every finding, the
+critical ones first, sortable and filterable; click a VM or host to open its panel, expand a row
+for the fix. The Findings tab groups them by rule with why each matters. The guest drivers
 section shows which driver versions run on how many VMs, the Hosts tab one row per node (click a
 host for its data, each value with its source and capture date). `vms.csv`, `findings.csv`,
 `hosts.csv` and `drivers.csv` are the same data in tabular form, `report.json` is for scripting.

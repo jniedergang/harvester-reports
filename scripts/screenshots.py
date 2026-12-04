@@ -114,7 +114,8 @@ def main():
         with open(os.path.join(tmp, name + ".html"), "w", encoding="utf-8") as fh:
             fh.write(render_html(result))
     shots = [  # (file, page, hash, full page)
-        ("report-summary.png", "demo", "", False),
+        ("report-problems.png", "demo", "", False),
+        ("report-summary.png", "demo", "#tab=summary", False),
         ("report-findings.png", "demo", "#tab=findings&rule=HW-EMULATED-NIC", False),
         ("report-vms.png", "demo", "#tab=vms", False),
         ("report-vm-panel.png", "demo", "#tab=vms&vm=demo%2Fwin-legacy", False),

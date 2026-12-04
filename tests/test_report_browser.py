@@ -286,3 +286,13 @@ def test_print_shows_the_collapsed_rules(page):
     page.emulate_media(media="print")
     assert page.locator("#rules > tbody").last.is_visible()
     assert page.locator("#p-problems").is_visible()
+
+
+def test_vm_panel_lists_recent_warning_events(page, report_url):
+    page.goto(report_url + "#tab=vms&c=alpha&vm=alpha%2Fdemo%2Fwin-sql")
+    dialog = page.locator("[role=dialog]")
+    assert dialog.locator("h3", has_text="Recent warnings (1)").count() == 1
+    assert "FailedMigration" in dialog.text_content() and "x14" in dialog.text_content()
+    page.keyboard.press("Escape")
+    page.goto(report_url + "#tab=vms&c=alpha&vm=alpha%2Fdemo%2Flinux-app")
+    assert "No Warning event." in page.locator("[role=dialog]").text_content()

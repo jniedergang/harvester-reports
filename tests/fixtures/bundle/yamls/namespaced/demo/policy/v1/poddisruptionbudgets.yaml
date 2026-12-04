@@ -1,0 +1,23 @@
+apiVersion: v1
+items:
+- apiVersion: policy/v1
+  kind: PodDisruptionBudget
+  metadata: {name: license-server, namespace: demo}
+  spec:
+    minAvailable: 1
+    selector:
+      matchLabels: {app: license-server}
+  status: {currentHealthy: 1, desiredHealthy: 1, disruptionsAllowed: 0, expectedPods: 1}
+- apiVersion: policy/v1
+  kind: PodDisruptionBudget
+  metadata:
+    name: kubevirt-disruption-budget-ccccc
+    namespace: demo
+    ownerReferences:
+    - {apiVersion: kubevirt.io/v1, kind: VirtualMachineInstance, name: win-sql, uid: 00000000-0000-0000-0000-0000000000c1}
+  spec:
+    minAvailable: 1
+    selector:
+      matchLabels: {kubevirt.io/created-by: 00000000-0000-0000-0000-0000000000c1}
+  status: {currentHealthy: 1, desiredHealthy: 1, disruptionsAllowed: 0, expectedPods: 1}
+kind: List

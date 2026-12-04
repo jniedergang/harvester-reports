@@ -7,12 +7,15 @@ domain controller sizing and restore risks, outdated or mixed guest drivers, dis
 network and migration settings, live migration and maintenance readiness, backups and Longhorn
 redundancy, cluster resilience settings) and the hosts under them (capacity and reservations,
 NUMA fit, iSCSI and multipath, disks, network links and MTU, CPU and version homogeneity, host
-tuning and time) and writes the result as a
+tuning and time, system journal path and link events, filesystems, SMART, stuck processes) and the
+cluster's Warning events and PodDisruptionBudgets, and writes the result as a
 self-contained HTML report, plus JSON and CSV files for scripting.
 
-![Summary tab: key figures, collection status and the rules that affect the most VMs](docs/images/report-summary.png)
+![Problems tab: every finding in one sortable table, most severe first, with severity, kind and theme filters](docs/images/report-problems.png)
 
-![Findings tab: severity and scope filters, one rule expanded with its rationale, fix and affected VMs](docs/images/report-findings.png)
+![Summary tab: key figures linking to the Problems tab, collection status and the rules that affect the most VMs](docs/images/report-summary.png)
+
+![Findings tab: rules with findings first, one expanded with its rationale, fix and affected targets](docs/images/report-findings.png)
 
 ![Virtual machines tab: sortable, filterable table with hardware, OS, driver and finding columns](docs/images/report-vms.png)
 
@@ -276,11 +279,24 @@ captured:
   driver and idle states when present, timedatectl, Harvester release), the
   names of its OEM files (`configs/oem/*.yaml`, classified as multipath, udev, iSCSI, NVMe...),
   its kubelet reserved arguments and its kernel logs (`logs/kernel.log*`: machine checks, lockups,
-  hung tasks, OOM kills, I/O errors, "beyond end of device", clocksource). The archive is read in
+  hung tasks, OOM kills, I/O errors, "beyond end of device", clocksource, link downs, NIC firmware). The archive is read in
   memory, never extracted: member names with an absolute path or `..` are refused, GNU long name
   and pax headers are applied, sizes are capped (a kept file above 96 MiB is skipped, an archive
   stops after 32 GiB decompressed, keeping what was read, with a `host_files_too_large` error),
-  and only the files the rules need are kept (a multi-gigabyte `boot.txt` is skipped unread).
+  and only the files the rules need are kept. Since 0.9.0 the supportconfig also gives the system
+  journal (`messages.txt`, 200 000 lines: multipathd path failures and reinstatements, "remaining
+  active paths: 0", iSCSI connection errors, rejected logins and session recovery timeouts, kubelet
+  eviction and node pressure lines, counted per kind with first and last time and per day; link
+  down lines of the NIC drivers and of bonding), the filesystems of `basic-health-check.txt`
+  (`df -hT` and `df -i`: space and inodes of the host filesystems, memory, overlay and pod volume
+  mounts and the read-only OS image left out), the processes in D or Z state at capture (its `ps`
+  filter), SMART details of the local disks (`fs-smartmon.txt`: health, wear, reallocated, pending
+  and uncorrectable sectors, NVMe media errors and critical warning, temperature, power-on hours;
+  SAN LUNs left out; a disk smartctl could not open in the supportconfig container is counted, not
+  guessed) and the NIC firmware printed when the drivers probe the cards (dmesg of `boot.txt`, the
+  journal and the kernel log). `messages.txt` and `boot.txt` are streamed in blocks and counted with
+  byte searches, never held in memory; `boot.txt` (2.4 GB seen) is scanned in its first 16 MiB
+  only, the rest skipped unread.
   Kernel logs are read up to the size recorded when the bundle was listed, only from regular files
   (a symlink, FIFO or device is skipped with `host_files_unsafe`), in blocks; a log above 512 MiB
   is skipped with `host_files_too_large`, and when the current `kernel.log` was not read the
@@ -338,6 +354,51 @@ effective values are those of `multipath -t`. Existing rules keep their ids: `NO
 `CLUSTER-N1-HEADROOM` still report cluster-level load, `NET-MTU-CONSISTENCY` the configured MTUs,
 and `NODE-HYGIENE` cordoned and maintenance nodes, while version differences moved to
 `HOST-VERSION-SKEW`.
+
+The 0.9.0 supportconfig rules: `HOST-STORAGE-PATH-EVENTS` is critical when the journal shows every
+path of a LUN lost ("remaining active paths: 0") or an iSCSI session recovery timeout, a warning
+from `host_storage_path_events_warn` path down and iSCSI error lines (10), information below (and
+for kubelet eviction or node pressure lines), with the busiest day named; `HOST-LINK-FLAPS` warns
+from `host_link_flaps_warn` link downs of one interface (3; a qede driver unload at shutdown and
+virtual interfaces are not counted; journal and kernel log overlap, so per interface the source
+with the most downs is kept); `HOST-NIC-FIRMWARE-SKEW` compares the firmware per NIC driver between
+hosts (information; known only while the probe lines are still in the logs read);
+`HOST-FS-FULL` warns from `host_fs_warn_percent` (85 %) of space or inodes used, critical from
+`host_fs_critical_percent` (95 %); `HOST-DISK-HEALTH` reads the SMART details
+(`host_disk_wear_warn_percent` 80, `host_disk_reallocated_warn` 100, `host_disk_temperature_warn_celsius`
+65; an NVMe critical warning is critical; a failed overall health stays with `HOST-DISK-ERRORS`) and
+is not evaluable when smartctl could not open the disks, as in supportconfigs collected without
+the needed privileges; `HOST-STUCK-PROCESSES` warns on processes in D state at capture (zombies
+are information) and is not evaluable when `ps` produced no output in the supportconfig.
+
+## Events and PodDisruptionBudgets
+
+Since 0.9.0 the audit reads the Kubernetes Warning events (core `events`, listed live with the
+field selector `type=Warning`; in a bundle `yamls/namespaced/<namespace>/v1/events.yaml`, the
+`events.k8s.io` copies of the same objects are not read) and the PodDisruptionBudgets
+(`poddisruptionbudgets.policy`). Each event keeps its reason, involved object, count, first and
+last time, source component and the first 300 characters of its message. An event is attached to
+its VM when it concerns the VM, its VMI, its virt-launcher pod or the volume claim (or data volume)
+of one of its disks, and to its host when it concerns the Node: the VM and host side panels list
+them under "Recent warnings". A support bundle holds the events of some namespaces only (the
+Collection tab names them): a VM of another namespace shows that its events were not read, never
+"no event".
+
+- `EVENTS-WARNINGS` (cluster) aggregates the events by reason (FailedMigration,
+  FailedAttachVolume, FailedMount, Evicted, NodeNotReady...), one finding per reason with the most
+  repeated object; a reason whose event repeated `events_repeat_warn` times (10) is a warning,
+  otherwise information.
+- `PDB-BLOCKS-DRAIN` (cluster) reports each PodDisruptionBudget with no disruption allowed and at
+  least one expected pod: draining a node that runs one of its pods (maintenance mode, upgrade)
+  waits forever. Two kinds are expected and left out: the budgets KubeVirt creates for a VM during
+  its live migration (owned by the VirtualMachineInstance, named `kubevirt-disruption-budget-*`),
+  and Longhorn's instance manager budgets (`longhorn-system/instance-manager-*`), which Longhorn
+  removes itself during a drain according to its node drain policy.
+
+Both kinds are read-only additions to the role of `access create` and to
+`examples/rbac-readonly.yaml` (get and list on `events` in the core and `events.k8s.io` groups,
+and on `poddisruptionbudgets` in `policy`). Re-run `access create` (or re-apply the example) to
+grant them; `access check` tests them; without them both rules are not evaluable.
 
 ## Optional inputs
 
@@ -433,6 +494,15 @@ vm, driver_name, driver_version, driver_date, vendor_id, device_id, source, sign
 `vms.csv` cell escaping applies), so it can be given back to `--drivers-csv`.
 
 ## Reading the report
+
+The report opens on the **Problems** tab when there is at least one finding (the Summary tab
+otherwise): every finding in one table, most severe first, then by rule and target, with every
+column sortable, filters by severity, target kind (VM, host, cluster, fleet), theme (the rule's
+scope) and text, counts that follow the filters, the VM or host side panel on a click on the
+target, and the rule's fix on expanding a row. The Summary severity figures open it pre-filtered
+(`#tab=problems&sev=critical`). The Findings tab lists the rules with findings first and collapses
+the rules with nothing found behind "Show rules without findings (N)" (all are shown in print and
+without JavaScript). `findings.csv` uses the same order as the Problems tab.
 
 Each rule is evaluated against every VM (or once against the whole fleet) and lands in one of
 three states: **pass** (compliant, including when a VM is out of the rule's scope), **finding**

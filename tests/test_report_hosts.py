@@ -82,3 +82,18 @@ def test_a_report_without_hosts_still_renders():
     html = render_html(result)
     assert "No host data in this report" in _panel(html, "hosts")
     assert render_csv(result)["hosts.csv"].strip() == ",".join(["cluster"] + HOST_COLUMNS)
+
+
+def test_demo_host_panel_and_problems_show_the_090_data(demo):
+    html = render_html(demo)
+    node_b = next(h for h in _data(html)["hosts"] if h["n"] == "node-b")
+    rows = {label: text for _, items in node_b["t"] for label, text, _ in items}
+    assert rows["Filesystems"].startswith("/usr/local: 91% of 147G")
+    assert rows["Link downs (logs)"].startswith("ens1f0: 4")
+    assert rows["Processes in D / Z state"].startswith("D: 1")
+    assert "NodeNotReady x2" in rows["Warning events"]
+    problems = html[html.index("id='p-problems'"):html.index("<!--/p-problems-->")]
+    for rule in ("HOST-STORAGE-PATH-EVENTS", "HOST-LINK-FLAPS", "HOST-NIC-FIRMWARE-SKEW", "HOST-FS-FULL",
+                 "HOST-DISK-HEALTH", "HOST-STUCK-PROCESSES", "EVENTS-WARNINGS", "PDB-BLOCKS-DRAIN"):
+        assert "data-rule='%s'" % rule in problems, rule
+    assert "data-kind='cluster' data-scope-v='cluster'" in problems

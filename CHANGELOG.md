@@ -6,6 +6,48 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
 changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
 
+## [0.9.0] - unreleased
+
+### Added
+
+- Report: a Problems tab, the default one when there is a finding: every finding in one table,
+  sorted by severity, rule and target, every column sortable, filters by severity, target kind
+  (VM, host, cluster, fleet), theme (rule scope) and text, counts that follow the filters, the VM
+  or host side panel on a click, the rule's fix on expanding a row; a static table without
+  JavaScript, first in print. The Summary severity figures open it pre-filtered
+  (`#tab=problems&sev=<severity>`). The Findings tab collapses the rules without findings behind
+  "Show rules without findings (N)" (expanded in print and without JavaScript).
+- Host data from the supportconfig, read in memory as in 0.8.0: the system journal
+  (`messages.txt`: multipathd, iSCSI and kubelet pressure events by kind and day, link downs), the
+  filesystems and the D/Z processes of `basic-health-check.txt`, the SMART details of
+  `fs-smartmon.txt` and the NIC firmware probe lines (dmesg of `boot.txt`, journal, kernel log).
+  `messages.txt` and `boot.txt` are streamed and counted with byte searches, never held;
+  `boot.txt` is scanned in its first 16 MiB. Six host rules: `HOST-STORAGE-PATH-EVENTS`,
+  `HOST-LINK-FLAPS`, `HOST-NIC-FIRMWARE-SKEW`, `HOST-FS-FULL`, `HOST-DISK-HEALTH`,
+  `HOST-STUCK-PROCESSES`, with the configuration keys `host_storage_path_events_warn`,
+  `host_link_flaps_warn`, `host_fs_warn_percent`, `host_fs_critical_percent`,
+  `host_disk_wear_warn_percent`, `host_disk_reallocated_warn` and
+  `host_disk_temperature_warn_celsius`. The host side panel shows the new data.
+- Kubernetes Warning events (live with the field selector `type=Warning`, and from the bundle) and
+  PodDisruptionBudgets: events are attached to their VM (VM, VMI, virt-launcher pod, volume claim)
+  and host (Node) and shown in the side panels; rules `EVENTS-WARNINGS` (by reason, configuration
+  key `events_repeat_warn`) and `PDB-BLOCKS-DRAIN` (KubeVirt migration and Longhorn instance
+  manager budgets left out). A bundle holds the events of some namespaces only: the Collection
+  tab names them, and the VMs of the others are "not read", not "no event".
+- New kinds read (read-only, added to the role of `access create`, to
+  `examples/rbac-readonly.yaml` and to `access check`): `events` (core and `events.k8s.io`) and
+  `poddisruptionbudgets.policy`. Re-run `access create` (or re-apply the example) to grant them;
+  without them the two rules are not evaluable.
+- JSON: hosts gain `storage_events`, `link_flaps`, `nic_firmware`, `filesystems`, `smart_disks`,
+  `smart_unreadable`, `smart_san`, `stuck_processes` and `warning_events`; VMs gain
+  `warning_events`; the cluster gains `warning_events`, `event_namespaces` and `pdbs` (additive: a
+  report written before 0.9.0 loads with them unknown).
+
+### Changed
+
+- `findings.csv` lists the findings in the order of the Problems tab (severity, rule id, target)
+  instead of the rule order; its columns are unchanged.
+
 ## [0.8.1] - 2026-12-04
 
 ### Changed

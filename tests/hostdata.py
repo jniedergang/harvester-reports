@@ -96,8 +96,7 @@ def supportconfig_files(host="node-a", model=None, numa=2, total_kib=268435456, 
                                  ("|-sda1", "sda1", "", "64M", 0, scheduler),
                                  ("sdb", "sdb", "FlashArray", "2T", 0, "mq-deadline"),
                                  ("`-3624a9370000000000000000000000001", "dm-0", "", "2T", 0, "none")]))
-    smart_body = "smartctl 7.5\n=== START OF READ SMART DATA SECTION ===\nSMART overall-health self-assessment test result: %s\n" % smart
-    smartmon = section("/sbin/smartctl --all /dev/sda", smart_body)
+    smartmon = section("/sbin/smartctl --all /dev/sda", smart_ata(health=smart))
     iscsi = section("/etc/iscsi/initiatorname.iscsi", "InitiatorName=%s" % initiator, conf=True)
     iscsi += section("/etc/iscsi/iscsid.conf", "node.session.timeo.replacement_timeout = 120\n"
                      "node.session.err_timeo.abort_timeout = 15", conf=True)
@@ -238,9 +237,42 @@ UDEV_OEM = ("name: vendor udev rules\nstages:\n  initramfs:\n    - files:\n     
 MULTIPATH_OEM = "name: multipath\nstages:\n  initramfs:\n    - commands:\n        - systemctl enable multipathd\n"
 
 
+QEDE_FW = "qede 37:00.%02d: Storm FW %s, Management FW 8.65.7.0 [MBI 8.65.23] [eth%d]"
+
+
+def demo_extra(host):
+    """0.9.0 supportconfig files of the demo nodes: journal, basic health check, SMART, dmesg."""
+    t = "2026-11-2%dT%02d:%02d:00+00:00"
+    if host == "node-a":
+        lines = [(t % (4, 15, m), "multipathd[3527]", "3624a93700000000000000000000000%d: sd%s - tur checker reports path "
+                  "is down" % (m % 4, "cdef"[m % 4])) for m in range(30)]
+        lines += [(t % (4, 15, 31), "multipathd[3527]", "3624a937000000000000000000000001: remaining active paths: 0"),
+                  (t % (4, 15, 40), "multipathd[3527]", "65:16: reinstated"),
+                  (t % (4, 16, 3), "kernel", " connection6:0: detected conn error (1020)")]
+        return {"messages.txt": journal(host, lines), "basic-health-check.txt": basic_health(),
+                "fs-smartmon.txt": smartmon({"sda": smart_ata(), "sdb": SAN_LUN}),
+                "boot.txt": boot_dmesg([QEDE_FW % (i, "8.50.1.0", i) for i in range(2)])}
+    if host == "node-b":
+        lines = [(t % (5, 9, m * 7), "kernel", "i40e 0000:3b:00.0 ens1f0: NIC Link is %s" % ("Down" if m % 2 == 0 else "Up"))
+                 for m in range(8)]
+        df = ["/dev/sda5      ext4      147G  134G   13G  91% /usr/local",
+              "/dev/sda6      ext4      269G   24G  232G  10% /var/lib/harvester/defaultdisk"]
+        ps = ["root        4242       2  0.0  0.0      0     0 D    00:00:01 [kworker/u96:2+flush-254:3]"]
+        return {"messages.txt": journal(host, lines), "basic-health-check.txt": basic_health(df_rows=df, ps_rows=ps),
+                "fs-smartmon.txt": smartmon({"sda": smart_ata(serial="DEMO0002"), "sdc": SMART_DENIED}),
+                "boot.txt": boot_dmesg([QEDE_FW % (i, "8.59.1.0", i) for i in range(2)])}
+    ps = ["root       34093   33459  0.0  0.0      0     0 Zs   00:00:00 [timeout] <defunct>"]
+    return {"messages.txt": journal(host, [(t % (5, 10, 0), "multipathd[3527]", "65:32: reinstated")]),
+            "basic-health-check.txt": basic_health(ps_rows=ps),
+            "fs-smartmon.txt": smartmon({"sda": smart_ata(serial="DEMO0003"),
+                                         "nvme0n1": smart_nvme(used=88, serial="NVDEMO03")}),
+            "boot.txt": boot_dmesg([QEDE_FW % (i, "8.59.1.0", i) for i in range(2)])}
+
+
 def write_demo_nodes(bundle_dir):
     """The host files of the demo fixture bundle (node-a, node-b, node-c; node-d is not collected),
-    with a few deliberate anomalies for the host rules and the screenshots."""
+    with a few deliberate anomalies for the host rules and the screenshots. Regenerate with
+    `python3 -c "import sys; sys.path.insert(0, 'tests'); import hostdata; hostdata.write_demo_nodes('tests/fixtures/bundle')"`."""
     import os
     nodes = {
         "node-a": dict(files=dict(sessions=3), kernel=[], oem=("91-vendor-udev.yaml", "99-multipath.yaml")),
@@ -261,6 +293,7 @@ def write_demo_nodes(bundle_dir):
         sc = supportconfig_files(**files)
         sc["hardware.txt"] = sc["hardware.txt"].replace(lscpu(), lscpu(
             model=files.get("model", "Intel(R) Xeon(R) Gold 6100 CPU @ 2.10GHz"), sockets=1, cores=8, threads=2, numa=2))
+        sc.update(demo_extra(host))
         for sub in ("scc", "logs", os.path.join("configs", "oem")):
             os.makedirs(os.path.join(base, sub), exist_ok=True)
         with open(os.path.join(base, "scc", "scc_supportconfig_%s-Demo01.txz" % host), "wb") as fh:
