@@ -1101,13 +1101,22 @@ class _LineScan:
                     if ts:
                         ev["first"] = ts if not ev["first"] or ts < ev["first"] else ev["first"]
                         ev["last"] = max(ev["last"], ts)
-        # NIC probe lines follow a kernel start: blocks without one (and not right after one) are skipped
-        booting = block.find(b"Linux version", 0, end) >= 0
+        # NIC probe lines follow a kernel start: blocks without one (and not right after one) are
+        # skipped. A log spanning several boots keeps the firmware of the last one only (a card
+        # updated in between would otherwise show both versions).
+        boot = block.rfind(b"Linux version", 0, end)
+        booting = boot >= 0
         if not (booting or self.booting or not links):
             return
         self.booting = booting
+        since = 0
+        if booting and links:
+            self.firmware = {}
+            since = block.rfind(b"\n", 0, boot) + 1
         for needle in FW_NEEDLES:
             for start in _walk(block, end, needle, 4096):
+                if start < since:
+                    continue
                 m = FW_LINE_RE.search(_line(block, start).decode("utf-8", "replace"))
                 if not m or m.group(1) not in NIC_DRIVERS:
                     continue
@@ -1152,16 +1161,13 @@ def merge_link_flaps(*sources: Optional[Dict[str, dict]]) -> Optional[Dict[str, 
     return out
 
 
-def merge_firmware(*sources: Optional[Dict[str, Dict[str, int]]]) -> Optional[Dict[str, Dict[str, int]]]:
+def last_boot_firmware(*sources: Optional[Dict[str, Dict[str, int]]]) -> Optional[Dict[str, Dict[str, int]]]:
+    """NIC firmware of the last boot: the first source, most recent first (boot.txt, journal, kernel
+    log), that holds probe lines; {} when none does, None when no source was read."""
     present = [x for x in sources if x is not None]
     if not present:
         return None
-    out: Dict[str, Dict[str, int]] = {}
-    for fw in present:
-        for drv, per in fw.items():
-            for text, n in per.items():
-                out.setdefault(drv, {})[text] = max(out.get(drv, {}).get(text, 0), n)
-    return out
+    return next((dict(fw) for fw in present if fw), {})
 
 
 def _first_match(regexes, text: str) -> Optional[str]:
@@ -1683,12 +1689,12 @@ def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]
             facts.pop("kernel_events", None)
             facts.pop("kernel_link_flaps", None)
             err("host_files_unreadable", "kernel log parser failed: %s" % _exc_text(exc))
-    # link flaps and NIC firmware: journal, kernel log and boot.txt overlap, merged per interface / driver
+    # link flaps: journal and kernel log overlap, merged per interface; NIC firmware: the last boot
     flaps = merge_link_flaps(facts.pop("journal_link_flaps", None), facts.pop("kernel_link_flaps", None))
     if flaps is not None:
         facts["link_flaps"] = flaps
-    firmware = merge_firmware(facts.pop("journal_nic_firmware", None), facts.pop("kernel_nic_firmware", None),
-                              facts.pop("boot_nic_firmware", None))
+    firmware = last_boot_firmware(facts.pop("boot_nic_firmware", None), facts.pop("journal_nic_firmware", None),
+                                  facts.pop("kernel_nic_firmware", None))
     if firmware is not None:
         facts["nic_firmware"] = firmware
     oem = []

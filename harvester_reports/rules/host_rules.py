@@ -1216,7 +1216,8 @@ HOST_RULES = [
     _rule("HOST-NIC-FIRMWARE-SKEW", "NIC firmware differs between hosts", "info",
           "The firmware a NIC driver prints when it probes the card (qede, i40e, mlx5...), compared per driver "
           "between hosts: a host left on another firmware behaves differently (link, offloads, known bugs). Known "
-          "only when the probe lines are still in the logs read (dmesg or journal of the boot).",
+          "only when the probe lines are still in the logs read (dmesg or journal of the boot), and taken from the last "
+          "boot only (a log spanning two boots would show the firmware before and after an update).",
           "Align the NIC firmware of every host to the version validated by the server vendor, in a maintenance window.",
           [HV_HOST], _nic_firmware_skew, restart=True),
     _rule("HOST-FS-FULL", "Host filesystem almost full", "warning",

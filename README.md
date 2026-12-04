@@ -364,11 +364,13 @@ down episode lasts from the first down line of a path (multipathd repeats it whi
 down, the kernel logs "Failing path" for the same failure; a major:minor of a SCSI disk is mapped
 to its sdX name) until it is reported up or reinstated; the kernel and iscsid lines of one iSCSI
 connection error count once; reinstated paths are not failures. Times and days are UTC, each kind
-shows its age, and the detail states the journal window covered and the busiest day; `HOST-LINK-FLAPS` warns
-from `host_link_flaps_warn` link downs of one interface (3; a qede driver unload at shutdown and
-virtual interfaces are not counted; journal and kernel log overlap, and a bond slave's flap is
-logged by its driver and by bonding, so per interface the source with the most downs is kept); `HOST-NIC-FIRMWARE-SKEW` compares the firmware per NIC driver between
-hosts (information; known only while the probe lines are still in the logs read);
+shows its age, and the detail states the journal window covered and the busiest day;
+`HOST-LINK-FLAPS` warns from `host_link_flaps_warn` link downs of one interface (3; a qede driver
+unload at shutdown and virtual interfaces are not counted; journal and kernel log overlap, and a
+bond slave's flap is logged by its driver and by bonding, so per interface the source with the most
+downs is kept); `HOST-NIC-FIRMWARE-SKEW` compares the firmware per NIC driver between hosts
+(information; known only while the probe lines are still in the logs read, and taken from the last
+boot only: `boot.txt` first, else the last boot in the journal, else in the kernel log);
 `HOST-FS-FULL` warns from `host_fs_warn_percent` (85 %) of space or inodes used, critical from
 `host_fs_critical_percent` (95 %); `HOST-DISK-HEALTH` reads the SMART details
 (`host_disk_wear_warn_percent` 80, `host_disk_reallocated_warn` 100, `host_disk_temperature_warn_celsius`

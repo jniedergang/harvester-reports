@@ -322,3 +322,32 @@ def test_an_unexpected_failure_reading_one_node_does_not_stop_the_others(tmp_pat
     assert set(hosts) == {"node-a", "node-b"}
     assert sum(1 for h in hosts.values() if h.get("oem_files")) == 1
     assert [e["code"] for e in errors] == ["host_files_unreadable"] and "TypeError" in errors[0]["message"]
+
+
+def test_nic_firmware_of_the_last_boot_only(monkeypatch):
+    # the journal spans two boots: the card was updated in between
+    old = "qede 37:00.00: Storm FW 8.50.0.0, Management FW 8.60.0.0 [MBI 8.60.1] [eth0]"
+    new = FW_LINES[0]
+    lines = ["2026-11-01T08:00:00+00:00 node-a kernel: Linux version 6.4.0-150600.23-default (geeko@buildhost)",
+             "2026-11-01T08:00:05+00:00 node-a kernel: " + old,
+             "2026-11-15T09:00:00+00:00 node-a kernel: Linux version 6.4.0-150600.23-default (geeko@buildhost)",
+             "2026-11-15T09:00:05+00:00 node-a kernel: " + new]
+    for chunk in (nodes.KERNEL_CHUNK, 150):  # one block, then one line or so per block
+        monkeypatch.setattr(nodes, "KERNEL_CHUNK", chunk)
+        fw = parse_journal(blocks(journal(lines=lines), size=64))["journal_nic_firmware"]
+        assert fw == {"qede": {"Storm FW 8.59.1.0, Management FW 8.65.7.0": 1}}, chunk
+
+
+def test_read_node_takes_the_firmware_of_boot_txt_over_older_logs():
+    files = supportconfig_files()
+    files["boot.txt"] = boot_dmesg(FW_LINES[:1])
+    tree = nodes.NodeTree("node-a")
+    data = txz(files)
+    tree.add("scc/scc_supportconfig_node-a-AbCd.txz", len(data), lambda: __import__("io").BytesIO(data))
+    # the kernel log still holds the probe lines of the previous boot, older firmware
+    log = kernel_log(["Nov 01 08:00:00.000001 node-a kernel: Linux version 6.4.0-150600.23-default",
+                      "Nov 01 08:00:05.000001 node-a kernel: qede 37:00.00: Storm FW 8.50.0.0, Management FW "
+                      "8.60.0.0 [MBI 8.60.1] [eth0]"]).encode()
+    tree.add("logs/kernel.log", len(log), lambda: __import__("io").BytesIO(log))
+    facts, _ = read_node(tree, "2026-11-26T07:00:00Z")
+    assert facts["nic_firmware"] == {"qede": {"Storm FW 8.59.1.0, Management FW 8.65.7.0": 1}}
