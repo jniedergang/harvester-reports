@@ -1364,7 +1364,11 @@ def parse_stuck_processes(sc: SupportConfig) -> Optional[dict]:
 # vendors of storage arrays and virtual disks: their LUNs report no media health of their own
 SAN_VENDORS = ("PURE", "NETAPP", "DGC", "3PARDATA", "LIO-ORG", "IET", "NIMBLE", "HUAWEI", "EMC", "IBM", "HITACHI",
                "FUJITSU", "DELL", "COMPELNT", "QEMU", "VMWARE", "MSFT", "LONGHORN", "SYNOLOGY", "TrueNAS")
+SAN_VENDORS_UPPER = tuple(v.upper() for v in SAN_VENDORS)
 SAN_PRODUCTS = ("FlashArray", "VIRTUAL-DISK", "2145", "OPEN-V", "VRAID", "LUN", "Virtual disk", "SYMMETRIX")
+# logical volumes of a RAID controller (HPE Smart Array, Broadcom MegaRAID, Dell PERC): the physical
+# disks behind them are not visible to smartctl --all (upper case, compared with the upper-cased product)
+RAID_PRODUCTS = ("LOGICAL VOLUME", "MEGARAID", "PERC ", "MR9", "RAID", "VIRTUAL DRIVE")
 SMART_UNREADABLE = ("Operation not permitted", "Unable to detect device type", "Permission denied",
                     "No such device", "failed: ")
 ATA_ATTR_RE = re.compile(r"^\s*(\d{1,3})\s+([\w-]+)\s+0x[0-9a-fA-F]+\s+(\d+)\s+(\d+)\s+(\S+)\s+\S+\s+\S+\s+\S+\s+(\d+)", re.M)
@@ -1383,11 +1387,12 @@ def _num(text: Optional[str]) -> Optional[int]:
 def parse_smart_details(sc: SupportConfig) -> Optional[dict]:
     """Per local disk: model, serial, health, wear (percent used), reallocated / pending /
     uncorrectable sectors, media errors, temperature, power-on hours, NVMe critical warning; plus the
-    number of smartctl outputs that could not open their disk and of SAN LUNs left out. None when
+    number of smartctl outputs that could not open their disk, of SAN LUNs and of RAID logical
+    volumes left out (NVMe: available spare and its threshold too). None when
     fs-smartmon.txt has no smartctl output at all."""
     if "fs-smartmon.txt" not in sc.files:
         return None
-    disks, unreadable, san, total = [], 0, 0, 0
+    disks, unreadable, san, logical, total = [], 0, 0, 0, 0
     for head, body in sc.sections("fs-smartmon.txt").items():
         m = re.match(r"\S*smartctl --all (/dev/\S+)", head)
         if not m:
@@ -1400,8 +1405,11 @@ def parse_smart_details(sc: SupportConfig) -> Optional[dict]:
         if not model:
             unreadable += 1 if any(x in body for x in SMART_UNREADABLE) or body.strip() else 0
             continue
-        if vendor.upper() in SAN_VENDORS or any(p in model for p in SAN_PRODUCTS):
+        if vendor.upper() in SAN_VENDORS_UPPER or any(p in model for p in SAN_PRODUCTS):
             san += 1
+            continue
+        if any(p in model.upper() for p in RAID_PRODUCTS):
+            logical += 1
             continue
         if len(disks) >= MAX_SMART_DISKS:
             continue
@@ -1430,6 +1438,10 @@ def parse_smart_details(sc: SupportConfig) -> Optional[dict]:
         temp = kv.get("Temperature") or kv.get("Current Drive Temperature")
         if temp and _num(temp) is not None and "temperature_c" not in d:
             d["temperature_c"] = _num(temp)
+        for label, key in (("Available Spare", "available_spare"), ("Available Spare Threshold",
+                                                                     "available_spare_threshold")):
+            if label in kv and _num(kv[label]) is not None:
+                d[key] = _num(kv[label])
         if "Critical Warning" in kv:
             try:
                 d["critical_warning"] = int(kv["Critical Warning"].split()[0], 16)
@@ -1444,7 +1456,7 @@ def parse_smart_details(sc: SupportConfig) -> Optional[dict]:
         disks.append(d)
     if not total:
         return None
-    return {"smart_disks": disks, "smart_unreadable": unreadable, "smart_san": san}
+    return {"smart_disks": disks, "smart_unreadable": unreadable, "smart_san": san, "smart_logical": logical}
 
 
 # --- OEM and configuration files -------------------------------------------------------------

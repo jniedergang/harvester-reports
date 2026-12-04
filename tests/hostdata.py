@@ -163,14 +163,16 @@ def smart_ata(model="SSD 960GB DEMO", serial="DEMO0001", health="PASSED", reallo
             % (model, serial, health, realloc, hours, life, life, temp, pending, unc))
 
 
-def smart_nvme(model="NVME DEMO 1.6TB", serial="NVDEMO01", used=3, temp=38, media=0, warning="0x00"):
+def smart_nvme(model="NVME DEMO 1.6TB", serial="NVDEMO01", used=3, temp=38, media=0, warning="0x00", spare=100,
+               spare_threshold=10):
     return ("smartctl 7.5\n=== START OF INFORMATION SECTION ===\nModel Number:                       %s\n"
             "Serial Number:                      %s\n\n=== START OF SMART DATA SECTION ===\n"
             "SMART overall-health self-assessment test result: PASSED\n\nSMART/Health Information (NVMe Log 0x02)\n"
             "Critical Warning:                   %s\nTemperature:                        %d Celsius\n"
-            "Available Spare:                    100%%\nPercentage Used:                    %d%%\n"
+            "Available Spare:                    %d%%\nAvailable Spare Threshold:          %d%%\n"
+            "Percentage Used:                    %d%%\n"
             "Power On Hours:                     21,345\nMedia and Data Integrity Errors:    %d\n"
-            % (model, serial, warning, temp, used, media))
+            % (model, serial, warning, temp, spare, spare_threshold, used, media))
 
 
 def smart_scsi(vendor="DEMO", product="SAS SSD 800", serial="SASDEMO1", used=2, defects=0, unc=0, temp=30):
@@ -189,6 +191,11 @@ def smart_scsi(vendor="DEMO", product="SAS SSD 800", serial="SASDEMO1", used=2, 
 SMART_DENIED = ("smartctl 7.5 2025-04-30 r5714 [x86_64-linux-6.12.0-1-default] (SUSE RPM)\n"
                 "Copyright (C) 2002-25, Bruce Allen, Christian Franke, www.smartmontools.org\n\n"
                 "Smartctl open device: /dev/sdc failed: Operation not permitted\n")
+HPE_LOGICAL = ("smartctl 7.5\n=== START OF INFORMATION SECTION ===\nVendor:               HP\n"
+               "Product:              LOGICAL VOLUME\nRevision:             7.00\nSerial number:        PDNLL0DEMO01\n"
+               "SMART support is:     Unavailable - device lacks SMART capability.\n")
+TRUENAS_LUN = ("smartctl 7.5\n=== START OF INFORMATION SECTION ===\nVendor:               TrueNAS\n"
+               "Product:              iSCSI Disk\nSerial number:        DEMOLUN2\nSMART Health Status: OK\n")
 SAN_LUN = ("smartctl 7.5\n=== START OF INFORMATION SECTION ===\nVendor:               PURE\nProduct:              FlashArray\n"
            "Serial number:        DEMOLUN1\nSMART Health Status: OK\n")
 

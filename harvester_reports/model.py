@@ -215,6 +215,7 @@ class HostRecord:
     smart_disks: Optional[List[dict]] = None  # {"device", "model", "serial", "type", "health", "wear_pct", ...}
     smart_unreadable: Optional[int] = None  # smartctl outputs that could not open their disk
     smart_san: Optional[int] = None  # SAN LUNs left out of the SMART checks
+    smart_logical: Optional[int] = None  # RAID logical volumes left out (their disks are not visible)
     stuck_processes: Optional[dict] = None  # {"d", "z", "d_cmds", "z_cmds"}
     warning_events: Optional[List[dict]] = None  # Warning events of the Node object (as on VMRecord)
     bundle_sections: Dict[str, bool] = field(default_factory=dict)

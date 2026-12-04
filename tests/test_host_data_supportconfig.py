@@ -3,7 +3,7 @@ SMART details and D/Z processes (parsers on synthetic excerpts in the formats of
 from harvester_reports.sources import nodes
 from harvester_reports.sources.nodes import (host_filesystems, parse_boot, parse_df, parse_journal, parse_kernel_log,
                                              parse_supportconfig, read_node, read_supportconfig)
-from hostdata import (SAN_LUN, SMART_DENIED, basic_health, boot_dmesg, journal, kernel_log, smart_ata, smart_nvme,
+from hostdata import (HPE_LOGICAL, SAN_LUN, SMART_DENIED, TRUENAS_LUN, basic_health, boot_dmesg, journal, kernel_log, smart_ata, smart_nvme,
                       smart_scsi, smartmon, supportconfig_files, txz)
 
 STREAMED = {"messages.txt": parse_journal, "boot.txt": parse_boot}
@@ -351,3 +351,12 @@ def test_read_node_takes_the_firmware_of_boot_txt_over_older_logs():
     tree.add("logs/kernel.log", len(log), lambda: __import__("io").BytesIO(log))
     facts, _ = read_node(tree, "2026-11-26T07:00:00Z")
     assert facts["nic_firmware"] == {"qede": {"Storm FW 8.59.1.0, Management FW 8.65.7.0": 1}}
+
+
+def test_smart_leaves_out_mixed_case_san_vendors_and_raid_logical_volumes():
+    f = _facts(**{"fs-smartmon.txt": smartmon({"sda": HPE_LOGICAL, "sdb": TRUENAS_LUN, "sdc": SAN_LUN,
+                                               "nvme0n1": smart_nvme(spare=5, spare_threshold=10)})})
+    assert [d["device"] for d in f["smart_disks"]] == ["nvme0n1"]
+    assert (f["smart_san"], f["smart_logical"]) == (2, 1)
+    nvme = f["smart_disks"][0]
+    assert (nvme["available_spare"], nvme["available_spare_threshold"]) == (5, 10)

@@ -374,9 +374,10 @@ boot only: `boot.txt` first, else the last boot in the journal, else in the kern
 `HOST-FS-FULL` warns from `host_fs_warn_percent` (85 %) of space or inodes used, critical from
 `host_fs_critical_percent` (95 %); `HOST-DISK-HEALTH` reads the SMART details
 (`host_disk_wear_warn_percent` 80, `host_disk_reallocated_warn` 100, `host_disk_temperature_warn_celsius`
-65; an NVMe critical warning is critical; a failed overall health stays with `HOST-DISK-ERRORS`) and
-is not evaluable when smartctl could not open the disks, as in supportconfigs collected without
-the needed privileges; `HOST-STUCK-PROCESSES` warns on processes in D state at capture (zombies
+65; an NVMe critical warning or an available spare below its threshold is critical; a failed
+overall health stays with `HOST-DISK-ERRORS`; SAN LUNs and RAID logical volumes such as HPE
+`LOGICAL VOLUME` are left out) and is not evaluable when smartctl could not open the disks, as in
+supportconfigs collected without the needed privileges, or sees only RAID logical volumes; `HOST-STUCK-PROCESSES` warns on processes in D state at capture (zombies
 are information) and is not evaluable when `ps` produced no output in the supportconfig.
 
 ## Events and PodDisruptionBudgets

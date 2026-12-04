@@ -133,3 +133,16 @@ def test_the_host_panel_shows_the_supportconfig_data():
     assert rows["NIC firmware"] == "qede: Storm FW 8.59.1.0, Management FW 8.65.7.0 (10)"
     assert rows["Processes in D / Z state"] == "D: 1 [kworker/u96:2]"
     assert "Filesystems" not in {label for _, items in _host_topics(host("b")) for label, _, _ in items}
+
+
+def test_disk_health_nvme_spare_below_threshold_and_raid_logical_volumes_only():
+    base = {"device": "nvme0n1", "model": "NVME DEMO", "serial": "N1", "type": "nvme", "health": "PASSED"}
+    hosts = [host("spare", smart_disks=[dict(base, available_spare=5, available_spare_threshold=10)],
+                  smart_unreadable=0),
+             host("spare-ok", smart_disks=[dict(base, available_spare=50, available_spare_threshold=10)],
+                  smart_unreadable=0),
+             host("raid", smart_disks=[], smart_unreadable=0, smart_san=0, smart_logical=2)]
+    got, counts = run("HOST-DISK-HEALTH", hosts)
+    assert got["spare"] == ("critical", "nvme0n1 (NVME DEMO, serial N1) available spare 5% below its threshold 10%")
+    assert "spare-ok" not in got and "raid" not in got
+    assert counts == {"pass": 1, "finding": 1, "na": 1}

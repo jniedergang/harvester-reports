@@ -992,6 +992,10 @@ def _disk_health(vms, cluster, cfg):
         if not h.smart_disks:
             if unreadable:
                 return ("na", unreadable)
+            if h.smart_logical:
+                return ("na", "only RAID logical volumes (%d): the health of the physical disks behind the controller "
+                              "is not visible to smartctl --all (check it with the controller tool or the BMC)"
+                        % h.smart_logical)
             return ("pass", "only SAN LUNs (%d), no local disk with SMART data" % (h.smart_san or 0)) if h.smart_san \
                 else ("na", "no smartctl output with disk data")
         issues, severity = [], "info"
@@ -1005,6 +1009,9 @@ def _disk_health(vms, cluster, cfg):
             name = "%s (%s%s)" % (d.get("device"), d.get("model") or "?", ", serial %s" % d["serial"] if d.get("serial") else "")
             if d.get("critical_warning"):
                 add("%s NVMe critical warning 0x%02x" % (name, d["critical_warning"]), "critical")
+            spare, floor = d.get("available_spare"), d.get("available_spare_threshold")
+            if spare is not None and floor is not None and spare < floor:
+                add("%s available spare %d%% below its threshold %d%%" % (name, spare, floor), "critical")
             if d.get("wear_pct") is not None and d["wear_pct"] >= cfg["host_disk_wear_warn_percent"]:
                 add("%s %d%% of its endurance used" % (name, d["wear_pct"]), "warning")
             for key, label in (("pending", "pending sector(s)"), ("uncorrectable", "uncorrectable error(s)"),
@@ -1231,9 +1238,10 @@ HOST_RULES = [
           "SMART details of the local disks (smartctl --all of the supportconfig; SAN LUNs left out): endurance "
           "used from host_disk_wear_warn_percent (80 %), pending or uncorrectable sectors and NVMe media errors, "
           "reallocated sectors (from host_disk_reallocated_warn, 100, a warning), temperature from "
-          "host_disk_temperature_warn_celsius (65 C), and an NVMe critical warning (critical). A failed overall "
-          "health is reported by HOST-DISK-ERRORS. Not evaluable when smartctl could not open the disks in the "
-          "supportconfig container.",
+          "host_disk_temperature_warn_celsius (65 C), and an NVMe critical warning or available spare below its "
+          "threshold (critical). A failed overall health is reported by HOST-DISK-ERRORS. Not evaluable when smartctl "
+          "could not open the disks in the supportconfig container, or when it sees only RAID logical volumes "
+          "(HPE Smart Array, MegaRAID, PERC), whose physical disks it cannot read.",
           "Plan the replacement of worn or failing disks with the server vendor; check cooling for hot disks.",
           [SMARTMONTOOLS, HV_TROUBLESHOOT], _disk_health),
     _rule("HOST-STUCK-PROCESSES", "Processes stuck in D state or zombies on a host", "warning",

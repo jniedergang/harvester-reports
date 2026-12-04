@@ -47,7 +47,7 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   Re-run `access create` (or re-apply the example) to grant them; without them the two rules are
   not evaluable.
 - JSON: hosts gain `storage_events`, `link_flaps`, `nic_firmware`, `filesystems`, `smart_disks`,
-  `smart_unreadable`, `smart_san`, `stuck_processes` and `warning_events`; VMs gain
+  `smart_unreadable`, `smart_san`, `smart_logical`, `stuck_processes` and `warning_events`; VMs gain
   `warning_events`; the cluster gains `warning_events`, `event_namespaces`, `pdbs` and
   `pdb_namespaces` (additive: a report written before 0.9.0 loads with them unknown).
 

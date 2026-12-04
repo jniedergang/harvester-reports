@@ -446,6 +446,8 @@ def _smart_text(h) -> str:
         lines.append("%d disk(s) not readable by smartctl in the supportconfig" % h.smart_unreadable)
     if h.smart_san:
         lines.append("%d SAN LUN(s) left out" % h.smart_san)
+    if h.smart_logical:
+        lines.append("%d RAID logical volume(s) left out (their physical disks are not visible)" % h.smart_logical)
     return "\n".join(lines) or "no smartctl output"
 
 
