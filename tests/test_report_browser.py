@@ -8,7 +8,7 @@ from harvester_reports import render_html
 from harvester_reports.drivers import version_tuple
 
 sync_api = pytest.importorskip("playwright.sync_api")
-TABS = ["summary", "findings", "vms", "hosts", "drivers", "cluster", "collection"]
+TABS = ["problems", "summary", "findings", "vms", "hosts", "drivers", "cluster", "collection"]
 
 
 @pytest.fixture(scope="module")
@@ -57,8 +57,10 @@ def _column(p, table, index):
 
 
 def test_tabs_switch_panels_and_keep_the_hash(page, report_url):
+    assert _visible_panels(page) == ["problems"]  # the default tab when there is a finding
+    assert page.get_attribute("#tab-problems", "aria-selected") == "true"
+    page.click("#tab-summary")
     assert _visible_panels(page) == ["summary"]
-    assert page.get_attribute("#tab-summary", "aria-selected") == "true"
     page.click("#tab-findings")
     assert _visible_panels(page) == ["findings"] and "tab=findings" in page.url
     page.focus("#tab-findings")
@@ -115,6 +117,7 @@ def test_filters_and_cluster_selector_combine(page):
 
 
 def test_rule_rows_expand_and_top_rules_link_to_them(page):
+    page.click("#tab-summary")
     link = page.locator("#p-summary ol.top a").first
     rule = link.text_content()
     link.click()
@@ -173,11 +176,15 @@ def test_hostile_strings_stay_text(browser, tmp_path):
     ctx.close()
 
 
-def test_without_javascript_every_section_is_shown(browser, report_url):
+def test_without_javascript_every_section_is_shown(browser, report_url, synthetic):
     ctx = browser.new_context(java_script_enabled=False)
     p = ctx.new_page()
     p.goto(report_url)
     assert _visible_panels(p) == TABS
+    total = sum(len(c.findings) for c in synthetic.clusters)
+    assert p.locator("#problems tbody tr").count() == total  # the static table, in default order
+    assert p.locator("#rules > tbody").count() == len(synthetic.rules)  # rules without findings shown too
+    assert p.locator("#rules > tbody").last.is_visible()
     assert p.locator("nav.toc").is_visible()
     assert p.locator("button, input, select, [role=tab]").count() == 0
     ctx.close()
@@ -193,8 +200,89 @@ def test_print_media_hides_backdrop_and_panel_and_shows_every_tab(page):
 
 def test_hash_routing_ignores_inherited_object_properties(page, report_url):
     page.goto(report_url + "#tab=constructor")
-    assert _visible_panels(page) == ["summary"]
+    assert _visible_panels(page) == ["problems"]
     page.goto(report_url + "#vm=__proto__")
     assert not page.locator("[role=dialog]").is_visible()
     page.goto(report_url + "#vm=toString")
     assert not page.locator("[role=dialog]").is_visible()
+
+
+def _problem_keys(p):
+    return p.eval_on_selector_all("#problems tbody tr:not(.hide)", "rows => rows.map(r => [r.dataset.fsev, r.dataset.rule])")
+
+
+def test_problems_default_order_sort_and_filters(page, synthetic):
+    rank = {"critical": 0, "warning": 1, "info": 2}
+    keys = _problem_keys(page)
+    assert len(keys) == sum(len(c.findings) for c in synthetic.clusters)
+    assert keys == sorted(keys, key=lambda k: (rank[k[0]], k[1]))
+    names = page.eval_on_selector_all("#problems thead th", "ths => ths.map(t => t.textContent.trim())")
+    page.locator("#problems th", has_text="Target").locator("button").click()
+    targets = _column(page, "problems", names.index("Target"))
+    assert targets == sorted(targets, key=str.lower) and _problem_keys(page) != keys
+    page.click("#p-problems .chip:text-is('warning')")
+    assert {k[0] for k in _problem_keys(page)} == {"warning"}
+    shown = len(_problem_keys(page))
+    assert page.locator("#tab-problems .cnt").text_content() == str(shown)
+    assert page.locator("#p-problems .count").text_content().startswith("%d of " % shown)
+    page.select_option("#p-problems select[aria-label='Target kind']", "host")
+    kinds = page.eval_on_selector_all("#problems tbody tr:not(.hide)", "rows => rows.map(r => r.dataset.kind)")
+    assert kinds and set(kinds) == {"host"}
+    page.select_option("#p-problems select[aria-label='Target kind']", "")
+    theme = page.eval_on_selector("#p-problems select[aria-label='Theme']", "s => s.options[1].value")
+    page.select_option("#p-problems select[aria-label='Theme']", theme)
+    scopes = page.eval_on_selector_all("#problems tbody tr:not(.hide)", "rows => rows.map(r => r.dataset.scopeV)")
+    assert scopes and set(scopes) == {theme}
+    page.fill("#p-problems input[type=search]", "zzz-no-such-text")
+    assert _problem_keys(page) == [] and page.locator("#tab-problems .cnt").text_content() == "0"
+
+
+def test_problems_targets_open_the_side_panel_and_the_fix_expands(page):
+    vm = page.locator("#problems td[data-vm] button.vm").first
+    name = vm.text_content().split("/")[-1]
+    vm.click()
+    assert page.locator("[role=dialog] h2").text_content() == name and "vm=" in page.url
+    page.keyboard.press("Escape")
+    host = page.locator("#problems td[data-host] button.vm").first
+    host_name = host.text_content()
+    host.click()
+    assert page.locator("[role=dialog] h2").text_content() == host_name and "host=" in page.url
+    page.keyboard.press("Escape")
+    row = page.locator("#problems tbody tr").first
+    row.locator("button.exp").click()
+    assert row.locator("td.det .fix").is_visible() and "Fix." in row.locator("td.det .fix").text_content()
+    row.locator("button.exp").click()
+    assert row.locator("td.det .fix").count() == 0
+
+
+def test_summary_severity_figures_open_problems_filtered(page, report_url):
+    page.click("#tab-summary")
+    page.locator("#p-summary .scope[data-scope='*'] a.kpi[data-sev='critical']").click()
+    assert _visible_panels(page) == ["problems"] and "sev=critical" in page.url
+    assert {k[0] for k in _problem_keys(page)} == {"critical"}
+    assert page.get_attribute("#p-problems .chip:text-is('critical')", "aria-pressed") == "true"
+    page.goto(report_url + "#tab=problems&sev=info")
+    assert {k[0] for k in _problem_keys(page)} == {"info"}
+
+
+def test_findings_collapse_the_rules_without_findings(page):
+    page.click("#tab-findings")
+    without = page.eval_on_selector_all("#rules > tbody", "b => b.filter(x => x.rows[0].cells[5].textContent === '0').length")
+    assert without > 0
+    assert page.locator("#rules > tbody:not(.hide)").count() == page.locator("#rules > tbody").count() - without
+    more = page.locator("#p-findings button.more-rules")
+    assert more.text_content() == "Show rules without findings (%d)" % without
+    more.click()
+    assert page.locator("#rules > tbody:not(.hide)").count() == page.locator("#rules > tbody").count()
+    assert more.get_attribute("aria-expanded") == "true"
+    more.click()
+    hidden = page.eval_on_selector("#rules > tbody.hide", "b => b.id.slice(5)")
+    page.goto(page.url.split("#")[0] + "#rule-" + hidden)  # a link to a collapsed rule still opens it
+    assert page.locator("[id='rule-%s'] tr.more" % hidden).is_visible()
+
+
+def test_print_shows_the_collapsed_rules(page):
+    page.click("#tab-findings")
+    page.emulate_media(media="print")
+    assert page.locator("#rules > tbody").last.is_visible()
+    assert page.locator("#p-problems").is_visible()

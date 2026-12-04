@@ -11,7 +11,7 @@ from harvester_reports.model import ClusterFacts, VMRecord
 from harvester_reports.report import assets
 
 SCRIPT_RE = re.compile(r"<script\b.*?</script>", re.S | re.I)
-TABS = ["summary", "findings", "vms", "hosts", "drivers", "cluster", "collection"]
+TABS = ["problems", "summary", "findings", "vms", "hosts", "drivers", "cluster", "collection"]
 
 
 @pytest.fixture(scope="module")
@@ -30,7 +30,7 @@ def _data(html):
     return json.loads(m.group(1))
 
 
-def test_seven_panels_in_order_with_a_link_list_that_works_without_scripts(single):
+def test_panels_in_order_with_a_link_list_that_works_without_scripts(single):
     html = render_html(single)
     positions = [html.index("id='p-%s'" % t) for t in TABS]
     assert positions == sorted(positions)
@@ -149,7 +149,7 @@ def test_the_script_never_writes_markup():
 
 def test_assets_stay_small_and_free_of_external_resources():
     size = len(assets.CSS.encode()) + len(assets.JS.encode())
-    assert size < 30 * 1024, size
+    assert size < 34 * 1024, size  # 0.9.0: Problems tab and collapsed rules
     for needle in ("src=", "url(", "@import", "http://", "https://", "\u2014", "\u2192"):
         assert needle not in assets.CSS + assets.JS, needle
 
@@ -165,3 +165,40 @@ def test_without_scripts_nothing_interactive_is_left_behind(synthetic):
     for needle in ("<button", "<input", "<select", "role='tab'", "aria-sort"):
         assert needle not in stripped, needle
     assert not re.search(r"<[^>]*\shidden[\s>=]", stripped)
+
+
+def test_problems_lists_every_finding_most_severe_first(single):
+    html = render_html(single)
+    problems = _panel(html, "problems")
+    rows = re.findall(r"<tr data-c='0' data-fsev='([a-z]+)' data-rule='([^']+)' data-kind='([a-zA-Z]+)'", problems)
+    c = single.clusters[0]
+    assert len(rows) == len(c.findings)
+    rank = {"critical": 0, "warning": 1, "info": 2}
+    assert [(s, r) for s, r, _ in rows] == sorted(((f.severity, f.rule_id) for f in c.findings),
+                                                   key=lambda x: (rank[x[0]], x[1]))
+    assert {k for _, _, k in rows} <= {"VM", "host", "cluster", "fleet"}
+    assert "VM" in {k for _, _, k in rows}
+    assert "href='#rule-HW-EMULATED-NIC'" in problems and "data-vm=" in problems
+    assert _data(html)["nf"] == len(c.findings)
+
+
+def test_summary_severity_figures_link_to_problems(single):
+    summary = _panel(render_html(single), "summary")
+    for sev in ("critical", "warning", "info"):
+        assert "<a class='kpi k-%s' href='#p-problems' data-sev='%s'" % (sev, sev) in summary
+
+
+def test_a_report_without_findings_has_an_empty_problems_tab():
+    c = ClusterAudit(name="clean", source="bundle", harvester_version="v1.8.2", vms=[], cluster=ClusterFacts(),
+                     findings=[], counts={}, errors=[])
+    html = render_html(AuditResult("0.9.0", "2026-12-04T00:00:00Z", [], [c]))
+    assert "No finding" in _panel(html, "problems") and "<table id='problems'" not in html
+    assert _data(html)["nf"] == 0  # the script opens the Summary tab by default
+
+
+def test_findings_csv_follows_the_problems_order(single):
+    from harvester_reports import render_csv
+    lines = render_csv(single)["findings.csv"].splitlines()[1:]
+    rank = {"critical": 0, "warning": 1, "info": 2}
+    keys = [(rank[l.split(",")[2]], l.split(",")[1]) for l in lines]
+    assert keys == sorted(keys) and len(keys) == len(single.clusters[0].findings)

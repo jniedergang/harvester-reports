@@ -110,7 +110,9 @@ def render_csv(result) -> dict:
         for vm in c.vms:
             row = vm_row(vm)
             vm_rows.append([_csv_safe(c.name)] + [_csv_safe(row[k]) for k in VM_COLUMNS])
-        for f in c.findings:
+        # same order as the Problems tab of the HTML report: severity, rule id, target
+        for f in sorted(c.findings, key=lambda f: ({"critical": 0, "warning": 1, "info": 2}.get(f.severity, 9),
+                                                    f.rule_id, f.target)):
             finding_rows.append([_csv_safe(c.name), f.rule_id, f.severity, _csv_safe(f.target), _csv_safe(f.detail)])
     host_rows = [[_csv_safe(c.name)] + [_csv_safe(host_row(h)[k]) for k in HOST_COLUMNS]
                  for c in result.clusters for h in c.cluster.hosts]

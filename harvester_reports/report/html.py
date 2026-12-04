@@ -18,7 +18,7 @@ from harvester_reports.report.tabular import VM_COLUMNS, driver_rows, host_row, 
 ORDER = {"critical": 0, "warning": 1, "info": 2}
 SEVERITIES = ("critical", "warning", "info")
 CODE_RE = re.compile(r"`([^`]+)`")
-TABS = (("summary", "Summary"), ("findings", "Findings"), ("vms", "Virtual machines"), ("hosts", "Hosts"),
+TABS = (("problems", "Problems"), ("summary", "Summary"), ("findings", "Findings"), ("vms", "Virtual machines"), ("hosts", "Hosts"),
         ("drivers", "Guest drivers"), ("cluster", "Cluster"), ("collection", "Collection"))
 # VM table: column key -> (header, sort type); text is the default type
 VM_HEADERS = {
@@ -176,8 +176,13 @@ def _kpis(index, ci) -> str:
         items.append((sum(1 for hi in hosts if index.by_host.get(hi)), "hosts with findings", ""))
     items += [(sev[s], s, s) for s in SEVERITIES]
     items.append((na, "checks not evaluable", "na"))
-    return "<div class='kpis'>%s</div>" % "".join(
-        "<div class='kpi%s'><b>%d</b>%s</div>" % (" k-" + cls if cls else "", n, e(label)) for n, label, cls in items)
+
+    def tile(n, label, cls):
+        if cls in SEVERITIES:  # a link to the Problems tab, pre-filtered on this severity by the script
+            return ("<a class='kpi k-%s' href='#p-problems' data-sev='%s' title='Show the %s findings'><b>%d</b>%s</a>"
+                    % (cls, cls, cls, n, e(label)))
+        return "<div class='kpi%s'><b>%d</b>%s</div>" % (" k-" + cls if cls else "", n, e(label))
+    return "<div class='kpis'>%s</div>" % "".join(tile(*item) for item in items)
 
 
 def _collection_badge(index, ci) -> str:
@@ -235,6 +240,52 @@ def _summary(index) -> str:
             out.append("<section class='cluster' data-scope='%d' data-only='1'><h3>Cluster %s</h3>%s%s%s%s</section>"
                        % (ci, e(c.name), _cluster_meta(c), _kpis(index, ci), _collection_badge(index, ci),
                           _top_rules(index, ci)))
+    return "".join(out)
+
+
+# --- Problems --------------------------------------------------------------------------------
+
+def problem_sort_key(f):
+    """The default order of the Problems tab and of findings.csv: severity, rule id, target."""
+    return (ORDER.get(f.severity, 9), f.rule_id, f.target)
+
+
+def _target_kind(index, ci, target):
+    if (ci, target) in index.vm_ids:
+        return "VM"
+    if (ci, target) in index.host_ids:
+        return "host"
+    return "fleet" if target == "fleet" or target.startswith("fleet/") else "cluster"
+
+
+def _problems(index) -> str:
+    r = index.result
+    items = sorted(((ci, f) for ci, c in enumerate(r.clusters) for f in c.findings),
+                   key=lambda x: (problem_sort_key(x[1]), x[0]))
+    out = ["<h2>Problems</h2>"]
+    if not items:
+        out.append("<p class='note'>No finding: every evaluated check passed. Checks that could not be evaluated "
+                   "are listed in the <a href='#p-findings'>Findings</a> tab.</p>")
+        return "".join(out)
+    out.append("<p class='note'>Every finding, most severe first. The fix of a rule is in the "
+               "<a href='#p-findings'>Findings</a> tab (and opens with the row).</p>")
+    head = ([("cluster", "")] if index.multi else []) + [
+        ("Severity", "sev"), ("Rule", ""), ("Scope", ""), ("Kind", ""), ("Target", ""), ("Detail", ""), ("Restart", "")]
+    rows = []
+    for ci, f in items:
+        rule = index.rules.get(f.rule_id) or {}
+        vi = index.vm_ids.get((ci, f.target))
+        hi = index.host_ids.get((ci, f.target)) if vi is None else None
+        attr = " data-vm='%d'" % vi if vi is not None else (" data-host='%d'" % hi if hi is not None else "")
+        rows.append("<tr data-c='%d' data-fsev='%s' data-rule='%s' data-kind='%s' data-scope-v='%s'>%s<td><span class='%s'>"
+                    "%s</span></td><td><a href='#rule-%s'><code>%s</code></a> %s</td><td>%s</td><td>%s</td><td%s>%s</td>"
+                    "<td class='det'>%s</td><td>%s</td></tr>" % (
+                        ci, e(f.severity), e(f.rule_id), _target_kind(index, ci, f.target), e(rule.get("scope", "")),
+                        "<td>%s</td>" % e(r.clusters[ci].name) if index.multi else "", e(f.severity),
+                        e(f.severity.upper()), e(f.rule_id), e(f.rule_id), e(rule.get("title", "")),
+                        e(rule.get("scope", "")), _target_kind(index, ci, f.target), attr, e(f.target), e(f.detail),
+                        "yes" if rule.get("restart") else "no"))
+    out.append(_table(head, rows, tid="problems"))
     return "".join(out)
 
 
@@ -773,6 +824,7 @@ def _data(index) -> dict:
         "errs": [len(c.errors) for c in index.result.clusters],
         "vms": [_vm_data(ci, vm) for ci, _, vm in index.vms],
         "hosts": [_host_data(ci, h) for ci, _, h in index.hosts],
+        "nf": sum(len(c.findings) for c in index.result.clusters),  # the default tab is Problems when > 0
     }
 
 
@@ -790,7 +842,7 @@ def render_html(result) -> str:
                     e(result.generated_at), e(result.tool_version)))
     parts.append("<nav class='toc' aria-label='Sections'>%s</nav><main>"
                  % "".join("<a href='#p-%s'>%s</a>" % (t, label) for t, label in TABS))
-    sections = {"summary": lambda: "<h2>Summary</h2>" + _summary(index), "findings": lambda: _findings(index),
+    sections = {"problems": lambda: _problems(index), "summary": lambda: "<h2>Summary</h2>" + _summary(index), "findings": lambda: _findings(index),
                 "vms": lambda: _vm_table(index), "hosts": lambda: _hosts_section(index),
                 "drivers": lambda: _drivers_section(index),
                 "cluster": lambda: _cluster_section(index), "collection": lambda: _collection_section(index)}
