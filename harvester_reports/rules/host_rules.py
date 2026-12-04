@@ -4,6 +4,7 @@ Every check runs per HostRecord: "na" when the data it needs was not collected f
 detail says which source was missing), "pass" when the host is out of scope (no iSCSI, no SAN,
 nothing running). Thresholds come from the config (documented defaults in config.py); multipath
 values come from the storage vendor's public documentation (VENDOR_PROFILES)."""
+import datetime
 from collections import Counter, defaultdict
 
 from harvester_reports.rules.base import Finding, Rule
@@ -815,45 +816,91 @@ STORAGE_LABELS = (("path_down", "path down"), ("all_paths_down", "all paths lost
                   ("queue_if_no_path", "queueing without path"), ("iscsi_conn_error", "iSCSI connection error"),
                   ("iscsi_login_rejected", "iSCSI login rejected"),
                   ("iscsi_recovery_timeout", "iSCSI session recovery timed out"),
-                  ("path_reinstated", "path reinstated"), ("kubelet_eviction", "kubelet eviction"),
-                  ("node_pressure", "node pressure"))
+                  ("kubelet_eviction", "kubelet eviction"), ("node_pressure", "node pressure"))
 PATH_FAILURES = ("path_down", "iscsi_conn_error", "iscsi_login_rejected", "queue_if_no_path")
+PATHS_LOST = ("all_paths_down", "iscsi_recovery_timeout")
+
+
+def _utc_time(ts):
+    """datetime of an ISO UTC time, None when unreadable."""
+    try:
+        return datetime.datetime.strptime((ts or "")[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return None
+
+
+def _minute(ts):
+    return (ts or "")[:16].replace("T", " ")
 
 
 def _storage_events(vms, cluster, cfg):
     hosts = cluster.hosts
     if not hosts:
         return _no_hosts(cluster)
+    recent_days = cfg["host_storage_events_recent_days"]
 
     def check(h):
         if h.storage_events is None:
             return ("na", _missing(h, "bundle", "system journal (messages.txt of the supportconfig)"))
         kinds = h.storage_events.get("kinds") or {}
         window = h.storage_events.get("window") or ["", ""]
+        # the age of the events is measured from the capture of the bundle (else the journal's end)
+        capture = _utc_time(((h.sources or {}).get("bundle") or {}).get("captured_at")) or _utc_time(window[1])
+        cutoff = capture - datetime.timedelta(days=recent_days) if capture else None
+
+        def age(ts):
+            t = _utc_time(ts)
+            return (capture - t).days if capture and t else None
+
+        def recent(kind):
+            days = (kinds.get(kind) or {}).get("days") or {}
+            return sum(n for day, n in days.items() if cutoff is None or day >= cutoff.strftime("%Y-%m-%d"))
+
         parts = []
         for kind, label in STORAGE_LABELS:
             ev = kinds.get(kind)
             if not ev or not ev.get("count"):
                 continue
-            text = "%s %s line(s)" % (label, _n(ev["count"]))
+            unit = "episode(s)" if kind == "path_down" else "event(s)"
+            text = "%s %s %s" % (label, _n(ev["count"]), unit)
             if kind == "path_down" and h.storage_events.get("path_devices"):
                 text += " on %d path(s)" % h.storage_events["path_devices"]
+            if ev.get("lines", ev["count"]) != ev["count"]:
+                text += ", %s lines" % _n(ev["lines"])
             if ev.get("first"):
-                text += " (%s to %s)" % (ev["first"][:16].replace("T", " "), ev["last"][:16].replace("T", " "))
+                text += ", %s to %s" % (_minute(ev["first"]), _minute(ev["last"]))
+                days = age(ev["last"])
+                if days is not None:
+                    text += ", %d day(s) before the capture" % days
             parts.append(text)
+        if h.storage_events.get("paths_down_at_end"):
+            parts.append("%d path(s) not reported up again by the end of the journal"
+                         % h.storage_events["paths_down_at_end"])
+        lost_last = max(((kinds.get(k) or {}).get("last") or "" for k in PATHS_LOST
+                         if (kinds.get(k) or {}).get("count")), default="")
+        lost = any((kinds.get(k) or {}).get("count") for k in PATHS_LOST)
+        lost_recent = lost and (cutoff is None or (_utc_time(lost_last) or capture) >= cutoff)
         failures = sum((kinds.get(k) or {}).get("count", 0) for k in PATH_FAILURES)
-        lost = sum((kinds.get(k) or {}).get("count", 0) for k in ("all_paths_down", "iscsi_recovery_timeout"))
+        failures_recent = sum(recent(k) for k in PATH_FAILURES)
         pressure = sum((kinds.get(k) or {}).get("count", 0) for k in ("kubelet_eviction", "node_pressure"))
         days = defaultdict(int)
-        for k in PATH_FAILURES + ("all_paths_down", "iscsi_recovery_timeout"):
+        for k in PATH_FAILURES + PATHS_LOST:
             for day, n in ((kinds.get(k) or {}).get("days") or {}).items():
                 days[day] += n
         busiest = max(sorted(days.items()), key=lambda dn: dn[1]) if days else None
-        detail = "; ".join(parts) + ("; busiest day %s (%s lines)" % (busiest[0], _n(busiest[1])) if busiest else "") \
-            + ("; journal %s to %s" % (_day(window[0]), _day(window[1])) if window and window[0] else "")
-        if lost:
+        if busiest:
+            parts.append("busiest day %s (%s events)" % (busiest[0], _n(busiest[1])))
+        if window and window[0]:
+            span = (_utc_time(window[1]) - _utc_time(window[0])).days if _utc_time(window[0]) and _utc_time(window[1]) \
+                else None
+            parts.append("journal %s to %s%s" % (_day(window[0]), _day(window[1]),
+                                                 " (%d days)" % span if span is not None else ""))
+        detail = "; ".join(parts)
+        if lost and lost_recent:
             return ("finding", detail, "critical")
-        if failures >= cfg["host_storage_path_events_warn"]:
+        if lost:
+            detail = "every path of a LUN lost on %s, older than %d days; %s" % (_day(lost_last), recent_days, detail)
+        if lost or failures_recent >= cfg["host_storage_path_events_warn"]:
             return ("finding", detail, "warning")
         if failures or pressure:
             return ("finding", detail, "info")
@@ -1147,9 +1194,14 @@ HOST_RULES = [
     _rule("HOST-STORAGE-PATH-EVENTS", "Storage path failures or node pressure in the system journal", "warning",
           "multipathd and iSCSI lines in the journal of the supportconfig show storage paths going down and coming "
           "back: repeated path losses precede I/O hangs, and \"remaining active paths: 0\" or an iSCSI \"session "
-          "recovery timed out\" means every path of a LUN was lost (critical). Counted per kind with the first and "
-          "last time and the busiest day, from host_storage_path_events_warn path down and iSCSI error lines (10) a "
-          "warning, fewer is information. Kubelet eviction and node pressure lines are shown too (information).",
+          "recovery timed out\" means every path of a LUN was lost: critical within the last "
+          "host_storage_events_recent_days (7) before the capture, a warning with its date when older. Path losses "
+          "are counted in episodes per path (multipathd repeats its line while a path stays down, the kernel logs "
+          "the same failure), iSCSI connection errors per event (the kernel and iscsid lines of one error count "
+          "once), each kind with its first and last time, its age and the busiest day, in UTC; from "
+          "host_storage_path_events_warn episodes and events (10) within the recent days a warning, otherwise "
+          "information. Kubelet eviction and node pressure lines are shown too (information); reinstated paths "
+          "are not failures. The detail states the journal window covered.",
           "Match the times with the switch, array and host network logs; check the iSCSI interfaces, cabling and "
           "array controller events, then the multipath settings (HOST-MULTIPATH-PROFILE).",
           [MULTIPATH_DOC, OPEN_ISCSI, EVERPURE_SUSE_ISCSI], _storage_events),

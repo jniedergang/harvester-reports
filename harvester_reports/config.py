@@ -58,7 +58,8 @@ DEFAULTS = {
     "host_ntp_max_offset_seconds": 0.1,
     "longhorn_disk_min_available_percentage": 25,  # used when the Longhorn setting is not read
     # 0.9.0 supportconfig data
-    "host_storage_path_events_warn": 10,  # path down + iSCSI error lines in the journal from which a warning
+    "host_storage_path_events_warn": 10,  # path down episodes + iSCSI error events (recent) from which a warning
+    "host_storage_events_recent_days": 7,  # journal events older than this before the capture are graded lower
     "host_link_flaps_warn": 3,  # link downs of one interface in the logs read
     "host_fs_warn_percent": 85,  # space or inode usage of a host filesystem
     "host_fs_critical_percent": 95,

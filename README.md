@@ -356,9 +356,15 @@ and `NODE-HYGIENE` cordoned and maintenance nodes, while version differences mov
 `HOST-VERSION-SKEW`.
 
 The 0.9.0 supportconfig rules: `HOST-STORAGE-PATH-EVENTS` is critical when the journal shows every
-path of a LUN lost ("remaining active paths: 0") or an iSCSI session recovery timeout, a warning
-from `host_storage_path_events_warn` path down and iSCSI error lines (10), information below (and
-for kubelet eviction or node pressure lines), with the busiest day named; `HOST-LINK-FLAPS` warns
+path of a LUN lost ("remaining active paths: 0") or an iSCSI session recovery timeout within the
+last `host_storage_events_recent_days` (7) before the capture, a warning with its date when older;
+a warning from `host_storage_path_events_warn` path down episodes and iSCSI error events (10)
+within those days, information otherwise (and for kubelet eviction or node pressure lines). A path
+down episode lasts from the first down line of a path (multipathd repeats it while the path stays
+down, the kernel logs "Failing path" for the same failure; a major:minor of a SCSI disk is mapped
+to its sdX name) until it is reported up or reinstated; the kernel and iscsid lines of one iSCSI
+connection error count once; reinstated paths are not failures. Times and days are UTC, each kind
+shows its age, and the detail states the journal window covered and the busiest day; `HOST-LINK-FLAPS` warns
 from `host_link_flaps_warn` link downs of one interface (3; a qede driver unload at shutdown and
 virtual interfaces are not counted; journal and kernel log overlap, and a bond slave's flap is
 logged by its driver and by bonding, so per interface the source with the most downs is kept); `HOST-NIC-FIRMWARE-SKEW` compares the firmware per NIC driver between

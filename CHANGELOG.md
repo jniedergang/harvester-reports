@@ -18,14 +18,15 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   (`#tab=problems&sev=<severity>`). The Findings tab collapses the rules without findings behind
   "Show rules without findings (N)" (expanded in print and without JavaScript).
 - Host data from the supportconfig, read in memory as in 0.8.0: the system journal
-  (`messages.txt`: multipathd, iSCSI and kubelet pressure events by kind and day, link downs), the
+  (`messages.txt`: multipathd, iSCSI and kubelet pressure events by kind and UTC day, link downs), the
   filesystems and the D/Z processes of `basic-health-check.txt`, the SMART details of
   `fs-smartmon.txt` and the NIC firmware probe lines (dmesg of `boot.txt`, journal, kernel log).
   `messages.txt` and `boot.txt` are streamed and counted with byte searches, never held;
   `boot.txt` is scanned in its first 16 MiB. Six host rules: `HOST-STORAGE-PATH-EVENTS`,
   `HOST-LINK-FLAPS`, `HOST-NIC-FIRMWARE-SKEW`, `HOST-FS-FULL`, `HOST-DISK-HEALTH`,
-  `HOST-STUCK-PROCESSES`, with the configuration keys `host_storage_path_events_warn`,
-  `host_link_flaps_warn`, `host_fs_warn_percent`, `host_fs_critical_percent`,
+  `HOST-STUCK-PROCESSES`, with the configuration keys `host_storage_path_events_warn` (path down
+  episodes and iSCSI error events, not lines), `host_storage_events_recent_days` (older journal
+  events are graded lower), `host_link_flaps_warn`, `host_fs_warn_percent`, `host_fs_critical_percent`,
   `host_disk_wear_warn_percent`, `host_disk_reallocated_warn` and
   `host_disk_temperature_warn_celsius`. The host side panel shows the new data. Each part of a
   supportconfig (and the kernel log) is parsed on its own: a part that fails on an unexpected

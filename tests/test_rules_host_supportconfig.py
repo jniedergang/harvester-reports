@@ -1,12 +1,18 @@
 """0.9.0 host rules from the supportconfig data: finding, pass and na for each (synthetic HostRecords)."""
-from test_rules_host import NO_BUNDLE, host, run
+from test_rules_host import CFG, NO_BUNDLE, OK, host, run
 
 DAY = "2026-11-07T15:51:53Z"
+CAPTURED = "2026-11-08T07:00:00Z"  # the day after DAY: events of DAY are recent
 
 
-def events(**kinds):
-    return {"kinds": {k: {"count": n, "first": DAY, "last": DAY, "days": {DAY[:10]: n}} for k, n in kinds.items()},
-            "window": ["2026-11-01T00:00:00Z", "2026-11-26T07:00:00Z"], "path_devices": 3}
+def events(window_end=CAPTURED, day=DAY, **kinds):
+    return {"kinds": {k: {"count": n, "lines": n * 3, "first": day, "last": day, "days": {day[:10]: n}}
+                      for k, n in kinds.items()},
+            "window": ["2026-11-01T00:00:00Z", window_end], "path_devices": 3}
+
+
+def captured(at):
+    return dict(OK, bundle={"status": "ok", "detail": "supportconfig", "captured_at": at})
 
 
 def test_storage_path_events_grades_by_evidence():
@@ -19,11 +25,30 @@ def test_storage_path_events_grades_by_evidence():
              host("none", storage_events=events()), host("nobundle", sources=NO_BUNDLE)]
     got, counts = run("HOST-STORAGE-PATH-EVENTS", hosts)
     assert got["lost"][0] == got["timeout"][0] == "critical"
-    assert "all paths lost 1 line(s)" in got["lost"][1] and "on 3 path(s)" in got["lost"][1]
-    assert got["many"][0] == "warning" and "busiest day 2026-11-07 (11 lines)" in got["many"][1]
+    assert "all paths lost 1 event(s)" in got["lost"][1] and "path down 4 episode(s) on 3 path(s), 12 lines" in got["lost"][1]
+    assert got["many"][0] == "warning" and "busiest day 2026-11-07 (11 events)" in got["many"][1]
     assert got["few"][0] == got["evict"][0] == "info"
-    assert "journal 2026-11-01 to 2026-11-26" in got["few"][1]
+    assert "reinstated" not in got["few"][1]  # context only, not a failure
+    assert "journal 2026-11-01 to 2026-11-08 (7 days)" in got["few"][1]
     assert counts == {"pass": 2, "finding": 5, "na": 1}
+
+
+def test_storage_path_events_older_than_the_recent_window_are_graded_lower():
+    late = "2026-11-26T07:07:50Z"  # DAY is 18 full days before this capture
+    hosts = [host("old-lost", storage_events=events(window_end=late, all_paths_down=1), sources=captured(late)),
+             host("old-many", storage_events=events(window_end=late, path_down=12), sources=captured(late)),
+             host("recent-lost", storage_events=events(all_paths_down=1), sources=captured(CAPTURED))]
+    got, _ = run("HOST-STORAGE-PATH-EVENTS", hosts)
+    assert got["old-lost"][0] == "warning" and got["recent-lost"][0] == "critical"
+    assert got["old-lost"][1].startswith("every path of a LUN lost on 2026-11-07, older than 7 days; all paths lost "
+                                         "1 event(s), 3 lines, 2026-11-07 15:51 to 2026-11-07 15:51, 18 day(s) "
+                                         "before the capture")
+    assert got["old-many"][0] == "info"
+    cfg = dict(CFG, host_storage_events_recent_days=30)
+    from test_rules_host import RULES
+    from harvester_reports.model import ClusterFacts
+    findings, _ = RULES["HOST-STORAGE-PATH-EVENTS"].check_fleet([], ClusterFacts(hosts=hosts), cfg)
+    assert {f.target: f.severity for f in findings}["old-lost"] == "critical"
 
 
 def test_link_flaps_threshold_per_interface():
