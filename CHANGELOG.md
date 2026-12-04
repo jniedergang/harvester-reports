@@ -27,7 +27,9 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   `HOST-STUCK-PROCESSES`, with the configuration keys `host_storage_path_events_warn`,
   `host_link_flaps_warn`, `host_fs_warn_percent`, `host_fs_critical_percent`,
   `host_disk_wear_warn_percent`, `host_disk_reallocated_warn` and
-  `host_disk_temperature_warn_celsius`. The host side panel shows the new data.
+  `host_disk_temperature_warn_celsius`. The host side panel shows the new data. Each part of a
+  supportconfig (and the kernel log) is parsed on its own: a part that fails on an unexpected
+  layout is recorded as a host files error and leaves only its own data unknown.
 - Kubernetes Warning events (live with the field selector `type=Warning`, and from the bundle) and
   PodDisruptionBudgets: events are attached to their VM (VM, VMI, virt-launcher pod, volume claim)
   and host (Node) and shown in the side panels; rules `EVENTS-WARNINGS` (by reason, configuration

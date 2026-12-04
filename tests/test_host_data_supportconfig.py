@@ -222,3 +222,69 @@ def test_a_bonded_nic_flap_logged_by_the_driver_and_by_bonding_counts_once():
     # a slave seen by bonding only (driver without link lines) is still counted
     only_bond = [("2026-11-09T10:00:00+00:00", "kernel", "bond0: (slave eno2): link status definitely down, disabling slave")]
     assert parse_journal(blocks(journal(lines=only_bond), size=4096))["journal_link_flaps"]["eno2"]["downs"] == 1
+
+
+def test_a_failing_streamed_parser_is_recorded_and_the_rest_of_the_archive_kept():
+    files = supportconfig_files()
+    files["messages.txt"] = journal(lines=STORAGE_LINES)
+    files["boot.txt"] = boot_dmesg(FW_LINES)
+
+    def broken(blocks):
+        next(blocks)
+        raise ValueError("unexpected journal layout")
+    sc = read_supportconfig(txz(files), streamed={"messages.txt": broken, "boot.txt": parse_boot})
+    assert "messages.txt" not in sc.streamed and "qede" in sc.streamed["boot.txt"]["boot_nic_firmware"]
+    assert "etc.txt" in sc.files and "systemd.txt" in sc.files
+    assert [(c, m.split(":")[0]) for c, m in sc.problems] == [("host_files_unreadable", "messages.txt parser failed")]
+    f = parse_supportconfig(sc)
+    assert "storage_events" not in f and f["sections"]["journal"] is False and f["cpu_model"]
+
+
+def test_a_failing_section_parser_keeps_the_other_host_facts(monkeypatch):
+    def broken(sc):
+        raise IndexError("list index out of range")
+    monkeypatch.setattr(nodes, "parse_smart_details", broken)
+    files = supportconfig_files()
+    files["basic-health-check.txt"] = basic_health()
+    tree = nodes.NodeTree("node-a")
+    data = txz(files)
+    tree.add("scc/scc_supportconfig_node-a-AbCd.txz", len(data), lambda: __import__("io").BytesIO(data))
+    facts, errors = read_node(tree, "2026-11-26T07:00:00Z")
+    assert "supportconfig" in facts["bundle_parts"] and facts["cpu_model"] and facts["filesystems"]
+    assert "smart_disks" not in facts
+    assert [e["code"] for e in errors] == ["host_files_unreadable"]
+    assert "SMART details parser failed: IndexError" in errors[0]["message"]
+
+
+def test_a_failing_kernel_log_parser_keeps_the_supportconfig(monkeypatch):
+    def broken(*a, **kw):
+        raise KeyError("x")
+    monkeypatch.setattr(nodes, "parse_kernel_log", broken)
+    tree = nodes.NodeTree("node-a")
+    data = txz(supportconfig_files())
+    tree.add("scc/scc_supportconfig_node-a-AbCd.txz", len(data), lambda: __import__("io").BytesIO(data))
+    log = kernel_log([]).encode()
+    tree.add("logs/kernel.log", len(log), lambda: __import__("io").BytesIO(log))
+    facts, errors = read_node(tree, "2026-11-26T07:00:00Z")
+    assert facts["cpu_model"] and "kernel_events" not in facts and "kernel log" not in facts["bundle_parts"]
+    assert "kernel log parser failed: KeyError" in errors[0]["message"]
+
+
+def test_an_unexpected_failure_reading_one_node_does_not_stop_the_others(tmp_path, monkeypatch):
+    for host in ("node-a", "node-b"):
+        oem = tmp_path / "nodes" / host / "configs" / "oem"
+        oem.mkdir(parents=True)
+        (oem / "90_multipath.yaml").write_text("name: multipath settings\n")
+    real = nodes.oem_categories
+
+    def flaky(text):
+        if flaky.calls == 0:
+            flaky.calls += 1
+            raise TypeError("unexpected")
+        return real(text)
+    flaky.calls = 0
+    monkeypatch.setattr(nodes, "oem_categories", flaky)
+    hosts, errors = nodes.load_bundle_hosts(str(tmp_path), workers=1)
+    assert set(hosts) == {"node-a", "node-b"}
+    assert sum(1 for h in hosts.values() if h.get("oem_files")) == 1
+    assert [e["code"] for e in errors] == ["host_files_unreadable"] and "TypeError" in errors[0]["message"]

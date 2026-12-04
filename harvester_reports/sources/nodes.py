@@ -241,17 +241,27 @@ def read_supportconfig(data: bytes, wanted: Iterable[str] = WANTED, max_member: 
             if not (info.isreg() or info.type not in tarfile.SUPPORTED_TYPES):
                 size = 0
             if info.isreg() and base in streamed and base not in results:
-                read = [0]
+                read, stream_errors = [0], []
 
                 def blocks(left=size):
                     while left > 0:
-                        block = stream.read(min(KERNEL_CHUNK, left))
-                        if not block:
-                            raise EOFError("archive member truncated")
+                        try:
+                            block = stream.read(min(KERNEL_CHUNK, left))
+                            if not block:
+                                raise EOFError("archive member truncated")
+                        except Exception as exc:  # the archive itself: never hidden as a parser failure
+                            stream_errors.append(exc)
+                            raise
                         left -= len(block)
                         read[0] += len(block)
                         yield block
-                results[base] = streamed[base](blocks())
+                try:
+                    results[base] = streamed[base](blocks())
+                except Exception as exc:
+                    if stream_errors:
+                        raise stream_errors[0]
+                    # a parser bug or an unexpected layout loses this member only, not the archive
+                    problems.append(("host_files_unreadable", "%s parser failed: %s" % (base, _exc_text(exc))))
                 stream.skip(_padded(size) - read[0])
                 continue
             if info.isreg() and base in wanted and base not in files:
@@ -271,6 +281,10 @@ def read_supportconfig(data: bytes, wanted: Iterable[str] = WANTED, max_member: 
     sc.problems = problems
     sc.streamed = results
     return sc
+
+
+def _exc_text(exc: BaseException) -> str:
+    return "%s: %s" % (type(exc).__name__, str(exc)[:200]) if str(exc) else type(exc).__name__
 
 
 def _kv(text: str, sep: str = ":") -> Dict[str, str]:
@@ -632,70 +646,113 @@ def parse_basic_environment(sc: SupportConfig) -> dict:
 
 
 def parse_supportconfig(sc: SupportConfig) -> dict:
-    """Host facts from one supportconfig; a missing section leaves its facts out (rules say na)."""
+    """Host facts from one supportconfig; a missing section leaves its facts out (rules say na). Each
+    part is parsed on its own: one that fails (an unexpected layout) is recorded in sc.problems and
+    leaves its facts out, the others are kept."""
     out: dict = {"sections": {}}
 
     def note(key, present):
         out["sections"][key] = bool(present)
 
-    lscpu = sc.section("hardware.txt", "/bin/lscpu") or sc.section("hardware.txt", "lscpu", prefix=True)
-    note("lscpu", lscpu)
-    if lscpu:
-        out.update(parse_lscpu(lscpu))
-    cmdline = sc.section("hardware.txt", "/proc/cmdline")
-    note("cmdline", cmdline is not None)
-    if cmdline is not None:
-        out["cmdline"] = cmdline.strip().splitlines()[0].strip() if cmdline.strip() else ""
-    out.update(parse_cpupower(sc.section("hardware.txt", "cpupower frequency-info"),
-                              sc.section("hardware.txt", "cpupower idle-info")))
-    note("cpupower", "governor" in out or "cstates" in out)
-    meminfo = sc.section("memory.txt", "/proc/meminfo")
-    note("meminfo", meminfo)
-    if meminfo:
-        out.update(parse_meminfo(meminfo))
-    thp = sc.section("memory.txt", "/sys/kernel/mm/transparent_hugepage/enabled")
-    note("thp", thp is not None)
-    if selected(thp):
-        out["thp"] = selected(thp)
-    sysctl = sc.section("memory.txt", "/sbin/sysctl -a", prefix=True)
-    note("sysctl", sysctl)
-    if sysctl:
-        out["sysctl"] = parse_sysctl(sysctl)
-    lsblk = sc.section("fs-diskio.txt", "/bin/lsblk", prefix=True)
-    note("lsblk", lsblk)
-    if lsblk:
-        disks, out["dm_schedulers"] = parse_lsblk(lsblk)
-        smart = parse_smart(sc)
-        for d in disks:
-            d["smart"] = smart.get(d["name"], "")
-        out["disks"] = group_disks(disks)
-    note("iscsi", "fs-iscsi.txt" in sc.files)
-    if "fs-iscsi.txt" in sc.files:
-        out.update(parse_iscsi(sc))
-    note("etc", "etc.txt" in sc.files)
-    if "etc.txt" in sc.files:
-        confs = _multipath_confs(sc)
-        out["multipath"] = merge_multipath(confs) if confs else None
-    td = sc.section("systemd.txt", "/bin/timedatectl", prefix=True)
-    note("timedatectl", td)
-    if td:
-        out.update(parse_timedatectl(td))
-    out.update(parse_basic_environment(sc))
-    if "basic-health-check.txt" in sc.files or "fs-diskio.txt" in sc.files:
-        df_t = (sc.section("basic-health-check.txt", "/bin/df -hT", prefix=True)
-                or sc.section("fs-diskio.txt", "/bin/df -Th", prefix=True))
-        df_i = sc.section("basic-health-check.txt", "/bin/df -i", prefix=True)
-        filesystems = host_filesystems(df_t, df_i)
-        note("df", filesystems is not None)
-        if filesystems is not None:
-            out["filesystems"] = filesystems
-    stuck = parse_stuck_processes(sc)
-    note("processes", stuck is not None)
-    if stuck is not None:
-        out["stuck_processes"] = stuck
-    smart = parse_smart_details(sc)
-    if smart is not None:
-        out.update(smart)
+    def guarded(label, key, part):
+        try:
+            part()
+        except Exception as exc:
+            sc.problems.append(("host_files_unreadable", "%s parser failed: %s" % (label, _exc_text(exc))))
+            if key:
+                note(key, False)
+
+    def cpu():
+        lscpu = sc.section("hardware.txt", "/bin/lscpu") or sc.section("hardware.txt", "lscpu", prefix=True)
+        note("lscpu", lscpu)
+        if lscpu:
+            out.update(parse_lscpu(lscpu))
+
+    def cmdline():
+        text = sc.section("hardware.txt", "/proc/cmdline")
+        note("cmdline", text is not None)
+        if text is not None:
+            out["cmdline"] = text.strip().splitlines()[0].strip() if text.strip() else ""
+
+    def cpupower():
+        out.update(parse_cpupower(sc.section("hardware.txt", "cpupower frequency-info"),
+                                  sc.section("hardware.txt", "cpupower idle-info")))
+        note("cpupower", "governor" in out or "cstates" in out)
+
+    def memory():
+        meminfo = sc.section("memory.txt", "/proc/meminfo")
+        note("meminfo", meminfo)
+        if meminfo:
+            out.update(parse_meminfo(meminfo))
+
+    def thp():
+        text = sc.section("memory.txt", "/sys/kernel/mm/transparent_hugepage/enabled")
+        note("thp", text is not None)
+        if selected(text):
+            out["thp"] = selected(text)
+
+    def sysctl():
+        text = sc.section("memory.txt", "/sbin/sysctl -a", prefix=True)
+        note("sysctl", text)
+        if text:
+            out["sysctl"] = parse_sysctl(text)
+
+    def disks():
+        lsblk = sc.section("fs-diskio.txt", "/bin/lsblk", prefix=True)
+        note("lsblk", lsblk)
+        if lsblk:
+            found, dm = parse_lsblk(lsblk)
+            smart = parse_smart(sc)
+            for d in found:
+                d["smart"] = smart.get(d["name"], "")
+            out["dm_schedulers"], out["disks"] = dm, group_disks(found)
+
+    def iscsi():
+        note("iscsi", "fs-iscsi.txt" in sc.files)
+        if "fs-iscsi.txt" in sc.files:
+            out.update(parse_iscsi(sc))
+
+    def multipath():
+        note("etc", "etc.txt" in sc.files)
+        if "etc.txt" in sc.files:
+            confs = _multipath_confs(sc)
+            out["multipath"] = merge_multipath(confs) if confs else None
+
+    def timedatectl():
+        td = sc.section("systemd.txt", "/bin/timedatectl", prefix=True)
+        note("timedatectl", td)
+        if td:
+            out.update(parse_timedatectl(td))
+
+    def filesystems():
+        if "basic-health-check.txt" in sc.files or "fs-diskio.txt" in sc.files:
+            df_t = (sc.section("basic-health-check.txt", "/bin/df -hT", prefix=True)
+                    or sc.section("fs-diskio.txt", "/bin/df -Th", prefix=True))
+            df_i = sc.section("basic-health-check.txt", "/bin/df -i", prefix=True)
+            found = host_filesystems(df_t, df_i)
+            note("df", found is not None)
+            if found is not None:
+                out["filesystems"] = found
+
+    def processes():
+        stuck = parse_stuck_processes(sc)
+        note("processes", stuck is not None)
+        if stuck is not None:
+            out["stuck_processes"] = stuck
+
+    def smart_details():
+        smart = parse_smart_details(sc)
+        if smart is not None:
+            out.update(smart)
+
+    for label, key, part in (("lscpu", "lscpu", cpu), ("cmdline", "cmdline", cmdline), ("cpupower", "cpupower", cpupower),
+                             ("meminfo", "meminfo", memory), ("transparent hugepages", "thp", thp),
+                             ("sysctl", "sysctl", sysctl), ("lsblk", "lsblk", disks), ("iSCSI", "iscsi", iscsi),
+                             ("multipath", "etc", multipath), ("timedatectl", "timedatectl", timedatectl),
+                             ("harvester release", None, lambda: out.update(parse_basic_environment(sc))),
+                             ("df", "df", filesystems), ("processes", "processes", processes),
+                             ("SMART details", None, smart_details)):
+        guarded(label, key, part)
     journal = sc.streamed.get("messages.txt")
     note("journal", journal is not None)
     if journal:
@@ -1521,9 +1578,9 @@ def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]
                     data = fh.read(MAX_ARCHIVE + 1)
                 sc = read_supportconfig(data, streamed={"messages.txt": parse_journal, "boot.txt": parse_boot})
                 del data
+                facts.update(parse_supportconfig(sc))
                 for code, message in sc.problems:
                     err(code, message)
-                facts.update(parse_supportconfig(sc))
                 del sc
                 facts["bundle_parts"].append("supportconfig")
             except UnsafeArchive as exc:
@@ -1549,6 +1606,10 @@ def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]
             facts.pop("kernel_events", None)
             facts.pop("kernel_link_flaps", None)
             err("host_files_unreadable", "kernel log: %s" % exc)
+        except Exception as exc:  # a parser bug or an unexpected layout: the other host data is kept
+            facts.pop("kernel_events", None)
+            facts.pop("kernel_link_flaps", None)
+            err("host_files_unreadable", "kernel log parser failed: %s" % _exc_text(exc))
     # link flaps and NIC firmware: journal, kernel log and boot.txt overlap, merged per interface / driver
     flaps = merge_link_flaps(facts.pop("journal_link_flaps", None), facts.pop("kernel_link_flaps", None))
     if flaps is not None:
@@ -1578,6 +1639,15 @@ def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]
             if m:
                 facts["harvester_version"] = m.group(1)
     return facts, errors
+
+
+def _read_node_safe(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]:
+    """read_node, an unexpected failure of one node recorded as its error instead of stopping the audit."""
+    try:
+        return read_node(tree, capture)
+    except Exception as exc:
+        return {"bundle_parts": []}, [make_error("host_files_unreadable", "%s: host files not read: %s"
+                                                 % (tree.host, _exc_text(exc)), kind="HostFiles", target=tree.host)]
 
 
 def _workers(workers: Optional[int]) -> int:
@@ -1615,14 +1685,14 @@ def load_bundle_hosts(path: str, capture: Optional[str] = None,
                     plain = trees.pop(host, None)
                 for rel, entry in (plain.files.items() if plain else ()):
                     tree.add(rel, *entry)
-                out.append((host, read_node(tree, capture)))
+                out.append((host, _read_node_safe(tree, capture)))
             return out
         with ThreadPoolExecutor(max_workers=max(1, min(pool_size, len(nested) or 1))) as pool:
             for out in pool.map(read_nested, nested):
                 for host, res in out:
                     results.setdefault(host, res)
         with ThreadPoolExecutor(max_workers=max(1, min(pool_size, len(trees) or 1))) as pool:
-            for host, res in pool.map(lambda t: (t.host, read_node(t, capture)), list(trees.values())):
+            for host, res in pool.map(lambda t: (t.host, _read_node_safe(t, capture)), list(trees.values())):
                 results.setdefault(host, res)
     except (OSError, zipfile.BadZipFile) as exc:
         return {}, errors + [make_error("host_files_unreadable", "nodes of the bundle: %s" % exc, kind="HostFiles")]
