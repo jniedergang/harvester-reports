@@ -8,6 +8,8 @@ files the host rules need are kept, and only their needed sections are parsed (l
 never read: OEM files are reduced to their name and the categories of what they configure.
 """
 import bisect
+import calendar
+import datetime
 import io
 import lzma
 import os
@@ -767,7 +769,8 @@ def parse_supportconfig(sc: SupportConfig) -> dict:
 MONTHS = {m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
                                        "Dec"), 1)}
 SYSLOG_TS = re.compile(r"^([A-Z][a-z]{2}) +(\d{1,2}) (\d\d:\d\d:\d\d)")
-ISO_TS = re.compile(r"^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)")
+# an ISO time with its UTC offset when written (journalctl short-iso: +01:00, older systemd +0100)
+ISO_TS = re.compile(r"^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(?:[.,]\d+)?(Z|[+-]\d\d:?\d\d)?")
 # kind -> substrings that mark one event line. Lines are counted per substring with bytes.count
 # (a bundle can hold hundreds of MB of kernel log, over a million matching lines on a node with
 # stale multipath devices): "mce" counts every hardware error line, "mce_uncorrected" the
@@ -815,10 +818,23 @@ def _base_disk(name: str) -> str:
     return m.group(1) if m else name
 
 
+def _utc(day: str, clock: str, offset: Optional[str]) -> str:
+    """ISO UTC time of a local date and time with its UTC offset (none or Z: already UTC)."""
+    off = (offset or "").replace(":", "")
+    if not off or off == "Z" or off[1:] == "0000":
+        return "%sT%sZ" % (day, clock)
+    delta = datetime.timedelta(hours=int(off[1:3]), minutes=int(off[3:5]))
+    try:
+        local = datetime.datetime.strptime(day + clock, "%Y-%m-%d%H:%M:%S")
+    except ValueError:
+        return "%sT%sZ" % (day, clock)
+    return (local - delta if off[0] == "+" else local + delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _stamp(line: str, year: int) -> Optional[str]:
     m = ISO_TS.match(line)
     if m:
-        return "%sT%sZ" % (m.group(1), m.group(2))
+        return _utc(m.group(1), m.group(2), m.group(3))
     m = SYSLOG_TS.match(line)
     if m and m.group(1) in MONTHS:
         return "%04d-%02d-%02dT%sZ" % (year, MONTHS[m.group(1)], int(m.group(2)), m.group(3))
@@ -951,20 +967,34 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
 
 # --- system journal, link flaps and NIC firmware ---------------------------------------------
 
-# kind -> substrings of one journal line (multipathd, iscsid, the kernel iSCSI layer and the
-# kubelet). Counted per occurrence with bytes.find over whole-line blocks, never line by line.
-STORAGE_EVENTS = (
-    ("path_down", (b"checker reports path is down", b"Failing path", b"mark as failed")),
-    ("path_reinstated", (b": reinstated",)),
-    ("all_paths_down", (b"remaining active paths: 0\n",)),
-    ("queue_if_no_path", (b"queue_if_no_path", b"Entering recovery mode")),
-    ("iscsi_conn_error", (b"detected conn error", b"Kernel reported iSCSI connection")),
-    ("iscsi_login_rejected", (b"login rejected",)),
-    ("iscsi_recovery_timeout", (b"session recovery timed out",)),
-    ("kubelet_eviction", (b"eviction manager:",)),
-    ("node_pressure", (b"NodeHasMemoryPressure", b"NodeHasDiskPressure", b"NodeHasPIDPressure")),
+# substring of a journal line -> kind (multipathd, iscsid, the kernel iSCSI layer and the kubelet),
+# the first matching substring of a line deciding. Lines are found with bytes.find over whole-line
+# blocks; only the matching lines are decoded. A failure is counted per event, not per line:
+# - path_down: episodes per path. multipathd repeats "checker reports path is down" at every check
+#   while the path stays down and the kernel logs "Failing path" for the same failure: a path is
+#   down from its first such line until "checker reports path is up" or "reinstated" (or a boot);
+#   paths are named by device (sdX), a major:minor of a SCSI disk mapped to its sdX name
+# - iscsi_conn_error: per connection and event: the kernel line and the iscsid line of the same
+#   error (within PER_EVENT_SECONDS) count once
+# - the other kinds: one line, one event. path_reinstated is context, not a failure.
+STORAGE_NEEDLES = (
+    (b"checker reports path is down", "path_down"), (b"Failing path", "path_down"), (b"mark as failed", "path_down"),
+    (b"checker reports path is up", "path_up"), (b": reinstated", "path_reinstated"),
+    (b"remaining active paths: 0\n", "all_paths_down"),
+    (b"queue_if_no_path", "queue_if_no_path"), (b"Entering recovery mode", "queue_if_no_path"),
+    (b"detected conn error", "iscsi_conn_error"), (b"Kernel reported iSCSI connection", "iscsi_conn_error"),
+    (b"login rejected", "iscsi_login_rejected"), (b"session recovery timed out", "iscsi_recovery_timeout"),
+    (b"eviction manager:", "kubelet_eviction"),
+    (b"NodeHasMemoryPressure", "node_pressure"), (b"NodeHasDiskPressure", "node_pressure"),
+    (b"NodeHasPIDPressure", "node_pressure"),
+    (b"Linux version", "boot"),
 )
-PATH_DEVICE_RE = re.compile(rb"(?:: ([\w-]+) - \w+ checker reports path is down|Failing path (\d+:\d+))")
+PATH_DOWN_RES = (re.compile(r": ([\w-]+) - \w+ checker reports path is down"), re.compile(r"Failing path (\d+:\d+)"),
+                 re.compile(r"(?:^|\s)([\w:-]+): mark as failed"))
+PATH_UP_RES = (re.compile(r": ([\w-]+) - \w+ checker reports path is up"), re.compile(r"(?:^|\s)(\d+:\d+): reinstated"))
+CONN_RES = (re.compile(r"connection(\d+:\d+): detected conn error"), re.compile(r"iSCSI connection (\d+:\d+) error"))
+PER_EVENT_SECONDS = 1  # an iSCSI connection retries its login every 2 s or more: each retry is an event
+SD_MAJORS = {8: 0, **{65 + i: 1 + i for i in range(7)}, **{128 + i: 8 + i for i in range(8)}}
 MAX_PATH_DEVICES = 5000
 # link down lines of the NIC drivers and of bonding; the interface is read from the line
 LINK_DOWN = (b"Link is ", b"Link down", b"link status definitely down")  # "Link is " also matches up lines: filtered
@@ -990,8 +1020,33 @@ FW_LINE_RE = re.compile(r"(?:kernel: |\] )(?:\[\s*[\w.]+\] )?([a-z][\w-]*) ([0-9
 MAX_FIRMWARE = 64
 
 
-def _iso_day(line: bytes) -> str:
-    return line[:10].decode("ascii", "replace") if re.match(rb"\d{4}-\d\d-\d\d", line[:10]) else ""
+def _sd_name(index: int) -> str:
+    """The kernel's name of SCSI disk number index (0 sda, 25 sdz, 26 sdaa)."""
+    name = ""
+    while True:
+        name = chr(ord("a") + index % 26) + name
+        index = index // 26 - 1
+        if index < 0:
+            return "sd" + name
+
+
+def _path_key(token: str) -> str:
+    """One name per path: a major:minor of a SCSI disk (or of one of its partitions) becomes its sdX
+    name, as the sd driver numbers them; any other device keeps its token."""
+    m = re.match(r"^(\d+):(\d+)$", token)
+    if not m or int(m.group(1)) not in SD_MAJORS:
+        return token
+    minor = int(m.group(2))
+    return _sd_name(((minor >> 4) & 0xF) | (SD_MAJORS[int(m.group(1))] << 4) | (minor & 0xFFF00))
+
+
+def _epoch(ts: str) -> Optional[int]:
+    """Seconds since 1970 of an ISO UTC time (YYYY-MM-DDTHH:MM:SSZ)."""
+    try:
+        return calendar.timegm((int(ts[0:4]), int(ts[5:7]), int(ts[8:10]), int(ts[11:13]), int(ts[14:16]),
+                                int(ts[17:19]), 0, 0, 0))
+    except ValueError:
+        return None
 
 
 def _walk(block: bytes, end: int, needle: bytes, limit: int = 1000000):
@@ -1109,38 +1164,78 @@ def merge_firmware(*sources: Optional[Dict[str, Dict[str, int]]]) -> Optional[Di
     return out
 
 
-DATE_LINE_RE = re.compile(rb"\n(\d{4}-\d\d-\d\d)T")
+def _first_match(regexes, text: str) -> Optional[str]:
+    return next((m.group(1) for m in (r.search(text) for r in regexes) if m), None)
 
 
-def _day_segments(block: bytes, end: int) -> List[Tuple[str, int, int]]:
-    """(day, start, stop) ranges of a block of journal lines (short-iso: each line starts with its
-    date), found with a few searches per day: counting per range never walks the lines."""
-    m = DATE_LINE_RE.search(block, 0, end)
-    first = _iso_day(block[:10]) or (m.group(1).decode() if m else "")
-    last = _iso_day(_last_line(block, end)[:10])
-    if not first or not last or first == last:
-        return [(first or last, 0, end)]
-    out, pos, day = [], 0, first
-    while len(out) < 400:
-        k = block.rfind(b"\n" + day.encode() + b"T", pos, end)
-        k = pos if k < 0 else k + 1  # the start of the last line of this day
-        m = DATE_LINE_RE.search(block, k, end)
-        if not m:
-            out.append((day, pos, end))
-            return out
-        out.append((day, pos, m.start() + 1))
-        pos, day = m.start() + 1, m.group(1).decode()
-    out.append(("", pos, end))
-    return out
+class _StorageEvents:
+    """Storage path, iSCSI and kubelet pressure events of journal lines, read in time order."""
+
+    def __init__(self):
+        self.kinds: Dict[str, dict] = {}
+        self.down: set = set()  # paths down now
+        self.devices: set = set()  # paths with a down episode
+        self.conn_last: Dict[str, int] = {}  # iSCSI connection -> time of its last error (epoch)
+
+    def _event(self, kind: str, ts: Optional[str], new: bool) -> None:
+        ev = self.kinds.setdefault(kind, {"count": 0, "lines": 0, "first": "", "last": "", "days": {}})
+        ev["lines"] += 1
+        if ts:
+            ev["last"] = max(ev["last"], ts)
+        if not new:
+            return
+        ev["count"] += 1
+        if ts:
+            ev["first"] = ts if not ev["first"] or ts < ev["first"] else ev["first"]
+            ev["days"][ts[:10]] = ev["days"].get(ts[:10], 0) + 1
+
+    def line(self, kind: str, text: str, ts: Optional[str]) -> None:
+        if kind == "boot":
+            self.down.clear()
+            self.conn_last.clear()
+        elif kind == "path_down":
+            token = _first_match(PATH_DOWN_RES, text)
+            key = _path_key(token) if token else None
+            new = key is None or key not in self.down
+            if key is not None:
+                self.down.add(key)
+                if len(self.devices) < MAX_PATH_DEVICES:
+                    self.devices.add(key)
+            self._event(kind, ts, new)
+        elif kind in ("path_up", "path_reinstated"):
+            token = _first_match(PATH_UP_RES, text)
+            if token:
+                self.down.discard(_path_key(token))
+            if kind == "path_reinstated":
+                self._event(kind, ts, True)
+        elif kind == "iscsi_conn_error":
+            conn = _first_match(CONN_RES, text)
+            at = _epoch(ts) if ts else None
+            last = self.conn_last.get(conn) if conn else None
+            new = conn is None or at is None or last is None or at - last > PER_EVENT_SECONDS
+            if conn and at is not None:
+                self.conn_last[conn] = at
+            self._event(kind, ts, new)
+        else:
+            self._event(kind, ts, True)
+
+    def scan(self, block: bytes, end: int) -> None:
+        hits: Dict[int, str] = {}
+        for needle, kind in STORAGE_NEEDLES:
+            for start in _walk(block, end, needle):
+                hits.setdefault(start, kind)
+        for start in sorted(hits):
+            text = _line(block, start).decode("utf-8", "replace")
+            self.line(hits[start], text, _stamp(text[:40], 2000))
 
 
 def parse_journal(blocks, capture: Optional[str] = None) -> dict:
-    """Storage path, iSCSI and kubelet pressure events by kind (count, first, last, per day), link
-    flaps and NIC firmware lines, and the window covered, from the system journal of the
-    supportconfig (messages.txt: `journalctl --output=short-iso`)."""
+    """Storage path, iSCSI and kubelet pressure events by kind (events or episodes, lines, first and
+    last time, events per UTC day; paths still down at the end), link flaps and NIC firmware lines,
+    and the window covered, from the system journal of the supportconfig (messages.txt:
+    `journalctl --output=short-iso`)."""
     scan = _LineScan(lambda line: _stamp(line, 2000))
-    kinds: Dict[str, dict] = {}
-    devices: set = set()
+    storage = _StorageEvents()
     first, last = "", ""
     for block, end in _chunks(blocks):
         if not first:
@@ -1152,33 +1247,11 @@ def parse_journal(blocks, capture: Optional[str] = None) -> dict:
         tail = _last_line(block, end)
         ts = _stamp(tail.decode("utf-8", "replace"), 2000) if tail else None
         last = ts or last
-        segments = _day_segments(block, end)
-        for kind, needles in STORAGE_EVENTS:
-            hit = False
-            for needle in needles:
-                n = block.count(needle, 0, end)
-                if not n:
-                    continue
-                hit = True
-                ev = kinds.setdefault(kind, {"count": 0, "first": "", "last": "", "days": {}})
-                ev["count"] += n
-                lines = (_line(block, block.rfind(b"\n", 0, block.find(needle, 0, end)) + 1),
-                         _line(block, block.rfind(b"\n", 0, block.rfind(needle, 0, end)) + 1))
-                stamps = [_stamp(x[:40].decode("utf-8", "replace"), 2000) or "" for x in lines]
-                if stamps[0] and stamps[1]:
-                    ev["first"] = stamps[0] if not ev["first"] or stamps[0] < ev["first"] else ev["first"]
-                    ev["last"] = max(ev["last"], stamps[1])
-                for day, a, b in segments:
-                    k = n if len(segments) == 1 else block.count(needle, a, b)
-                    if k and day:
-                        ev["days"][day] = ev["days"].get(day, 0) + k
-            if hit and kind == "path_down" and len(devices) < MAX_PATH_DEVICES:
-                devices.update(list({a or b for a, b in PATH_DEVICE_RE.findall(block, 0, end)})
-                               [:MAX_PATH_DEVICES - len(devices)])
+        storage.scan(block, end)
         scan.scan(block, end)
-    out = {"storage_events": {"kinds": kinds, "window": [first, last], "path_devices": len(devices)},
-           "journal_link_flaps": scan.flaps, "journal_nic_firmware": scan.firmware_counts()}
-    return out
+    return {"storage_events": {"kinds": storage.kinds, "window": [first, last], "path_devices": len(storage.devices),
+                               "paths_down_at_end": len(storage.down)},
+            "journal_link_flaps": scan.flaps, "journal_nic_firmware": scan.firmware_counts()}
 
 
 def parse_boot(blocks) -> dict:

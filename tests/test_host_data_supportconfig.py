@@ -48,13 +48,58 @@ def test_journal_counts_storage_events_by_kind_and_day():
     out = parse_journal(blocks(journal(lines=STORAGE_LINES), size=64))
     ev = out["storage_events"]
     kinds = ev["kinds"]
-    assert kinds["path_down"]["count"] == 4 and ev["path_devices"] == 3  # sdcd, sdce, 65:32
-    assert kinds["path_down"]["days"] == {"2026-11-07": 3, "2026-11-08": 1}
+    # sdcd reported down twice while down is one episode; sdce one; "Failing path 65:32" (sds) one
+    assert kinds["path_down"]["count"] == 3 and kinds["path_down"]["lines"] == 4 and ev["path_devices"] == 3
+    assert kinds["path_down"]["days"] == {"2026-11-07": 2, "2026-11-08": 1}
     assert kinds["all_paths_down"]["count"] == 1  # "remaining active paths: 1" is not counted
     assert kinds["all_paths_down"]["first"] == "2026-11-07T15:51:53Z"
     assert kinds["iscsi_conn_error"]["count"] == 1 and kinds["iscsi_recovery_timeout"]["count"] == 1
     assert kinds["iscsi_login_rejected"]["count"] == 1 and kinds["path_reinstated"]["count"] == 1
     assert ev["window"] == ["2026-11-20T08:00:00Z", "2026-11-26T07:21:56Z"]
+
+
+def test_path_down_episodes_merge_multipathd_repeats_and_the_kernel_line_of_one_failure():
+    mp = "multipathd[3527]"
+    wwid = "3624a9370000000000000000000000ac"
+    lines = [("2026-11-10T08:00:00+00:00", "kernel", "device-mapper: multipath: 254:7: Failing path 69:16."),
+             ("2026-11-10T08:00:01+00:00", mp, "%s: sdcd - tur checker reports path is down" % wwid),
+             ("2026-11-10T08:00:06+00:00", mp, "%s: sdcd - tur checker reports path is down" % wwid),
+             ("2026-11-10T08:00:11+00:00", mp, "%s: sdcd - tur checker reports path is down" % wwid),
+             ("2026-11-10T08:05:00+00:00", mp, "%s: sdcd - tur checker reports path is up" % wwid),
+             ("2026-11-10T08:05:00+00:00", mp, "69:16: reinstated"),
+             ("2026-11-10T09:00:00+00:00", mp, "%s: sdcd - tur checker reports path is down" % wwid),
+             ("2026-11-10T09:00:00+00:00", mp, "%s: sdce - tur checker reports path is down" % wwid),
+             ("2026-11-10T09:00:05+00:00", mp, "%s: sdce - tur checker reports path is down" % wwid)]
+    ev = parse_journal(blocks(journal(lines=lines), size=100))["storage_events"]
+    down = ev["kinds"]["path_down"]
+    assert (down["count"], down["lines"], ev["path_devices"]) == (3, 7, 2)  # sdcd twice, sdce once
+    assert down["first"] == "2026-11-10T08:00:00Z" and down["last"] == "2026-11-10T09:00:05Z"
+    assert ev["paths_down_at_end"] == 2
+
+
+def test_sd_device_numbers_map_to_their_names():
+    assert [nodes._path_key(x) for x in ("8:0", "8:16", "8:17", "65:0", "69:16", "259:1", "sdcd")] == [
+        "sda", "sdb", "sdb", "sdq", "sdcd", "259:1", "sdcd"]
+    assert nodes._path_key("135:240") == "sdiv"  # index 255, the last disk of the classic minors
+
+
+def test_iscsi_connection_errors_are_counted_per_event_not_per_line():
+    lines = [("2026-11-21T00:05:42+00:00", "kernel", " connection8:0: detected conn error (1020)"),
+             ("2026-11-21T00:05:42+00:00", "iscsid[3559]", "iscsid: Kernel reported iSCSI connection 8:0 error (1020 - "
+                                                          "ISCSI_ERR_TCP_CONN_CLOSE: TCP connection closed) state (1)"),
+             ("2026-11-21T00:05:44+00:00", "kernel", " connection8:0: detected conn error (1020)"),
+             ("2026-11-21T00:05:44+00:00", "kernel", " connection5:0: detected conn error (1020)")]
+    conn = parse_journal(blocks(journal(lines=lines), size=80))["storage_events"]["kinds"]["iscsi_conn_error"]
+    assert (conn["count"], conn["lines"]) == (3, 4)
+
+
+def test_journal_times_and_days_are_utc():
+    lines = [("2026-11-08T00:30:00+01:00", "multipathd[3527]", "36000aa: sdb - tur checker reports path is down"),
+             ("2026-11-08T00:31:00+0100", "kernel", " session3: session recovery timed out after 10 secs")]
+    ev = parse_journal(blocks(journal(lines=lines), size=4096))["storage_events"]
+    assert ev["kinds"]["path_down"]["first"] == "2026-11-07T23:30:00Z"
+    assert ev["kinds"]["path_down"]["days"] == {"2026-11-07": 1}
+    assert ev["kinds"]["iscsi_recovery_timeout"]["days"] == {"2026-11-07": 1}
 
 
 def test_link_flaps_per_interface_without_unloads_virtual_or_sata_links():
@@ -160,7 +205,7 @@ def test_messages_and_boot_are_streamed_never_kept():
     files["boot.txt"] = boot_dmesg(FW_LINES)
     sc = read_supportconfig(txz(files), streamed=STREAMED)
     assert "messages.txt" not in sc.files and "boot.txt" not in sc.files
-    assert sc.streamed["messages.txt"]["storage_events"]["kinds"]["path_down"]["count"] == 4
+    assert sc.streamed["messages.txt"]["storage_events"]["kinds"]["path_down"]["count"] == 3
     assert "qede" in sc.streamed["boot.txt"]["boot_nic_firmware"]
     assert "hardware.txt" in sc.files and "etc.txt" in sc.files  # the members after them are still read
     # without streamed parsers both members are skipped, as before
@@ -195,17 +240,6 @@ def test_read_node_merges_journal_kernel_log_and_boot(tmp_path):
     assert facts["storage_events"]["window"][0] == "2026-11-20T08:00:00Z"
     assert [f["mount"] for f in facts["filesystems"]][0] == "/oem"
     assert not any(k.startswith(("journal_", "kernel_link", "kernel_nic", "boot_")) for k in facts)
-
-
-def test_day_segments_split_a_block_at_each_new_day():
-    text = ("2026-11-07T23:59:58+00:00 h k: a\n  continuation\n2026-11-07T23:59:59+00:00 h k: b\n"
-            "2026-11-08T00:00:01+00:00 h k: c\n2026-11-10T08:00:00+00:00 h k: d\n").encode()
-    segs = nodes._day_segments(text, len(text))
-    assert [d for d, _, _ in segs] == ["2026-11-07", "2026-11-08", "2026-11-10"]
-    assert [text[a:b].count(b" h k: ") for _, a, b in segs] == [2, 1, 1]
-    assert segs[0][1] == 0 and segs[-1][2] == len(text)
-    one = b"2026-11-07T01:00:00+00:00 h k: a\n"
-    assert nodes._day_segments(one, len(one)) == [("2026-11-07", 0, len(one))]
 
 
 def test_a_bonded_nic_flap_logged_by_the_driver_and_by_bonding_counts_once():
