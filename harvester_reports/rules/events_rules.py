@@ -31,7 +31,8 @@ def _events_warnings(vms, cluster, cfg):
         objects = {(e.get("kind"), e.get("namespace"), e.get("name")) for e in evs}
         top = max(evs, key=lambda e: (e.get("count", 1), e.get("last") or ""))
         last = max(e.get("last") or "" for e in evs)
-        where = "%s %s" % (top.get("kind") or "?", "/".join(x for x in (top.get("namespace"), top.get("name")) if x))
+        ns = "" if top.get("kind") in ("Node", "PersistentVolume", "StorageClass") else top.get("namespace")
+        where = "%s %s" % (top.get("kind") or "?", "/".join(x for x in (ns, top.get("name")) if x))
         detail = "%d event(s), %d occurrence(s) on %d object(s) (%s), last %s; most repeated: %s x%d: %s" % (
             len(evs), total, len(objects), ", ".join(kinds), last[:16].replace("T", " ") or "unknown", where,
             top.get("count", 1), (top.get("message") or "")[:160])
