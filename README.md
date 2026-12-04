@@ -377,8 +377,10 @@ boot only: `boot.txt` first, else the last boot in the journal, else in the kern
 65; an NVMe critical warning or an available spare below its threshold is critical; a failed
 overall health stays with `HOST-DISK-ERRORS`; SAN LUNs and RAID logical volumes such as HPE
 `LOGICAL VOLUME` are left out) and is not evaluable when smartctl could not open the disks, as in
-supportconfigs collected without the needed privileges, or sees only RAID logical volumes; `HOST-STUCK-PROCESSES` warns on processes in D state at capture (zombies
-are information) and is not evaluable when `ps` produced no output in the supportconfig.
+supportconfigs collected without the needed privileges, or sees only RAID logical volumes; `HOST-STUCK-PROCESSES` warns from `host_stuck_processes_warn` processes in D
+state at capture (3; fewer, and zombies, are information; supportconfig's own processes and their
+children are left out; its `ps` gives no elapsed time, so the count decides) and is not evaluable
+when `ps` produced no output in the supportconfig.
 
 ## Events and PodDisruptionBudgets
 

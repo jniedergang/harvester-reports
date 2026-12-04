@@ -169,7 +169,7 @@ def test_stuck_processes_d_and_z_with_their_commands():
     assert (p["d"], p["z"]) == (2, 1) and p["d_cmds"][0] == "[kworker/u96:2+flush-254:3]"
     assert p["z_cmds"] == ["[timeout] <defunct>"]
     assert _facts(**{"basic-health-check.txt": basic_health()})["stuck_processes"] == {"d": 0, "z": 0, "d_cmds": [],
-                                                                                      "z_cmds": []}
+                                                                                      "z_cmds": [], "ignored": 0}
     # ps produced nothing (the top 10 lists are empty too): unknown, not "no stuck process"
     f = _facts(**{"basic-health-check.txt": basic_health(top=False)})
     assert "stuck_processes" not in f and f["sections"]["processes"] is False
@@ -360,3 +360,15 @@ def test_smart_leaves_out_mixed_case_san_vendors_and_raid_logical_volumes():
     assert (f["smart_san"], f["smart_logical"]) == (2, 1)
     nvme = f["smart_disks"][0]
     assert (nvme["available_spare"], nvme["available_spare_threshold"]) == (5, 10)
+
+
+def test_stuck_processes_leave_out_supportconfig_and_its_children():
+    scc = "root        5500    5400  1.0  0.0  20000  9000 S    00:00:02 /bin/bash /sbin/supportconfig -A"
+    child = "root        5555    5500  0.0  0.0   8000  2000 D    00:00:00 /usr/bin/lsblk -i -o NAME,KNAME"
+    grandchild = "root        5600    5555  0.0  0.0   8000  2000 D    00:00:00 /usr/sbin/smartctl --all /dev/sdc"
+    worker = "root        4242       2  0.0  0.0      0     0 D    00:00:01 [kworker/u96:2+flush-254:3]"
+    ps = [child, grandchild, worker,
+          "root        5700       1  0.0  0.0   8000  2000 D    00:00:00 /usr/lib/supportconfig/resources/scc-collect"]
+    p = _facts(**{"basic-health-check.txt": basic_health(ps_rows=ps, ps_all=[scc, child, grandchild, worker])})[
+        "stuck_processes"]
+    assert (p["d"], p["d_cmds"], p["ignored"]) == (1, ["[kworker/u96:2+flush-254:3]"], 3)

@@ -1331,31 +1331,65 @@ def host_filesystems(df_t: Optional[str], df_i: Optional[str]) -> Optional[List[
 
 PS_ROW_RE = re.compile(r"^\S+\s+\d+\s+\d+\s+")
 MAX_PROCESSES = 20
+# supportconfig itself (its scripts and the commands it runs: lsblk, smartctl, iscsiadm...) may sit in
+# D state on a slow device while collecting: its process tree is not the host's
+SUPPORTCONFIG_CMD_RE = re.compile(r"supportconfig|/scc[_-]|\bscc-")
+
+
+def _ps_rows(text: Optional[str]) -> List[List[str]]:
+    """[user, pid, ppid, %cpu, %mem, vsz, rss, stat, time, cmd] of `ps axwwo user,pid,ppid,...,cmd` rows."""
+    out = []
+    for line in (text or "").splitlines():
+        if PS_ROW_RE.match(line):
+            parts = line.split(None, 9)
+            if len(parts) == 10:
+                out.append(parts)
+    return out
+
+
+def _supportconfig_pids(rows: List[List[str]]) -> set:
+    """PIDs of the supportconfig processes and of all their descendants."""
+    children: Dict[str, List[str]] = {}
+    for r in rows:
+        children.setdefault(r[2], []).append(r[1])
+    todo = [r[1] for r in rows if SUPPORTCONFIG_CMD_RE.search(r[9])]
+    seen: set = set()
+    while todo:
+        pid = todo.pop()
+        if pid not in seen:
+            seen.add(pid)
+            todo.extend(children.get(pid, ()))
+    return seen
 
 
 def parse_stuck_processes(sc: SupportConfig) -> Optional[dict]:
     """Processes in D (uninterruptible sleep) or Z (zombie) state at capture, from the awk filter of
-    basic-health-check over `ps axwwo user,pid,ppid,%cpu,%mem,vsz,rss,stat,time,cmd`. None when the
-    filter is absent, or when ps produced nothing (the top 10 lists are empty too)."""
+    basic-health-check over `ps axwwo user,pid,ppid,%cpu,%mem,vsz,rss,stat,time,cmd`, supportconfig's
+    own process tree left out (counted in "ignored"; its descendants are known from the full ps
+    listing when present). That ps format has no elapsed time: how long a process has been stuck is
+    unknown. None when the filter is absent, or when ps produced nothing (the top 10 lists are empty
+    too)."""
     body = sc.section("basic-health-check.txt", "awk '$8 ~ /D|Z/'", prefix=True)
     if body is None:
         return None
-    rows = [l for l in body.splitlines() if PS_ROW_RE.match(l)]
+    rows = _ps_rows(body)
     tops = [sc.section("basic-health-check.txt", "Top 10 CPU Processes"),
             sc.section("basic-health-check.txt", "Top 10 Memory Processes")]
     if not rows and not any(re.search(r"^\s*[\d.]+\s+\d+\s", t or "", re.M) for t in tops):
         return None
-    out = {"d": 0, "z": 0, "d_cmds": [], "z_cmds": []}
-    for row in rows:
-        parts = row.split(None, 9)
-        if len(parts) < 10:
-            continue
+    own = _supportconfig_pids(_ps_rows(sc.section("basic-health-check.txt", "/bin/ps axwwo", prefix=True)) + rows)
+    out = {"d": 0, "z": 0, "d_cmds": [], "z_cmds": [], "ignored": 0}
+    for parts in rows:
         stat, cmd = parts[7], parts[9][:120]
         kind = "d" if "D" in stat else ("z" if "Z" in stat else None)
-        if kind:
-            out[kind] += 1
-            if len(out[kind + "_cmds"]) < MAX_PROCESSES:
-                out[kind + "_cmds"].append(cmd)
+        if not kind:
+            continue
+        if parts[1] in own:
+            out["ignored"] += 1
+            continue
+        out[kind] += 1
+        if len(out[kind + "_cmds"]) < MAX_PROCESSES:
+            out[kind + "_cmds"].append(cmd)
     return out
 
 

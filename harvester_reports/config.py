@@ -66,6 +66,7 @@ DEFAULTS = {
     "host_disk_wear_warn_percent": 80,  # SSD / NVMe endurance used
     "host_disk_reallocated_warn": 100,  # reallocated sectors (grown defects) from which a warning, info below
     "host_disk_temperature_warn_celsius": 65,
+    "host_stuck_processes_warn": 3,  # processes in D state at capture from which a warning, info below
     "events_repeat_warn": 10,  # EVENTS-WARNINGS: an event repeated this many times makes its reason a warning
 }
 

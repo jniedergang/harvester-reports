@@ -1039,9 +1039,12 @@ def _stuck_processes(vms, cluster, cfg):
         if p is None:
             return ("na", _missing(h, "bundle", "process states (ps output of the supportconfig basic health check)"))
         if p.get("d"):
+            # one short D state is common (a flush, a device probe): several at once point to storage
+            # that does not answer; ps gives no elapsed time, so the count decides
             return ("finding", "%d process(es) in D state (uninterruptible, usually waiting on storage) at capture: %s%s"
                     % (p["d"], ", ".join(p.get("d_cmds") or []),
-                       "; %d zombie(s)" % p["z"] if p.get("z") else ""), "warning")
+                       "; %d zombie(s)" % p["z"] if p.get("z") else ""),
+                    "warning" if p["d"] >= cfg["host_stuck_processes_warn"] else "info")
         if p.get("z"):
             return ("finding", "%d zombie process(es) at capture: %s" % (p["z"], ", ".join(p.get("z_cmds") or [])), "info")
         return ("pass", "")
@@ -1247,7 +1250,9 @@ HOST_RULES = [
     _rule("HOST-STUCK-PROCESSES", "Processes stuck in D state or zombies on a host", "warning",
           "Processes in uninterruptible sleep (D) at the capture usually wait on storage that does not answer (a "
           "lost path, a hung NFS or iSCSI target): they cannot be killed and block the tasks that depend on them. "
-          "Zombies (Z) are only information.",
+          "supportconfig's own processes are left out. From host_stuck_processes_warn processes in D state (3) a "
+          "warning, fewer is information (a single short D state is common; the ps of the supportconfig gives no "
+          "elapsed time). Zombies (Z) are only information.",
           "Find what the D-state processes wait on (`cat /proc/<pid>/stack`, dmesg hung task lines, storage paths).",
           [KERNEL_PROC_STATES, HV_TROUBLESHOOT], _stuck_processes),
 ]

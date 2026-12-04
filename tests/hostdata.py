@@ -128,7 +128,7 @@ def journal(host="node-a", lines=()):
 DF_HEAD = "Filesystem     Type      Size  Used Avail Use% Mounted on"
 
 
-def basic_health(df_rows=None, inode_rows=None, ps_rows=(), top=True):
+def basic_health(df_rows=None, inode_rows=None, ps_rows=(), top=True, ps_all=()):
     """basic-health-check.txt: df -hT, df -i, the D/Z awk filter and the top 10 lists."""
     df_rows = df_rows if df_rows is not None else [
         "/dev/loop0     ext2      3.0G  2.1G  722M  75% /", "overlay        overlay   252G   15M  252G   1% /var",
@@ -145,6 +145,9 @@ def basic_health(df_rows=None, inode_rows=None, ps_rows=(), top=True):
             "# awk '$8 ~ /D|Z/' /var/log/scc_supportconfig_node-a-AbCdEf/psout.Demo01\n%s\n\n" % "\n".join(ps_rows))
     rows = " 3.1 4242 107      /usr/bin/qemu-system-x86_64 -name guest=demo_vm1" if top else ""
     out += "#==[ Summary ]======================================#\n# Top 10 Memory Processes\n%%MEM   PID USER     CMD\n%s\n\n" % rows
+    if ps_all:
+        out += section("/bin/ps axwwo user,pid,ppid,%cpu,%mem,vsz,rss,stat,time,cmd",
+                       "\n".join(["USER         PID    PPID %CPU %MEM    VSZ   RSS STAT     TIME CMD"] + list(ps_all)))
     return out
 
 

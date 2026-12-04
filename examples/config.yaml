@@ -45,4 +45,5 @@ host_fs_critical_percent: 95
 host_disk_wear_warn_percent: 80    # SSD / NVMe endurance used
 host_disk_reallocated_warn: 100    # reallocated sectors from which a warning (info below)
 host_disk_temperature_warn_celsius: 65
+host_stuck_processes_warn: 3       # processes in D state at capture (supportconfig left out); info below
 events_repeat_warn: 10              # EVENTS-WARNINGS: repeats of one event from which its reason is a warning

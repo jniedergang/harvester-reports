@@ -106,13 +106,21 @@ def test_disk_health_thresholds_and_unreadable_disks():
 
 
 def test_stuck_processes():
-    hosts = [host("d", stuck_processes={"d": 2, "z": 1, "d_cmds": ["[kworker/u96:2]", "qemu"], "z_cmds": ["x"]}),
+    def ps(d, z=0):
+        return {"d": d, "z": z, "d_cmds": ["[kworker/u96:%d]" % i for i in range(d)], "z_cmds": ["x"] * z}
+    hosts = [host("many", stuck_processes=ps(3, 1)), host("one", stuck_processes=ps(1)),
              host("z", stuck_processes={"d": 0, "z": 1, "d_cmds": [], "z_cmds": ["[timeout] <defunct>"]}),
-             host("ok", stuck_processes={"d": 0, "z": 0, "d_cmds": [], "z_cmds": []}), host("unknown")]
+             host("ok", stuck_processes=ps(0)), host("unknown")]
     got, counts = run("HOST-STUCK-PROCESSES", hosts)
-    assert got["d"][0] == "warning" and got["d"][1].startswith("2 process(es) in D state") and "1 zombie" in got["d"][1]
+    assert got["many"][0] == "warning" and got["many"][1].startswith("3 process(es) in D state") and "1 zombie" in got["many"][1]
+    assert got["one"][0] == "info"  # one short D state is common (a flush, a probe)
     assert got["z"] == ("info", "1 zombie process(es) at capture: [timeout] <defunct>")
-    assert counts == {"pass": 1, "finding": 2, "na": 1}
+    assert counts == {"pass": 1, "finding": 3, "na": 1}
+    from test_rules_host import RULES
+    from harvester_reports.model import ClusterFacts
+    findings, _ = RULES["HOST-STUCK-PROCESSES"].check_fleet(
+        [], ClusterFacts(hosts=[host("one", stuck_processes=ps(1))]), dict(CFG, host_stuck_processes_warn=1))
+    assert findings[0].severity == "warning"
 
 
 def test_the_host_panel_shows_the_supportconfig_data():
