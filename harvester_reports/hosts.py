@@ -2,6 +2,9 @@
 host files of a support bundle; Prometheus node-exporter data is added later (metrics.py).
 Each datum records where it came from and when (data_sources), each source whether it was
 available for the host and why not (sources)."""
+import hashlib
+import re
+from collections import Counter
 from typing import Dict, List, Optional
 
 from harvester_reports.model import HostRecord
@@ -17,7 +20,9 @@ BUNDLE_FIELDS = ("cpu_model", "cpu_flags", "sockets", "cores_per_socket", "threa
                  "iscsi_session_count", "iscsi_node_paths", "iscsi_timeouts", "oem_files", "disks", "dm_schedulers",
                  "kernel_events", "kernel_log_window", "kernel_log_incomplete", "ntp_synchronized", "kubelet_reserved",
                  "harvester_version", "storage_events", "link_flaps", "nic_firmware", "filesystems", "smart_disks",
-                 "smart_unreadable", "smart_san", "smart_logical", "stuck_processes")
+                 "smart_unreadable", "smart_san", "smart_logical", "stuck_processes", "load_avg", "load_at",
+                 "cpu_snapshot", "disk_io_snapshot", "kernel_tainted", "kernel_taint_flags", "modules_checked",
+                 "third_party_modules", "cpu_vulnerabilities", "image_build_date")
 NO_BUNDLE = "no support bundle given (host files come from a bundle: Harvester UI, Support page)"
 NOT_IN_BUNDLE = "this node was not collected in the support bundle"
 NO_NODE = ("no node of this name in %s (removed or renamed since the capture?): host files shown, "
@@ -119,6 +124,58 @@ def _from_bundle(h: HostRecord, facts: dict, at: Optional[str]) -> None:
     h.bundle_sections = dict(facts.get("sections") or {})
 
 
+# packages whose version the report shows and compares first (kernel, microcode, container runtime, RKE2)
+KEY_PACKAGE_RE = re.compile(r"^(kernel-default|ucode-intel|ucode-amd|containerd|rke2(-[\w-]+)?)$")
+KEY_PACKAGE_ORDER = ("kernel", "ucode", "containerd", "rke2")
+MAX_DIFFERING = 100
+
+
+def package_priority(name: str):
+    """Sort key: kernel, microcode, containerd and rke2 packages first, then by name."""
+    rank = next((i for i, p in enumerate(KEY_PACKAGE_ORDER) if name.startswith(p)), len(KEY_PACKAGE_ORDER))
+    return rank, name
+
+
+def package_summary(packages: Dict[str, str]) -> dict:
+    """What a host record keeps of its package list: count, digest and the key package versions."""
+    digest = hashlib.sha256("\n".join("%s %s" % kv for kv in sorted(packages.items())).encode()).hexdigest()[:16]
+    return {"count": len(packages), "digest": digest,
+            "versions": {n: v for n, v in sorted(packages.items()) if KEY_PACKAGE_RE.match(n)}}
+
+
+def packages_differing(lists: Dict[str, Dict[str, str]]) -> Dict[str, List[dict]]:
+    """Per host, the packages whose version differs from the other hosts: from the most common version
+    when there is one ("others" is that version), on every host when the versions are tied ("others"
+    lists the other versions). A package missing on a host is "absent"."""
+    out: Dict[str, List[dict]] = {h: [] for h in lists}
+    for name in sorted({n for p in lists.values() for n in p}, key=package_priority):
+        values = {h: p.get(name, "absent") for h, p in lists.items()}
+        counter = Counter(values.values())
+        if len(counter) == 1:
+            continue
+        top = max(counter.values())
+        leaders = sorted(v for v, n in counter.items() if n == top)
+        for h, v in sorted(values.items()):
+            if len(leaders) == 1 and v == leaders[0]:
+                continue
+            others = leaders[0] if len(leaders) == 1 else ", ".join(sorted(x for x in counter if x != v))
+            out[h].append({"name": name, "version": v, "others": others})
+    return out
+
+
+def _add_packages(hosts: List[HostRecord], lists: Dict[str, Dict[str, str]], at: Optional[str]) -> None:
+    for h in hosts:
+        if lists.get(h.name):
+            _set(h, "os_packages", package_summary(lists[h.name]), "bundle", at)
+    compared = {h.name: lists[h.name] for h in hosts if h.in_cluster and lists.get(h.name)}
+    if len(compared) < 2:
+        return
+    for name, diff in packages_differing(compared).items():
+        h = next(x for x in hosts if x.name == name)
+        _set(h, "packages_differing", diff[:MAX_DIFFERING], "bundle", at)
+        _set(h, "packages_differing_count", len(diff), "bundle", at)
+
+
 def build_hosts(snap: Snapshot, vms, facts) -> List[HostRecord]:
     at_api = snap.collected_at
     at_bundle = snap.host_files_at
@@ -130,6 +187,7 @@ def build_hosts(snap: Snapshot, vms, facts) -> List[HostRecord]:
         hosts[h.name] = h
     nodes_read = "Node" in snap.collected or bool(facts.nodes)
     used = set()
+    packages: Dict[str, Optional[Dict[str, str]]] = {}  # full package lists, only while the hosts are built
     for h in hosts.values():
         b = match_bundle_host(h.name, snap.host_files) if snap.host_files_read else None
         if not snap.host_files_read:
@@ -140,6 +198,7 @@ def build_hosts(snap: Snapshot, vms, facts) -> List[HostRecord]:
             used.add(b)
             parts = snap.host_files[b].get("bundle_parts") or []
             _from_bundle(h, snap.host_files[b], at_bundle)
+            packages[h.name] = snap.host_files[b].get("packages")
             status = "ok" if "supportconfig" in parts else ("partial" if parts else "missing")
             detail = ", ".join(parts) if parts else "no readable host file"
             if parts and "supportconfig" not in parts:
@@ -148,6 +207,7 @@ def build_hosts(snap: Snapshot, vms, facts) -> List[HostRecord]:
     for b in sorted(set(snap.host_files) - used):  # in the bundle, not (or no longer) in the API
         h = HostRecord(name=b)
         _from_bundle(h, snap.host_files[b], at_bundle)
+        packages[b] = snap.host_files[b].get("packages")
         parts = snap.host_files[b].get("bundle_parts") or []
         if nodes_read:  # a removed or renamed node: its host files are shown but compared with no one
             h.in_cluster = False
@@ -177,5 +237,6 @@ def build_hosts(snap: Snapshot, vms, facts) -> List[HostRecord]:
         if h.numa_nodes and h.memory_gib:
             src = h.data_sources.get("numa_nodes") or ["bundle", at_bundle or ""]
             _set(h, "numa_memory_gib", round(h.memory_gib / h.numa_nodes, 2), src[0], src[1])
+    _add_packages(list(hosts.values()), packages, at_bundle)
     return sorted(hosts.values(), key=lambda x: x.name)
 

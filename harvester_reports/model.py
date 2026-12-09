@@ -276,6 +276,29 @@ class HostRecord:
     smart_logical: Optional[int] = None  # RAID logical volumes left out (their disks are not visible)
     stuck_processes: Optional[dict] = None  # {"d", "z", "d_cmds", "z_cmds"}
     warning_events: Optional[List[dict]] = None  # Warning events of the Node object (as on VMRecord)
+    # 0.11.0 supportconfig data. Load averages 1/5/15 min and the time uptime printed; CPU snapshot of
+    # mpstat ({"at", "seconds", "samples", "cpus", "all": {usr, sys, iowait, irq, soft, steal, guest, idle...},
+    # "max_soft" / "max_irq": {"cpu", "pct"}}); disk snapshot of iostat ({"reports", "seconds",
+    # "since_boot_only", "device_count", "devices": [{"device", "r_s", "w_s", "r_await", "w_await", "await",
+    # "aqu_sz", "util"}]}, idle devices left out); kernel taint value and its letters; loaded modules
+    # checked and the third-party ones ({"name", "version", "signer", "intree"}); CPU vulnerabilities
+    # {name: status}. Packages: the full list is not kept (thousands of entries per host), only
+    # {"count", "digest", "versions": {kernel, ucode, containerd, rke2 packages}} and, computed when
+    # the hosts are built, the packages whose version differs from the other nodes ({"name", "version",
+    # "others"}, "absent" when not installed; None when fewer than two nodes have a package list).
+    load_avg: Optional[List[float]] = None
+    load_at: str = ""
+    cpu_snapshot: Optional[dict] = None
+    disk_io_snapshot: Optional[dict] = None
+    kernel_tainted: Optional[int] = None
+    kernel_taint_flags: Optional[List[str]] = None
+    modules_checked: Optional[int] = None
+    third_party_modules: Optional[List[dict]] = None
+    cpu_vulnerabilities: Optional[Dict[str, str]] = None
+    os_packages: Optional[dict] = None
+    image_build_date: str = ""  # newest install date of rpm -qa --last (build host time)
+    packages_differing: Optional[List[dict]] = None
+    packages_differing_count: Optional[int] = None
     bundle_sections: Dict[str, bool] = field(default_factory=dict)
     data_sources: Dict[str, List[str]] = field(default_factory=dict)
     sources: Dict[str, dict] = field(default_factory=dict)

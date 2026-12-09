@@ -139,3 +139,87 @@ def test_missing_new_sections_leave_the_facts_out():
                 "cpu_vulnerabilities", "packages", "image_build_date"):
         assert key not in out, key
     assert out["sections"]["modules"] is False and out["sections"]["rpm"] is False
+
+
+# --- HostRecord building (hosts.py) ------------------------------------------------------------
+
+def _facts(packages=None, **extra):
+    from harvester_reports.sources.nodes import parse_supportconfig, read_supportconfig
+    files = supportconfig_files()
+    files["basic-health-check.txt"] = health_0110(tainted="1")
+    files["rpm.txt"] = rpm(packages)
+    files["modules.txt"] = modules([("8021q", {})])
+    f = parse_supportconfig(read_supportconfig(txz(files)))
+    f["bundle_parts"] = ["supportconfig"]
+    f.update(extra)
+    return f
+
+
+def _hosts(host_files):
+    from test_hosts import hosts_of, snapshot
+    return hosts_of(snapshot(host_files=host_files))
+
+
+def test_host_records_get_the_new_fields_with_their_source():
+    h = _hosts({"node-a": _facts(), "node-b": _facts()})["node-a.example.test"]
+    assert h.load_avg == [3.1, 2.5, 2.25] and h.load_at == "07:20:57"
+    assert h.cpu_snapshot["all"]["usr"] == 7.64 and h.kernel_tainted == 1 and h.kernel_taint_flags == ["P"]
+    assert h.modules_checked == 1 and h.third_party_modules == [] and h.cpu_vulnerabilities["l1tf"] == "Not affected"
+    assert h.image_build_date == "2026-08-06 01:49:02"
+    assert h.data_sources["load_avg"][0] == "bundle" and h.data_sources["os_packages"][0] == "bundle"
+    # the full package list is not kept: a count, a digest and the versions the checks need
+    assert h.os_packages["count"] == len(BASE_PACKAGES) and len(h.os_packages["digest"]) == 16
+    assert h.os_packages["versions"] == {"kernel-default": "6.12.0-1.1", "ucode-amd": "20251203-1.1",
+                                         "ucode-intel": "20260210-1.1"}
+    assert h.packages_differing == [] and h.packages_differing_count == 0
+    assert not hasattr(h, "packages")
+
+
+def test_packages_differing_from_the_other_nodes_are_computed_at_build_time():
+    from test_hosts import NOW, snapshot
+    from harvester_reports.config import merge_config
+    from harvester_reports.model import build_model
+    snap = snapshot(host_files={"node-a": _facts(), "node-b": _facts(), "node-c": _facts(
+        dict(BASE_PACKAGES, **{"ucode-intel": "20260512-1.1", "extra-tool": "1.0-1.1"}))})
+    snap.add("Node", snap.objects["Node"] + [dict(snap.objects["Node"][1], metadata={"name": "node-c"})])
+    hosts = {h.name: h for h in build_model(snap, merge_config({}))[1].hosts}
+    c = hosts["node-c"]
+    assert c.packages_differing_count == 2
+    assert c.packages_differing == [{"name": "ucode-intel", "version": "20260512-1.1", "others": "20260210-1.1"},
+                                    {"name": "extra-tool", "version": "1.0-1.1", "others": "absent"}]
+    assert hosts["node-b"].packages_differing == [] and hosts["node-a.example.test"].os_packages["digest"] != c.os_packages["digest"]
+    assert NOW
+
+
+def test_two_nodes_that_differ_are_both_marked():
+    hosts = _hosts({"node-a": _facts(), "node-b": _facts(dict(BASE_PACKAGES, **{"kernel-default": "6.12.0-2.1"}))})
+    a, b = hosts["node-a.example.test"], hosts["node-b"]
+    assert a.packages_differing == [{"name": "kernel-default", "version": "6.12.0-1.1", "others": "6.12.0-2.1"}]
+    assert b.packages_differing == [{"name": "kernel-default", "version": "6.12.0-2.1", "others": "6.12.0-1.1"}]
+
+
+def test_packages_not_compared_with_a_single_readable_node():
+    hosts = _hosts({"node-a": _facts(), "node-b": dict(_facts(), packages=None)})
+    assert hosts["node-a.example.test"].os_packages["count"] == len(BASE_PACKAGES)
+    assert hosts["node-a.example.test"].packages_differing is None and hosts["node-b"].os_packages is None
+
+
+def test_new_host_fields_survive_the_json_round_trip():
+    from harvester_reports import AuditResult
+    from test_hosts import snapshot
+    from harvester_reports.config import merge_config
+    from harvester_reports.model import build_model
+    from harvester_reports.rules.base import run_rules
+    from harvester_reports.api import ClusterAudit, rules_catalog
+    vms, facts = build_model(snapshot(host_files={"node-a": _facts(), "node-b": _facts()}), merge_config({}))
+    findings, counts = run_rules(vms, facts, merge_config({}))
+    r = AuditResult("0.11.0", "2026-12-09T00:00:00Z", rules_catalog(),
+                    [ClusterAudit("c", "bundle", None, vms, facts, findings, counts, [])])
+    back = AuditResult.from_dict(r.to_dict()).clusters[0].cluster.hosts[0]
+    assert back.load_avg == [3.1, 2.5, 2.25] and back.os_packages["versions"]["kernel-default"] == "6.12.0-1.1"
+    assert back.cpu_snapshot == facts.hosts[0].cpu_snapshot and back.packages_differing == []
+    old = r.to_dict()
+    for h in old["clusters"][0]["cluster"]["hosts"]:
+        for key in ("load_avg", "cpu_snapshot", "os_packages", "packages_differing"):
+            del h[key]
+    assert AuditResult.from_dict(old).clusters[0].cluster.hosts[0].load_avg is None
