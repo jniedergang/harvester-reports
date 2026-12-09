@@ -25,7 +25,7 @@ from harvester_reports.errors import make_error
 
 # supportconfig files the host rules read; every other member of the archive is skipped unread
 WANTED = ("basic-environment.txt", "hardware.txt", "memory.txt", "fs-diskio.txt", "fs-iscsi.txt",
-          "fs-smartmon.txt", "systemd.txt", "etc.txt", "basic-health-check.txt")
+          "fs-smartmon.txt", "systemd.txt", "etc.txt", "basic-health-check.txt", "modules.txt", "rpm.txt")
 # supportconfig files read as a stream of byte blocks and never kept: the system journal
 # (messages.txt, 200 000 lines) and boot.txt (dmesg, then the journal of the boot: 2.4 GB seen)
 STREAMED = ("messages.txt", "boot.txt")
@@ -747,13 +747,63 @@ def parse_supportconfig(sc: SupportConfig) -> dict:
         if smart is not None:
             out.update(smart)
 
+    def uptime():
+        head, text = command_section(sc, "basic-health-check.txt", "uptime")
+        found = parse_uptime(text or "")
+        note("uptime", found)
+        if found:
+            out.update(found)
+
+    def mpstat():
+        head, text = command_section(sc, "basic-health-check.txt", "mpstat -P ALL")
+        found = parse_mpstat(text or "", head or "")
+        note("mpstat", found)
+        if found:
+            out["cpu_snapshot"] = found
+
+    def iostat():
+        head, text = command_section(sc, "fs-diskio.txt", "iostat -x")
+        found = parse_iostat(text or "", head or "")
+        note("iostat", found)
+        if found:
+            out["disk_io_snapshot"] = found
+
+    def tainted():
+        value = parse_tainted(sc.section("basic-health-check.txt", "/proc/sys/kernel/tainted") or "")
+        note("tainted", value is not None)
+        if value is not None:
+            out["kernel_tainted"] = value
+            out["kernel_taint_flags"] = [letter for letter, _ in decode_taint(value)]
+
+    def vulnerabilities():
+        _, text = command_section(sc, "basic-health-check.txt", "grep -H . /sys/devices/system/cpu/vulnerabilities")
+        found = parse_vulnerabilities(text or "")
+        note("vulnerabilities", found)
+        if found:
+            out["cpu_vulnerabilities"] = found
+
+    def kernel_modules():
+        found = parse_modules(sc)
+        note("modules", found)
+        if found:
+            out.update(found)
+
+    def packages():
+        found = parse_rpm(sc)
+        note("rpm", found)
+        if found:
+            out.update(found)
+
     for label, key, part in (("lscpu", "lscpu", cpu), ("cmdline", "cmdline", cmdline), ("cpupower", "cpupower", cpupower),
                              ("meminfo", "meminfo", memory), ("transparent hugepages", "thp", thp),
                              ("sysctl", "sysctl", sysctl), ("lsblk", "lsblk", disks), ("iSCSI", "iscsi", iscsi),
                              ("multipath", "etc", multipath), ("timedatectl", "timedatectl", timedatectl),
                              ("harvester release", None, lambda: out.update(parse_basic_environment(sc))),
                              ("df", "df", filesystems), ("processes", "processes", processes),
-                             ("SMART details", None, smart_details)):
+                             ("SMART details", None, smart_details), ("uptime", "uptime", uptime),
+                             ("mpstat", "mpstat", mpstat), ("iostat", "iostat", iostat), ("tainted", "tainted", tainted),
+                             ("CPU vulnerabilities", "vulnerabilities", vulnerabilities),
+                             ("modinfo", "modules", kernel_modules), ("rpm", "rpm", packages)):
         guarded(label, key, part)
     journal = sc.streamed.get("messages.txt")
     note("journal", journal is not None)
@@ -1491,6 +1541,265 @@ def parse_smart_details(sc: SupportConfig) -> Optional[dict]:
     if not total:
         return None
     return {"smart_disks": disks, "smart_unreadable": unreadable, "smart_san": san, "smart_logical": logical}
+
+
+# --- 0.11.0: load, CPU and disk snapshots, kernel taint and modules, vulnerabilities, packages ------
+
+def command_section(sc: SupportConfig, name: str, command: str) -> Tuple[Optional[str], Optional[str]]:
+    """(header, body) of the first section of a file whose command line starts with `command` once the
+    directory of the binary is dropped ("/bin/uptime", "/usr/bin/uptime" and "uptime" all match
+    "uptime"); (None, None) when absent."""
+    for head, text in sc.sections(name).items():
+        first, _, rest = head.partition(" ")
+        line = first.rsplit("/", 1)[-1] + (" " + rest if rest else "")
+        if line.startswith(command):
+            return head, text
+    return None, None
+
+
+def _float(token: str) -> Optional[float]:
+    try:
+        return float(token.replace(",", "."))
+    except (AttributeError, ValueError):
+        return None
+
+
+def _command_ints(head: str) -> List[int]:
+    """The integer arguments of a command line ("mpstat -P ALL 1 3" -> [1, 3])."""
+    return [int(t) for t in (head or "").split() if t.isdigit()]
+
+
+UPTIME_RE = re.compile(r"^\s*(\d\d:\d\d:\d\d)?.*load averages?:\s*([\d.]+),?\s+([\d.]+),?\s+([\d.]+)", re.M)
+
+
+def parse_uptime(text: str) -> Optional[dict]:
+    """Load averages over 1, 5 and 15 minutes and the time uptime printed."""
+    m = UPTIME_RE.search(text or "")
+    if not m:
+        return None
+    return {"load_avg": [float(m.group(i)) for i in (2, 3, 4)], "load_at": m.group(1) or ""}
+
+
+MPSTAT_KEYS = {"usr": "usr", "user": "usr", "nice": "nice", "sys": "sys", "system": "sys", "iowait": "iowait",
+               "irq": "irq", "soft": "soft", "steal": "steal", "guest": "guest", "gnice": "gnice", "idle": "idle"}
+
+
+def parse_mpstat(text: str, head: str = "") -> Optional[dict]:
+    """`mpstat -P ALL <interval> <count>`: the "all" line and the busiest CPU in %soft and %irq, from the
+    Average lines, else the samples averaged. Columns are read by name from the header line (sysstat
+    versions differ), whose leading time takes one token or two (07:21:00 AM)."""
+    cols, ntime, at = None, 0, ""
+    samples: Dict[str, List[List[float]]] = {}
+    averages: Dict[str, List[float]] = {}
+    count = 0
+    for line in (text or "").splitlines():
+        toks = line.split()
+        if not toks:
+            continue
+        if "CPU" in toks and any(t.startswith("%") for t in toks):
+            idx = toks.index("CPU")
+            cols = [MPSTAT_KEYS.get(t.lstrip("%")) for t in toks[idx + 1:]]
+            if toks[0] != "Average:":
+                ntime = idx
+                at = at or " ".join(toks[:idx])
+            continue
+        if cols is None:
+            continue
+        if toks[0] == "Average:":
+            cpu, vals = toks[1], toks[2:]
+        else:
+            if len(toks) < ntime + 1 + len(cols):
+                continue
+            cpu, vals = toks[ntime], toks[ntime + 1:]
+        nums = [_float(v) for v in vals[:len(cols)]]
+        if len(nums) < len(cols) or any(n is None for n in nums):
+            continue
+        if toks[0] == "Average:":
+            averages[cpu] = nums
+        else:
+            samples.setdefault(cpu, []).append(nums)
+            count += cpu == "all"
+    if cols is None:
+        return None
+    rows = averages or {cpu: [sum(v[i] for v in vs) / len(vs) for i in range(len(cols))] for cpu, vs in samples.items()}
+    if "all" not in rows:
+        return None
+
+    def named(nums):
+        return {key: round(nums[i], 2) for i, key in enumerate(cols) if key}
+    per_cpu = {cpu: named(nums) for cpu, nums in rows.items() if cpu != "all"}
+
+    def busiest(key):
+        best = max(per_cpu.items(), key=lambda kv: (kv[1].get(key, 0), -int(kv[0]) if kv[0].isdigit() else 0),
+                   default=None)
+        return {"cpu": best[0], "pct": best[1].get(key, 0.0)} if best else None
+    ints = _command_ints(head)
+    interval = ints[0] if ints else 1
+    count = count or (ints[1] if len(ints) > 1 else 0)
+    return {"at": at, "seconds": interval * count, "samples": count, "cpus": len(per_cpu), "all": named(rows["all"]),
+            "max_soft": busiest("soft"), "max_irq": busiest("irq")}
+
+
+def parse_tainted(text: str) -> Optional[int]:
+    """/proc/sys/kernel/tainted: the integer on its first non-empty line."""
+    for line in (text or "").splitlines():
+        if line.strip():
+            return int(line.strip()) if line.strip().isdigit() else None
+    return None
+
+
+# bit -> (letter, meaning), Documentation/admin-guide/tainted-kernels.rst
+TAINT_FLAGS = {0: ("P", "proprietary module loaded"), 1: ("F", "module force loaded"),
+               2: ("S", "kernel running on an out of specification system"), 3: ("R", "module force unloaded"),
+               4: ("M", "processor reported a machine check exception"), 5: ("B", "bad page referenced"),
+               6: ("U", "taint requested by userspace"), 7: ("D", "kernel died recently (oops or BUG)"),
+               8: ("A", "ACPI table overridden by user"), 9: ("W", "kernel issued a warning"),
+               10: ("C", "staging driver loaded"), 11: ("I", "workaround for a platform firmware bug applied"),
+               12: ("O", "externally built (out-of-tree) module loaded"), 13: ("E", "unsigned module loaded"),
+               14: ("L", "soft lockup occurred"), 15: ("K", "kernel live patched"),
+               16: ("X", "auxiliary taint (SUSE: externally supported module)"),
+               17: ("T", "kernel built with the struct randomization plugin"), 18: ("N", "an in-kernel test was run"),
+               19: ("J", "userspace used a mutating debug operation in fwctl")}
+
+
+def decode_taint(value: int) -> List[Tuple[str, str]]:
+    """[(letter, meaning)] of the set bits, lowest first; a bit the table does not know is "bit N"."""
+    out = []
+    for bit in range(max(int(value), 0).bit_length()):
+        if value >> bit & 1:
+            out.append(TAINT_FLAGS.get(bit, ("bit %d" % bit, "unknown taint bit")))
+    return out
+
+
+VULN_NAME_RE = re.compile(r"^[a-z0-9_]+$")
+
+
+def parse_vulnerabilities(text: str) -> Optional[Dict[str, str]]:
+    """{name: status} of `grep -H . /sys/devices/system/cpu/vulnerabilities/*` (path prefix optional)."""
+    out = {}
+    for line in (text or "").splitlines():
+        name, sep, status = line.strip().partition(":")
+        name = name.rsplit("/", 1)[-1]
+        if sep and VULN_NAME_RE.match(name) and status.strip():
+            out[name] = status.strip()
+    return out or None
+
+
+IOSTAT_KEYS = {"r/s": "r_s", "w/s": "w_s", "r_await": "r_await", "w_await": "w_await", "await": "await",
+               "aqu-sz": "aqu_sz", "avgqu-sz": "aqu_sz", "%util": "util"}
+MAX_IO_DEVICES = 64
+
+
+def parse_iostat(text: str, head: str = "") -> Optional[dict]:
+    """`iostat -x <interval> <count>`: per device r/s, w/s, r_await, w_await, await (the larger of the two,
+    or the old single column), aqu-sz and %util, averaged over the reports after the first one (the
+    averages since boot) when there are several. Columns are read by name (old and new sysstat).
+    Devices without any activity are left out, the others kept busiest first (MAX_IO_DEVICES)."""
+    reports: List[Dict[str, Dict[str, float]]] = []
+    cols = None
+    for line in (text or "").splitlines():
+        toks = line.split()
+        if not toks:
+            continue
+        if toks[0] in ("Device", "Device:"):
+            cols = [IOSTAT_KEYS.get(t) for t in toks[1:]]
+            reports.append({})
+            continue
+        if toks[0].startswith("avg-cpu"):
+            cols = None
+        if cols is None or len(toks) < len(cols) + 1:
+            continue
+        nums = [_float(t) for t in toks[1:len(cols) + 1]]
+        if any(n is None for n in nums):
+            continue
+        reports[-1][toks[0]] = {k: nums[i] for i, k in enumerate(cols) if k}
+    if not reports:
+        return None
+    used = reports[1:] if len(reports) > 1 else reports
+    devices = {}
+    for name in reports[-1]:
+        rows = [r[name] for r in used if name in r]
+        avg = {k: round(sum(r.get(k, 0.0) for r in rows) / len(rows), 2) for k in rows[0]}
+        if "r_await" in avg or "w_await" in avg:
+            avg["await"] = max(avg.get("r_await", 0.0), avg.get("w_await", 0.0))
+        avg = {k: avg.get(k) for k in ("r_s", "w_s", "r_await", "w_await", "await", "aqu_sz", "util")}
+        devices[name] = avg
+    active = [dict(device=n, **v) for n, v in devices.items() if (v["r_s"] or 0) + (v["w_s"] or 0) + (v["util"] or 0) > 0]
+    active.sort(key=lambda d: (-(d["util"] or 0), d["device"]))
+    ints = _command_ints(head)
+    interval = ints[0] if ints else 1
+    return {"reports": len(reports), "seconds": interval * (len(reports) - 1), "since_boot_only": len(reports) == 1,
+            "device_count": len(devices), "devices": active[:MAX_IO_DEVICES]}
+
+
+MODINFO_RE = re.compile(r"^\S*modinfo\s+(\S+)\s*$")
+MAX_MODULES = 200
+
+
+def parse_modules(sc: SupportConfig) -> Optional[dict]:
+    """Loaded modules (one `modinfo` section each in modules.txt) that are not SUSE in-tree modules:
+    intree N, no signer, or a signer that does not name SUSE. None without any modinfo section."""
+    checked, third = 0, []
+    for head, text in sc.sections("modules.txt").items():
+        m = MODINFO_RE.match(head)
+        if not m:
+            continue
+        kv = _kv(text)
+        if not kv.get("filename") or kv["filename"] == "(builtin)":
+            continue
+        checked += 1
+        signer, intree = kv.get("signer", ""), kv.get("intree", "")
+        if intree == "N" or not signer or "SUSE" not in signer.upper():
+            if len(third) < MAX_MODULES:
+                third.append({"name": kv.get("name") or m.group(1), "version": kv.get("version", ""),
+                              "signer": signer, "intree": intree})
+    if not checked:
+        return None
+    return {"modules_checked": checked, "third_party_modules": sorted(third, key=lambda x: x["name"])}
+
+
+RPM_LAST_RE = re.compile(r"^(\S+)-([^-\s]+)-([^-\s]+)\.([\w]+)\s+(\w{3} \w{3}\s+\d{1,2} \d\d:\d\d:\d\d \d{4})\s*$")
+RPM_IGNORED = ("gpg-pubkey",)
+
+
+def _rpm_date(text: str) -> Optional[str]:
+    try:
+        return datetime.datetime.strptime(" ".join(text.split()), "%a %b %d %H:%M:%S %Y").strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def parse_rpm(sc: SupportConfig) -> Optional[dict]:
+    """{"packages": {name: version-release, several joined by ", "}, "image_build_date"}: the package map
+    from the NAME / DISTRIBUTION / VERSION-RELEASE list (else from `rpm -qa --last`), the newest install
+    date of `rpm -qa --last` (on an immutable OS image: the image build date, in the build host's time).
+    gpg-pubkey entries (signing keys) are left out. None when neither list is present."""
+    if "rpm.txt" not in sc.files:
+        return None
+    _, listing = command_section(sc, "rpm.txt", 'rpm -qa --queryformat "%-35{NAME}')
+    _, last = command_section(sc, "rpm.txt", "rpm -qa --last")
+    packages: Dict[str, List[str]] = {}
+    for line in (listing or "").splitlines():
+        toks = line.split()
+        if len(toks) >= 2 and toks[0] != "NAME" and toks[0] not in RPM_IGNORED and "-" in toks[-1]:
+            packages.setdefault(toks[0], []).append(toks[-1])
+    newest, from_last = None, {}
+    for line in (last or "").splitlines():
+        m = RPM_LAST_RE.match(line.strip())
+        if not m:
+            continue
+        day = _rpm_date(m.group(5))
+        if day and (newest is None or day > newest):
+            newest = day
+        if m.group(1) not in RPM_IGNORED:
+            from_last.setdefault(m.group(1), []).append("%s-%s" % (m.group(2), m.group(3)))
+    packages = packages or from_last
+    if not packages:
+        return None
+    out: dict = {"packages": {n: ", ".join(sorted(set(v))) for n, v in sorted(packages.items())}}
+    if newest:
+        out["image_build_date"] = newest
+    return out
 
 
 # --- OEM and configuration files -------------------------------------------------------------

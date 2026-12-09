@@ -372,3 +372,132 @@ def pax_records(**kw):
 def raw_txz(*members):
     import lzma
     return lzma.compress(b"".join(members) + b"\0" * 1024, format=lzma.FORMAT_XZ)
+
+
+# 0.11.0: load, CPU and disk snapshots, kernel taint, modules, CPU vulnerabilities and packages, in
+# the formats of real supportconfigs (uptime, mpstat -P ALL, iostat -x, modinfo, rpm); values invented.
+MPSTAT_COLS = "%usr   %nice    %sys %iowait    %irq   %soft  %steal  %guest  %gnice   %idle"
+
+
+def mpstat(rows, samples=3, ampm=False, average=True, cpus=4):
+    """mpstat -P ALL 1 <samples>: rows {cpu: (usr, sys, iowait, irq, soft, steal, guest, idle)}, the same
+    values in every sample; ampm: older sysstat times (07:21:00 AM, two tokens)."""
+    def t(s):
+        return "07:21:%02d%s" % (s, " AM" if ampm else "")
+    out = ["Linux 6.12.0-1-default (demo-host) \t11/26/26 \t_x86_64_\t(%d CPU)" % cpus, ""]
+    def line(stamp, cpu, v):
+        usr, sys_, iowait, irq, soft, steal, guest, idle = v
+        return "%s %7s %7.2f %7.2f %7.2f %7.2f %7.2f %7.2f %7.2f %7.2f %7.2f %7.2f" % (
+            stamp, cpu, usr, 0, sys_, iowait, irq, soft, steal, guest, 0, idle)
+    for s in range(samples):
+        out.append("%s     CPU    %s" % (t(s), MPSTAT_COLS))
+        for cpu, v in rows.items():
+            out.append(line(t(s + 1), cpu, v))
+        out.append("")
+    if average:
+        out.append("Average:     CPU    %s" % MPSTAT_COLS)
+        for cpu, v in rows.items():
+            out.append(line("Average:", cpu, v))
+    return "\n".join(out)
+
+
+VULNS = {"l1tf": "Not affected", "meltdown": "Not affected", "spectre_v1": "Mitigation: usercopy/swapgs barriers",
+         "spectre_v2": "Mitigation: Enhanced / Automatic IBRS; IBPB: conditional; RSB filling",
+         "itlb_multihit": "KVM: Mitigation: Split huge pages"}
+
+
+def vulnerabilities(statuses=None, prefix=True):
+    statuses = VULNS if statuses is None else statuses
+    path = "/sys/devices/system/cpu/vulnerabilities/"
+    head = "/bin/grep -H . " + " ".join(path + n for n in sorted(statuses))
+    return section(head, "\n".join("%s%s:%s" % (path if prefix else "", n, s) for n, s in sorted(statuses.items())))
+
+
+def health_0110(load=(3.10, 2.50, 2.25), cpu_rows=None, tainted="0", vulns=None, ampm=False, average=True,
+                uptime_bin="/bin"):
+    """basic-health-check.txt sections read by 0.11.0."""
+    rows = cpu_rows or {"all": (7.64, 10.40, 0.00, 0.00, 0.33, 0.00, 20.58, 61.04),
+                        "0": (9.00, 15.00, 0.00, 0.00, 1.00, 0.00, 24.00, 51.00),
+                        "1": (6.00, 6.00, 0.00, 0.00, 0.00, 0.00, 18.00, 70.00)}
+    out = section("%s/uptime" % uptime_bin, " 07:20:57  up 18 days 16:44,  0 users,  load average: %.2f, %.2f, %.2f" % load)
+    out += vulnerabilities(vulns)
+    out += section("%s/mpstat -P ALL 1 3" % uptime_bin, mpstat(rows, ampm=ampm, average=average))
+    if tainted is not None:
+        out += section("/proc/sys/kernel/tainted", "%s\n\n\nKernel Status -- %s" % (
+            tainted, "Not Tainted" if tainted == "0" else "Tainted"), conf=True)
+    return out
+
+
+IOSTAT_NEW = ("Device            r/s     rkB/s   rrqm/s  %rrqm r_await rareq-sz     w/s     wkB/s   wrqm/s  %wrqm w_await "
+              "wareq-sz     d/s     dkB/s   drqm/s  %drqm d_await dareq-sz     f/s f_await  aqu-sz  %util")
+IOSTAT_OLD = "Device:         rrqm/s   wrqm/s     r/s     w/s    rkB/s    wkB/s avgrq-sz avgqu-sz   await r_await w_await  svctm  %util"
+
+
+def iostat(reports, old=False):
+    """iostat -x 1 <n>: reports = [{device: (r/s, w/s, r_await, w_await, aqu-sz, %util)}], the first one
+    being the averages since boot."""
+    out = ["Linux 6.12.0-1-default (demo-host) \t11/26/26 \t_x86_64_\t(4 CPU)", ""]
+    for rep in reports:
+        out += ["avg-cpu:  %user   %nice %system %iowait  %steal   %idle",
+                "          28.91    0.00   11.24    0.04    0.00   59.82", "", IOSTAT_OLD if old else IOSTAT_NEW]
+        for dev, (r, w, ra, wa, q, u) in rep.items():
+            if old:
+                out.append("%-15s %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %8.2f %8.2f %7.2f %7.2f %7.2f %6.2f %6.2f" % (
+                    dev, 0, 0, r, w, r * 4, w * 4, 8, q, max(ra, wa), ra, wa, 0.1, u))
+            else:
+                out.append("%-12s %8.2f %9.2f %8.2f %6.2f %7.2f %8.2f %7.2f %9.2f %8.2f %6.2f %7.2f %8.2f %7.2f %9.2f "
+                           "%8.2f %6.2f %7.2f %8.2f %7.2f %7.2f %7.2f %6.2f" % (
+                               dev, r, r * 4, 0, 0, ra, 4, w, w * 4, 0, 0, wa, 4, 0, 0, 0, 0, 0, 0, 0, 0, q, u))
+        out.append("")
+    return section("/bin/iostat -x 1 %d" % len(reports), "\n".join(out))
+
+
+def modinfo(name, version="", intree="Y", signer="SUSE Linux Enterprise Secure Boot CA", license_="GPL"):
+    lines = ["filename:       /usr/lib/modules/6.12.0-1-default/%s/%s.ko.zst" % (
+        "kernel/drivers" if intree == "Y" else "updates", name)]
+    if version:
+        lines.append("version:        %s" % version)
+    lines += ["license:        %s" % license_, "srcversion:     0123456789ABCDEF0123456"]
+    if intree:
+        lines.append("intree:         %s" % intree)
+    lines += ["name:           %s" % name, "vermagic:       6.12.0-1-default SMP preempt mod_unload modversions "]
+    if signer:
+        lines += ["sig_id:         PKCS#7", "signer:         %s" % signer, "sig_key:        01:02:03:04",
+                  "sig_hashalgo:   sha256", "signature:      0A:0B:0C:0D:", "\t\t0E:0F:10:11"]
+    return "\n".join(lines)
+
+
+def modules(mods):
+    """modules.txt: lsmod, then one modinfo per module; mods = [(name, modinfo kwargs)]."""
+    out = section("/sbin/lsmod | sort", "\n".join(["Module                  Size  Used by"]
+                                                   + ["%-22s 16384  0" % n for n, _ in mods]))
+    for name, kw in mods:
+        out += section("/sbin/modinfo %s" % name, modinfo(name, **kw))
+    return out
+
+
+RPM_QF = 'rpm -qa --queryformat "%-35{NAME} %-35{DISTRIBUTION} %{VERSION}-%{RELEASE}\\n" | sort -k 1,2 -t " " -i'
+BASE_PACKAGES = {"kernel-default": "6.12.0-1.1", "ucode-intel": "20260210-1.1", "ucode-amd": "20251203-1.1",
+                 "coreutils": "9.6-1.2", "systemd": "257.1-1.1", "elemental-toolkit": "1.1.8-1.18",
+                 "openssl-3": "3.5.0-1.4"}
+
+
+def rpm(packages=None, last=True, queryformat=True, build="Thu Aug  6 01:49:02 2026"):
+    """rpm.txt: the NAME / DISTRIBUTION / VERSION-RELEASE list and rpm -qa --last (newest first)."""
+    packages = BASE_PACKAGES if packages is None else packages
+    out = section('/bin/rpm -qa --queryformat "%{DISTRIBUTION}\\n" | sort | uniq', "SUSE Linux 16")
+    if queryformat:
+        rows = ["%-35s %-35s %s" % ("NAME", "DISTRIBUTION", "VERSION")]
+        for name, ver in sorted(packages.items()):
+            for v in ver.split(", "):
+                rows.append("%-35s %-35s %s" % (name, "SUSE Linux 16", v))
+        rows.append("%-35s %-35s %s" % ("gpg-pubkey", "(none)", "09d9ea69-645b99ce"))
+        out += section(RPM_QF, "\n".join(rows))
+    if last:
+        rows = []
+        for i, (name, ver) in enumerate(sorted(packages.items())):
+            arch = "noarch" if name.startswith("ucode-amd") else "x86_64"
+            date = build if i == 0 else "Thu Aug  6 01:4%d:00 2026" % (i % 9)
+            rows.append("%-45s %s" % ("%s-%s.%s" % (name, ver.split(", ")[0], arch), date))
+        out += section("/bin/rpm -qa --last", "\n".join(rows))
+    return out
