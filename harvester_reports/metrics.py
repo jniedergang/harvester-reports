@@ -207,12 +207,18 @@ def _now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def metric_value(vm, key) -> Optional[float]:
+    """The measured value of a VM metric (collect_metrics), None when absent or not a finite number."""
+    value = vm.metrics.get(key)
+    if value is None or math.isnan(value) or math.isinf(value):
+        return None
+    return value
+
+
 def _metric_rule(key, threshold_key, fmt):
     def check(vm, cfg):
-        if key not in vm.metrics:
-            return Result("na", "no metric")
-        value = vm.metrics[key]
-        if value is None or math.isnan(value) or math.isinf(value):
+        value = metric_value(vm, key)
+        if value is None:
             return Result("na", "no metric")
         threshold = cfg.get(threshold_key)
         if threshold is not None and value > threshold:
@@ -232,7 +238,8 @@ METRIC_RULES = [
          False, [], check=_metric_rule("vcpu_delay", "metrics_vcpu_delay_warn", "%.3f s of delay per second")),
     Rule("MET-RX-DROPS", "Packets dropped towards the guest (measured)", "info", "running VMs",
          "Drops on the host side mean the guest receive queue was full.",
-         "Enable multiqueue, check the guest driver and its receive buffers.",
+         "Enable multiqueue, check the guest driver and its receive buffers; for Windows guests see "
+         "WIN-NIC-RX-BUFFERS.",
          False, [], check=_metric_rule("rx_drops", "metrics_rx_drops_warn", "%.0f packets dropped in the window")),
 ]
 
