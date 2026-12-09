@@ -15,7 +15,9 @@ from harvester_reports.drivers import driver_family, is_vmdp, version_tuple
 from harvester_reports.report.assets import CSS, JS
 from harvester_reports.guest_network import receive_buffers, transmit_buffers
 from harvester_reports.report.tabular import (VM_COLUMNS, driver_rows, guest_nic_rows, host_row, iscsi_summary,
-                                              mtu_summary, vm_row)
+                                              load_per_thread, mtu_summary, vm_row)
+from harvester_reports.rules.host_rules import disk_roles
+from harvester_reports.sources.nodes import TAINT_FLAGS
 
 ORDER = {"critical": 0, "warning": 1, "info": 2}
 SEVERITIES = ("critical", "warning", "info")
@@ -367,7 +369,8 @@ def _vm_table(index) -> str:
 
 HOST_TABLE = (("name", "host", ""), ("roles", "roles", ""), ("cpu_model", "CPU", ""), ("threads", "threads", "num"),
               ("memory_gib", "memory GiB", "num"), ("vms_running", "VMs", "num"), ("vcpu_ratio", "vCPU ratio", "num"),
-              ("memory_ratio", "memory ratio", "num"), ("kernel", "kernel", "ver"), ("mtu", "MTU", ""),
+              ("memory_ratio", "memory ratio", "num"), ("load_per_thread", "load 15 min / threads", "num"),
+              ("kernel", "kernel", "ver"), ("mtu", "MTU", ""),
               ("iscsi_sessions", "iSCSI sessions", "num"))
 SOURCE_LABELS = (("api", "Kubernetes API"), ("bundle", "support bundle"), ("prometheus", "Prometheus"))
 
@@ -473,6 +476,83 @@ def _stuck_text(p) -> str:
                                  "Z: %d %s" % (p["z"], ", ".join(p.get("z_cmds") or [])) if p.get("z") else "") if x)
 
 
+def _pct(x) -> str:
+    return "%g%%" % round(x or 0, 2)
+
+
+def _load_text(h) -> str:
+    if not h.load_avg:
+        return ""
+    per = load_per_thread(h)
+    return "%s (1, 5, 15 min)%s%s" % (", ".join("%g" % x for x in h.load_avg), " at %s" % h.load_at if h.load_at else "",
+                                      "; %s per thread over 15 min" % per if per != "" else "")
+
+
+def _cpu_snapshot_text(snap) -> str:
+    if not snap:
+        return ""
+    a = snap.get("all") or {}
+    lines = ["%s s at %s (%s sample(s), %s CPUs)" % (snap.get("seconds"), snap.get("at") or "?", snap.get("samples"),
+                                                    snap.get("cpus")),
+             "all CPUs: " + ", ".join("%s %s" % (k, _pct(a.get(k))) for k in ("usr", "sys", "guest", "iowait", "steal",
+                                                                               "soft", "idle") if k in a)]
+    busiest = [(label, snap.get(key)) for key, label in (("max_soft", "soft"), ("max_irq", "irq")) if snap.get(key)]
+    if busiest:
+        lines.append("busiest CPU: " + ", ".join("%s %s (CPU %s)" % (label, _pct(v.get("pct")), v.get("cpu"))
+                                                 for label, v in busiest))
+    return "\n".join(lines)
+
+
+def _disk_io_text(h, limit=16) -> str:
+    io = h.disk_io_snapshot
+    if not io:
+        return ""
+    if io.get("since_boot_only"):
+        return "only the averages since boot (a single iostat report)"
+    roles = disk_roles(h)
+    devices = io.get("devices") or []
+    lines = ["%s s, %s device(s), %d with activity" % (io.get("seconds"), io.get("device_count"), len(devices))]
+    for d in devices[:limit]:
+        lines.append("%s%s: %g r/s, %g w/s, await r %g / w %g ms, queue %g, util %s" % (
+            d["device"], " (%s)" % roles[d["device"]] if d["device"] in roles else "", d.get("r_s") or 0,
+            d.get("w_s") or 0, d.get("r_await") or 0, d.get("w_await") or 0, d.get("aqu_sz") or 0, _pct(d.get("util"))))
+    if len(devices) > limit:
+        lines.append("... %d more" % (len(devices) - limit))
+    return "\n".join(lines)
+
+
+TAINT_MEANINGS = dict(TAINT_FLAGS.values())
+
+
+def _taint_text(h) -> str:
+    if h.kernel_tainted is None:
+        return ""
+    if not h.kernel_tainted:
+        return "0 (not tainted)"
+    return "%d: %s" % (h.kernel_tainted, ", ".join("%s (%s)" % (f, TAINT_MEANINGS[f]) if f in TAINT_MEANINGS else f
+                                                  for f in h.kernel_taint_flags or []))
+
+
+def _modules_text(h) -> str:
+    if h.third_party_modules is None:
+        return ""
+    if not h.third_party_modules:
+        return "none (%s loaded module(s) checked)" % h.modules_checked
+    return "\n".join("%s %s: %s, %s" % (m["name"], m.get("version") or "", "out of tree" if m.get("intree") == "N"
+                                        else "in tree", "signed by %s" % m["signer"] if m.get("signer") else "unsigned")
+                     for m in h.third_party_modules)
+
+
+def _differing_text(h) -> str:
+    if h.packages_differing is None:
+        return ""
+    if not h.packages_differing:
+        return "none"
+    more = (h.packages_differing_count or 0) - len(h.packages_differing)
+    return "\n".join(["%s %s (other nodes: %s)" % (d["name"], d["version"], d["others"]) for d in h.packages_differing]
+                     + (["... %d more" % more] if more > 0 else []))
+
+
 def _host_topics(h):
     """[(topic, [(label, text, field)])]: what the host side panel shows, with the field whose
     source and capture time is printed next to the value."""
@@ -545,6 +625,22 @@ def _host_topics(h):
              or ("none" if h.link_flaps is not None else ""), "link_flaps"),
             ("NIC firmware", "\n".join("%s: %s" % (drv, ", ".join("%s (%d)" % kv for kv in sorted(fws.items())))
                                         for drv, fws in sorted((h.nic_firmware or {}).items())), "nic_firmware")]),
+        ("Load and CPU (snapshot)", [
+            ("Load average", _load_text(h), "load_avg"),
+            ("CPU snapshot (mpstat)", _cpu_snapshot_text(h.cpu_snapshot), "cpu_snapshot")]),
+        ("Disk I/O (snapshot)", [("iostat", _disk_io_text(h), "disk_io_snapshot")]),
+        ("Kernel", [("Taint", _taint_text(h), "kernel_tainted"),
+                    ("Third-party modules", _modules_text(h), "third_party_modules")]),
+        ("CPU vulnerabilities", [("Status", "\n".join("%s: %s" % kv for kv in sorted((h.cpu_vulnerabilities or {}).items())),
+                                  "cpu_vulnerabilities")]),
+        ("Packages", [
+            ("Kernel package", (h.os_packages or {}).get("versions", {}).get("kernel-default", ""), "os_packages"),
+            ("Microcode", ", ".join("%s %s" % (n, v) for n, v in sorted(((h.os_packages or {}).get("versions") or {}).items())
+                                    if n.startswith("ucode-")), "os_packages"),
+            ("Image build date", h.image_build_date, "image_build_date"),
+            ("Package list", "%s packages, digest %s" % (h.os_packages["count"], h.os_packages["digest"])
+             if h.os_packages else "", "os_packages"),
+            ("Differing from the other nodes", _differing_text(h), "packages_differing")]),
         ("Versions", [("Kernel", h.kernel, "kernel"), ("OS image", h.os_image, "os_image"),
                       ("Kubelet", h.kubelet_version, "kubelet_version"),
                       ("Container runtime", h.container_runtime, "container_runtime"),
@@ -868,7 +964,27 @@ def _cluster_block(c) -> str:
                           cls="compact"))
     if f.cluster_networks:
         out.append("<p>Cluster networks: %s</p>" % ", ".join("<code>%s</code>" % e(x) for x in f.cluster_networks))
+    out.append(_os_image_table(f.hosts))
     return "".join(out)
+
+
+def _os_image_table(hosts) -> str:
+    """OS image per node (0.11.0): kernel, microcode, image build date, packages differing."""
+    if not any(h.os_packages for h in hosts):
+        return ""
+    rows = []
+    for h in hosts:
+        versions = (h.os_packages or {}).get("versions") or {}
+        diff = h.packages_differing or []
+        rows.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
+            e(h.name), e(h.kernel or versions.get("kernel-default", "")),
+            e(", ".join("%s %s" % (n, v) for n, v in sorted(versions.items()) if n.startswith("ucode-"))),
+            e(h.image_build_date), _num((h.os_packages or {}).get("count"), "%d"),
+            e("" if h.packages_differing is None else ("%d: %s" % (h.packages_differing_count or len(diff), ", ".join(
+                d["name"] for d in diff[:10])) + (", ..." if (h.packages_differing_count or 0) > 10 else "")
+                if diff else "none"))))
+    return "<h3>OS image</h3>" + _table([("node", ""), ("kernel", "ver"), ("microcode", ""), ("image build date", ""),
+                                         ("packages", "num"), ("packages differing from the other nodes", "")], rows)
 
 
 def _cluster_section(index) -> str:

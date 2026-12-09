@@ -279,6 +279,31 @@ def demo_extra(host):
             "boot.txt": boot_dmesg([QEDE_FW % (i, "8.59.1.0", i) for i in range(2)])}
 
 
+def demo_0110(host):
+    """0.11.0 supportconfig sections of the demo nodes: node-b has a busy disk, I/O wait, a taint and an
+    out-of-tree module, and spectre_v2 not mitigated (node-a has the same CPU model); node-c runs a newer
+    microcode and another zlib (OS image skew); node-a has a load above its thread count."""
+    vulns = dict(VULNS, spectre_v2="Vulnerable") if host == "node-b" else VULNS
+    load = {"node-a": (21.0, 20.5, 20.0), "node-b": (4.1, 3.5, 3.2)}.get(host, (2.0, 1.5, 1.2))
+    rows = None
+    if host == "node-b":
+        rows = {"all": (5.0, 8.0, 25.0, 0.0, 0.4, 0.0, 12.0, 49.6), "0": (5.0, 8.0, 25.0, 0.0, 0.4, 0.0, 12.0, 49.6)}
+    health = health_0110(load=load, cpu_rows=rows, tainted="12288" if host == "node-b" else "0", vulns=vulns)
+    disk = {"sda": (2, 40, 1.0, 2.0, 0.1, 6), "sdb": (5, 20, 0.5, 0.8, 0.1, 3)}
+    busy = dict(disk, sda=(20, 900, 4.0, 30.0, 12.0, 95)) if host == "node-b" else disk
+    io_ = iostat([disk, busy, busy, busy])
+    mods = [("8021q", {"version": "1.8"}), ("dm_multipath", {}), ("qede", {"version": "8.74.1.0"})]
+    if host == "node-b":
+        mods.append(("demofc", {"version": "1.0.3", "intree": "N", "signer": ""}))
+    packages, build = BASE_PACKAGES, "Thu Aug  6 01:49:02 2026"
+    if host == "node-c":
+        packages = dict(BASE_PACKAGES, **{"ucode-intel": "20260512-1.1", "zlib": "1.3.1-2.1"})
+        build = "Thu Oct  1 10:00:00 2026"
+    else:
+        packages = dict(BASE_PACKAGES, zlib="1.3.1-1.1")
+    return {"health": health, "iostat": io_, "modules.txt": modules(mods), "rpm.txt": rpm(packages, build=build)}
+
+
 def write_demo_nodes(bundle_dir):
     """The host files of the demo fixture bundle (node-a, node-b, node-c; node-d is not collected),
     with a few deliberate anomalies for the host rules and the screenshots. Regenerate with
@@ -304,6 +329,10 @@ def write_demo_nodes(bundle_dir):
         sc["hardware.txt"] = sc["hardware.txt"].replace(lscpu(), lscpu(
             model=files.get("model", "Intel(R) Xeon(R) Gold 6100 CPU @ 2.10GHz"), sockets=1, cores=8, threads=2, numa=2))
         sc.update(demo_extra(host))
+        extra = demo_0110(host)
+        sc["basic-health-check.txt"] = extra.pop("health") + sc["basic-health-check.txt"]
+        sc["fs-diskio.txt"] += extra.pop("iostat")
+        sc.update(extra)
         for sub in ("scc", "logs", os.path.join("configs", "oem")):
             os.makedirs(os.path.join(base, sub), exist_ok=True)
         with open(os.path.join(base, "scc", "scc_supportconfig_%s-Demo01.txz" % host), "wb") as fh:

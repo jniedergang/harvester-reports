@@ -31,7 +31,10 @@ def vm_row(vm) -> dict:
 HOST_COLUMNS = ["name", "roles", "cpu_model", "sockets", "threads", "numa_nodes", "memory_gib", "alloc_memory_gib",
                 "reserved_memory_gib", "vms_running", "vcpu_running", "vcpu_ratio", "memory_running_gib",
                 "memory_ratio", "kernel", "os_image", "kubelet_version", "harvester_version", "clocksource", "thp",
-                "swap_total_gib", "mtu", "iscsi_initiator", "iscsi_sessions", "sources"]
+                "swap_total_gib", "mtu", "iscsi_initiator", "iscsi_sessions", "sources",
+                # 0.11.0, appended so earlier columns keep their position
+                "load_1", "load_5", "load_15", "load_per_thread", "kernel_tainted", "taint_flags", "image_build_date",
+                "ucode_intel", "ucode_amd"]
 
 
 def _blank(v):
@@ -54,8 +57,15 @@ def iscsi_summary(h) -> str:
     return ""
 
 
+def load_per_thread(h):
+    """15-minute load average per host thread, "" when unknown."""
+    return round(h.load_avg[2] / float(h.threads), 2) if h.load_avg and h.threads else ""
+
+
 def host_row(h) -> dict:
     vr = round(h.vcpu_running / float(h.threads), 2) if h.vcpu_running is not None and h.threads else ""
+    load = h.load_avg or ["", "", ""]
+    versions = (h.os_packages or {}).get("versions") or {}
     mr = round(h.memory_running_gib / h.alloc_memory_gib, 2) \
         if h.memory_running_gib is not None and h.alloc_memory_gib else ""
     return {
@@ -70,6 +80,10 @@ def host_row(h) -> dict:
         "iscsi_sessions": iscsi_summary(h),
         "sources": " ".join("%s:%s" % (k, (h.sources.get(k) or {}).get("status", "missing"))
                             for k in ("api", "bundle", "prometheus")),
+        "load_1": load[0], "load_5": load[1], "load_15": load[2], "load_per_thread": load_per_thread(h),
+        "kernel_tainted": _blank(h.kernel_tainted), "taint_flags": " ".join(h.kernel_taint_flags or []),
+        "image_build_date": h.image_build_date, "ucode_intel": versions.get("ucode-intel", ""),
+        "ucode_amd": versions.get("ucode-amd", ""),
     }
 
 
