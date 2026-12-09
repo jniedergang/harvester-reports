@@ -82,6 +82,11 @@ old, smaller reservation, and nothing shows it.
   repeated lab runs (12/2026) showed no confirmed gain, while one operator measured a nightly
   batch 1.5 hours faster after raising it with other changes (VMDP update, CPU settings). Hence info
   by default and warning only with measured drops, never a blanket "set 4096 everywhere".
+  Multi-queue interaction (repeated lab campaign, 3 passes, 8 queues, real multi-flow traffic):
+  raising `NumRcb` from 256 to 1024 robustly increased drops, as if the buffers were split across
+  queues. So on a VM with `networkInterfaceMultiqueue: true` the rule never escalates to warning and
+  never recommends the maximum: the detail says multi-queue is on and the fix is to compare with 256
+  under load. Escalation with drops applies to single-queue VMs only.
 - `MET-RX-DROPS` fix text points to `WIN-NIC-RX-BUFFERS` for Windows guests.
 
 ### Stale overcommit ratio
