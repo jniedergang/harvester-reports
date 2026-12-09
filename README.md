@@ -674,9 +674,12 @@ Where some rules get their data:
   division), expected memory request = `limits.memory` x 100 / memory ratio, rounded down to a MiB
   (4Gi at 150 % gives 2730Mi), with the ratios of the current `overcommit-config`. Dedicated CPU
   placement expects requests equal to limits, and host devices or GPUs a memory request equal to
-  the guest memory (the webhook's own exceptions). Tolerance 1 MiB and 1 millicore. Not evaluable
-  without limits or without a readable `overcommit-config`; a resource without a request is not
-  compared. With two or more stale VMs a `fleet` line counts them per implied ratio.
+  the guest memory (the webhook's own exceptions; with memory hotplug and host devices the request
+  depends on the VM's history, so it is not evaluated). Tolerance 1 MiB and 1 millicore. Not
+  evaluable without limits, without a readable `overcommit-config`, or when a resource with a limit
+  cannot be compared (no request, no ratio), unless the other resource differs. A finding says which
+  overcommit ratio the requests match. With two or more stale VMs a `fleet` line counts them per
+  implied ratio.
 - `VM-MIGRATION-TARGETS` evaluates the running virt-launcher pod's `nodeSelector` and required
   node affinity against the labels of the other Ready, schedulable nodes (the scheduler's own
   semantics, taints aside): no target is critical, one target is a warning, except on a cluster

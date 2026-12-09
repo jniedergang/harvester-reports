@@ -124,3 +124,81 @@ def test_model_keeps_the_raw_quantities_and_host_devices():
 def test_expected_memory_at_100_150_200(ratio, expected_mi):
     _, counts = run([vm(mem_req=expected_mi * MI)], overcommit={"cpu": 1600, "memory": ratio})
     assert counts == {"pass": 1, "finding": 0, "na": 0}
+
+
+# ---- fix round: realistic VM objects through build_model ----------------------------------------
+
+OVERCOMMIT_DEFAULT = '{"cpu":1600,"memory":150,"storage":200}'
+
+
+def _audit(domain, annotations=None, setting_value="", setting_default=OVERCOMMIT_DEFAULT):
+    snap = _snap(domain, annotations)
+    snap.add("Setting", [{"metadata": {"name": "overcommit-config"}, "value": setting_value,
+                          "default": setting_default}])
+    vms, facts = build_model(snap, DEFAULTS)
+    return RULES[RULE].check_fleet(vms, facts, DEFAULTS), vms[0]
+
+
+def _domain(limit_mem, req_mem, guest=None, cpu=("2", "125m"), host_devices=False):
+    d = {"cpu": {"cores": 2}, "resources": {"limits": {"cpu": cpu[0], "memory": limit_mem},
+                                            "requests": {"cpu": cpu[1], "memory": req_mem}}}
+    if guest:
+        d["memory"] = {"guest": guest}
+    if host_devices:
+        d["devices"] = {"hostDevices": [{"name": "hd0", "deviceName": "vendor.com/usb"}]}
+    return d
+
+
+def test_decimal_si_limit_and_the_empty_setting_value_falls_back_to_its_default():
+    # 8G = 8e9 bytes: 8e9 x 100 / 150 = 5333333333, floored to a MiB = 5086Mi
+    (findings, counts), _ = _audit(_domain("8G", "5086Mi", guest="7529Mi"))
+    assert findings == [] and counts == {"pass": 1, "finding": 0, "na": 0}
+    (findings, _), _ = _audit(_domain("8G", "8G", guest="7529Mi"))
+    (f,) = findings
+    assert "requests match an overcommit ratio of 100 %" in f.detail and "computed at" not in f.detail
+    assert "the cluster setting is now 150 %" in f.detail and "5086Mi" in f.detail
+
+
+def test_reserved_memory_annotation_with_host_devices():
+    # the webhook patches guest = limit - reservedMemory, and the memory request = that guest memory
+    (findings, counts), _ = _audit(_domain("4Gi", "3840Mi", guest="3840Mi", host_devices=True),
+                                   annotations={"harvesterhci.io/reservedMemory": "256Mi"})
+    assert findings == [] and counts == {"pass": 1, "finding": 0, "na": 0}
+
+
+def test_hotplug_with_host_devices_is_not_evaluable():
+    # with CPU and memory hotplug the webhook keeps memory.guest and requests guest - reserved, where
+    # reserved depends on the reservedMemory annotation and on additional-guest-memory-overhead-ratio at
+    # the time of the last update: not derivable from the current objects
+    hotplug = {"harvesterhci.io/enableCPUAndMemoryHotplug": "true"}
+    (findings, counts), vm = _audit(_domain("16Gi", "3996Mi", guest="4Gi", host_devices=True), annotations=hotplug)
+    assert vm.memory_hotplug is True
+    assert findings == [] and counts == {"pass": 0, "finding": 0, "na": 1}
+    # hotplug alone does not change the overcommit arithmetic
+    (findings, counts), _ = _audit(_domain("4Gi", "2730Mi", guest="4Gi"), annotations=hotplug)
+    assert findings == [] and counts == {"pass": 1, "finding": 0, "na": 0}
+    (_, _), vm = _audit(_domain("4Gi", "2730Mi"), annotations={"harvesterhci.io/enableCPUAndMemoryHotplug": "TRUE"})
+    assert vm.memory_hotplug is True
+
+
+def test_an_absurd_quantity_keeps_the_vm():
+    (findings, counts), vm = _audit(_domain("1e999999999", "2730Mi", cpu=("2", "1e999999999")))
+    assert vm.memory_limit_bytes is None and vm.cpu_request_milli is None
+    assert parse_quantity_bytes("1e999999999") is None and parse_cpu_milli("9e999999999") is None
+
+
+def test_a_resource_that_cannot_be_compared_makes_the_vm_not_evaluable():
+    # no cpu ratio in the setting: the cpu limit cannot be judged, so no pass on memory alone
+    findings, counts = run([vm()], overcommit={"memory": 150})
+    assert findings == [] and counts == {"pass": 0, "finding": 0, "na": 1}
+    # ... but a memory finding still wins
+    (f,), counts = run([vm(mem_req=4 * GI)], overcommit={"memory": 150})
+    assert counts == {"pass": 0, "finding": 1, "na": 0}
+    # a limit without a request, and host devices without guest memory, are not comparable either
+    assert run([vm(cpu_req=None)])[1] == {"pass": 0, "finding": 0, "na": 1}
+    assert run([vm(mem_req=4 * GI - 100 * MI, host_devices=["gpu0"])])[1] == {"pass": 0, "finding": 0, "na": 1}
+
+
+def test_fix_text_says_stop_and_start_not_migrate():
+    fix = RULES[RULE].fix
+    assert "stop and start the VM from Harvester" in fix and "live migration keeps the old requests" in fix

@@ -2,7 +2,7 @@
 import json
 import re
 from dataclasses import dataclass, field
-from decimal import ROUND_CEILING, Decimal, InvalidOperation
+from decimal import ROUND_CEILING, Decimal, DecimalException
 from typing import Dict, List, Optional, Set, Tuple
 
 from harvester_reports.errors import make_error
@@ -58,21 +58,29 @@ def _quantity_decimal(q) -> Optional[Decimal]:
         scale = Decimal(1)
     try:
         value = Decimal(s) * scale
-    except InvalidOperation:
+        return value if value.is_finite() else None
+    except DecimalException:  # invalid, or an exponent out of range (a crafted bundle): unknown
         return None
-    return value if value.is_finite() else None
+
+
+def _rounded_up(q, factor) -> Optional[int]:
+    value = _quantity_decimal(q)
+    if value is None:
+        return None
+    try:
+        return int((value * factor).to_integral_value(rounding=ROUND_CEILING))
+    except DecimalException:
+        return None
 
 
 def parse_quantity_bytes(q) -> Optional[int]:
     """Bytes of a memory quantity, rounded up like resource.Quantity.Value(); None when unreadable."""
-    value = _quantity_decimal(q)
-    return int(value.to_integral_value(rounding=ROUND_CEILING)) if value is not None else None
+    return _rounded_up(q, 1)
 
 
 def parse_cpu_milli(q) -> Optional[int]:
     """Millicores of a CPU quantity, rounded up like resource.Quantity.MilliValue(); None when unreadable."""
-    value = _quantity_decimal(q)
-    return int((value * 1000).to_integral_value(rounding=ROUND_CEILING)) if value is not None else None
+    return _rounded_up(q, 1000)
 
 
 def parse_cpu(q) -> float:
@@ -177,6 +185,7 @@ class VMRecord:
     memory_request_bytes: Optional[int] = None
     memory_guest_bytes: Optional[int] = None
     host_devices: List[str] = field(default_factory=list)
+    memory_hotplug: bool = False  # annotation harvesterhci.io/enableCPUAndMemoryHotplug (case-insensitive "true")
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -403,6 +412,8 @@ def _vm_record(vm: dict, vmi: Optional[dict], config: dict) -> VMRecord:
     r.memory_limit_bytes, r.memory_request_bytes = parse_quantity_bytes(lim.get("memory")), parse_quantity_bytes(
         req.get("memory"))
     r.memory_guest_bytes = parse_quantity_bytes((dom.get("memory") or {}).get("guest"))
+    r.memory_hotplug = str((meta.get("annotations") or {}).get("harvesterhci.io/enableCPUAndMemoryHotplug")
+                           or "").lower() == "true"
     r.host_devices = [str(d.get("deviceName") or d.get("name") or "") for d in
                       list(dev.get("hostDevices") or []) + list(dev.get("gpus") or [])]
     r.qos_class = status.get("qosClass", "")
