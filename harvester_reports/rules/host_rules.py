@@ -9,7 +9,8 @@ from collections import Counter, defaultdict
 
 from harvester_reports.rules.base import Finding, Rule
 from harvester_reports.rules.common import counts
-from harvester_reports.sources.nodes import PSTATE_DRIVERS
+from harvester_reports.hosts import package_priority
+from harvester_reports.sources.nodes import PSTATE_DRIVERS, TAINT_FLAGS, _base_disk
 
 HV_HOST = "https://docs.harvesterhci.io/v1.8/host/"
 HV_ADVANCED = "https://docs.harvesterhci.io/v1.8/advanced/index"
@@ -38,6 +39,12 @@ MULTIPATH_DOC = "https://documentation.suse.com/sles/15-SP7/html/SLES-all/cha-mu
 KERNEL_BONDING = "https://docs.kernel.org/networking/bonding.html"
 SMARTMONTOOLS = "https://www.smartmontools.org/wiki/FAQ"
 KERNEL_PROC_STATES = "https://docs.kernel.org/filesystems/proc.html"
+KERNEL_TAINTED = "https://docs.kernel.org/admin-guide/tainted-kernels.html"
+KERNEL_MODULE_SIGNING = "https://docs.kernel.org/admin-guide/module-signing.html"
+KERNEL_HW_VULN = "https://docs.kernel.org/admin-guide/hw-vuln/index.html"
+MPSTAT_MAN = "https://man7.org/linux/man-pages/man1/mpstat.1.html"
+IOSTAT_MAN = "https://man7.org/linux/man-pages/man1/iostat.1.html"
+HV_UPGRADE = "https://docs.harvesterhci.io/v1.8/upgrade/index"
 
 # Multipath device settings recommended by storage vendors (values only, from their public pages).
 # A value given as a tuple accepts any of its members ("0" and "fail" both stop queueing at once).
@@ -1052,6 +1059,275 @@ def _stuck_processes(vms, cluster, cfg):
     return _run("HOST-STUCK-PROCESSES", "warning", hosts, check)
 
 
+# --- 0.11.0: load and snapshots, kernel taint and modules, OS image, CPU mitigations -------------
+
+def _g(x) -> str:
+    return "%g" % round(x, 2)
+
+
+def _snapshot_when(seconds, at=""):
+    return "snapshot of %d s%s" % (seconds or 0, " at %s" % at if at else " during the supportconfig collection "
+                                                                          "(iostat prints no time)")
+
+
+def _load_high(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    info, warn = cfg["host_load_per_thread_info"], cfg["host_load_per_thread_warn"]
+
+    def check(h):
+        if h.load_avg is None:
+            return ("na", _missing(h, "bundle", "load averages (uptime of the supportconfig)"))
+        if not h.threads:
+            return ("na", "host threads unknown")
+        per = h.load_avg[2] / float(h.threads)
+        detail = "load average %s (1, 5, 15 min)%s on %d threads: %.2f per thread over 15 minutes" % (
+            ", ".join(_g(x) for x in h.load_avg), " at %s" % h.load_at if h.load_at else "", h.threads, per)
+        hint = ("; the load counts runnable vCPU threads, so VMs wait for CPU (see HOST-CPU-OVERCOMMIT and, "
+                "measured, MET-VCPU-DELAY)")
+        if per > warn:
+            return ("finding", "%s, above %g%s" % (detail, warn, hint), "warning")
+        if per > info:
+            return ("finding", "%s, above %g%s" % (detail, info, hint), "info")
+        return ("pass", detail)
+    return _run("HOST-LOAD-HIGH", "warning", hosts, check)
+
+
+def _cpu_snapshot(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    iowait, steal, irq = (cfg["host_cpu_snapshot_iowait_percent"], cfg["host_cpu_snapshot_steal_percent"],
+                          cfg["host_cpu_snapshot_irq_percent"])
+
+    def check(h):
+        snap = h.cpu_snapshot
+        if snap is None:
+            return ("na", _missing(h, "bundle", "CPU snapshot (mpstat of the supportconfig)"))
+        a = snap.get("all") or {}
+        issues = []
+        if (a.get("iowait") or 0) > iowait:
+            issues.append("iowait %s%% (above %g%%)" % (_g(a["iowait"]), iowait))
+        if (a.get("steal") or 0) > steal:
+            issues.append("steal %s%% (above %g%%): a nested or virtualised host, a bare-metal host has none"
+                          % (_g(a["steal"]), steal))
+        for key, label in (("max_soft", "softirq"), ("max_irq", "hardware interrupts")):
+            top = snap.get(key) or {}
+            if top.get("pct") is not None and round(top["pct"]) >= irq:
+                issues.append("CPU %s at %s%% %s (interrupts pinned to one CPU)" % (top.get("cpu"), _g(top["pct"]), label))
+        when = _snapshot_when(snap.get("seconds"), snap.get("at"))
+        summary = "usr %s%%, sys %s%%, guest %s%%, idle %s%%" % tuple(_g(a.get(k) or 0) for k in ("usr", "sys", "guest", "idle"))
+        if issues:
+            return ("finding", "%s; %s (%s)" % ("; ".join(issues), when, summary))
+        return ("pass", "%s (%s)" % (when, summary))
+    return _run("HOST-CPU-SNAPSHOT", "info", hosts, check)
+
+
+OS_MOUNTS = ("/", "/usr/local", "/oem", "/run/initramfs/cos-state")
+LONGHORN_DEFAULT_DISK = "/var/lib/harvester/defaultdisk"
+
+
+def disk_roles(h) -> dict:
+    """{block device: "OS disk" | "Longhorn disk" | "OS disk, Longhorn disk" | "Longhorn volume"} from the
+    0.8.0 / 0.9.0 disk data: the device of the OS mounts, of the Longhorn disk paths (the default disk
+    often shares the OS disk), and the Longhorn volumes lsblk reports (model VIRTUAL-DISK)."""
+    found = defaultdict(set)
+    paths = {d.get("path") for d in h.longhorn_disks or [] if d.get("path")} or {LONGHORN_DEFAULT_DISK}
+    for f in h.filesystems or []:
+        device = f.get("device") or ""
+        dev = _base_disk(device.rsplit("/", 1)[-1])
+        if not dev or device.startswith("/dev/loop"):
+            continue
+        if f.get("mount") in paths:
+            found[dev].add("Longhorn disk")
+        elif f.get("mount") in OS_MOUNTS:
+            found[dev].add("OS disk")
+    for d in h.disks or []:
+        if d.get("model") == "VIRTUAL-DISK":
+            for name in d.get("names") or []:
+                found[name].add("Longhorn volume")
+    order = ("OS disk", "Longhorn disk", "Longhorn volume")
+    return {dev: ", ".join(r for r in order if r in roles) for dev, roles in found.items()}
+
+
+def _disk_io_snapshot(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+    util, wait = cfg["host_disk_io_snapshot_util_percent"], cfg["host_disk_io_snapshot_await_ms"]
+
+    def check(h):
+        io = h.disk_io_snapshot
+        if io is None:
+            return ("na", _missing(h, "bundle", "disk I/O snapshot (iostat of the supportconfig)"))
+        if io.get("since_boot_only"):
+            return ("na", "iostat printed only its averages since boot (a single report): no snapshot")
+        roles = disk_roles(h)
+        slow = [d for d in io.get("devices") or [] if (d.get("util") or 0) > util and (d.get("await") or 0) > wait]
+        when = _snapshot_when(io.get("seconds"))
+        if slow:
+            text = "; ".join("%s%s %s%% util, await %s ms, queue %s" % (
+                d["device"], " (%s)" % roles[d["device"]] if d["device"] in roles else "", _g(d["util"]),
+                _g(d["await"]), _g(d.get("aqu_sz") or 0)) for d in slow[:8])
+            return ("finding", "%s%s; %s, above %g%% util with await above %g ms" % (
+                text, ", ..." if len(slow) > 8 else "", when, util, wait))
+        busiest = (io.get("devices") or [None])[0]
+        return ("pass", "%s, %d device(s)%s" % (when, io.get("device_count") or 0, ", busiest %s %s%% util" % (
+            busiest["device"], _g(busiest.get("util") or 0)) if busiest else ""))
+    return _run("HOST-DISK-IO-SNAPSHOT", "info", hosts, check)
+
+
+TAINT_WARNING = ("D", "L", "M", "B", "W")
+TAINT_MODULES = ("P", "O", "E", "C", "X")
+TAINT_MEANING = dict(TAINT_FLAGS.values())
+
+
+def _kernel_tainted(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        if h.kernel_tainted is None:
+            return ("na", _missing(h, "bundle", "kernel taint (/proc/sys/kernel/tainted of the supportconfig)"))
+        if h.kernel_tainted == 0:
+            return ("pass", "not tainted")
+        flags = h.kernel_taint_flags or []
+        detail = "tainted %d: %s" % (h.kernel_tainted, ", ".join(
+            "%s (%s)" % (f, TAINT_MEANING[f]) if f in TAINT_MEANING else f for f in flags))
+        if any(f in TAINT_MODULES for f in flags):
+            detail += "; modules: see HOST-MODULES-THIRD-PARTY"
+        return ("finding", detail, "warning" if any(f in TAINT_WARNING for f in flags) else "info")
+    return _run("HOST-KERNEL-TAINTED", "warning", hosts, check)
+
+
+def _modules_third_party(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        if h.third_party_modules is None:
+            return ("na", _missing(h, "bundle", "loaded modules (modinfo in modules.txt of the supportconfig)"))
+        mods = h.third_party_modules
+        if not mods:
+            return ("pass", "%s loaded module(s), all SUSE in-tree and signed" % h.modules_checked)
+
+        def one(m):
+            notes = ["out of tree"] if m.get("intree") == "N" else []
+            notes.append("signed by %s" % m["signer"] if m.get("signer") else "unsigned")
+            return "%s%s (%s)" % (m["name"], " " + m["version"] if m.get("version") else "", ", ".join(notes))
+        return ("finding", "%d of %s loaded module(s) not SUSE in-tree: %s%s" % (
+            len(mods), h.modules_checked, ", ".join(one(m) for m in mods[:20]), ", ..." if len(mods) > 20 else ""))
+    return _run("HOST-MODULES-THIRD-PARTY", "info", hosts, check)
+
+
+def _cpu_vulnerable(vms, cluster, cfg):
+    hosts = cluster.hosts
+    if not hosts:
+        return _no_hosts(cluster)
+
+    def check(h):
+        if h.cpu_vulnerabilities is None:
+            return ("na", _missing(h, "bundle", "CPU vulnerabilities (sysfs, supportconfig basic health check)"))
+        bad = sorted((n, s) for n, s in h.cpu_vulnerabilities.items() if s.startswith("Vulnerable"))
+        if bad:
+            return ("finding", "%s (a security and performance trade-off chosen by the operator)"
+                    % "; ".join("%s: %s" % kv for kv in bad))
+        return ("pass", "%d entries, none vulnerable" % len(h.cpu_vulnerabilities))
+    return _run("HOST-CPU-VULNERABLE", "info", hosts, check)
+
+
+def _by_value(values: dict) -> str:
+    """{host: value} -> "v1 on a, b; v2 on c" (most hosts first)."""
+    groups = defaultdict(list)
+    for name, v in sorted(values.items()):
+        groups[v].append(name)
+    return "; ".join("%s on %s" % (v, ", ".join(names)) for v, names in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])))
+
+
+def _os_image_skew(vms, cluster, cfg):
+    peers = _peers(cluster.hosts)
+    if not peers:
+        return [], counts(n=1)
+    if len(peers) == 1:
+        return [], counts(p=1)
+    readable = [h for h in peers if h.os_packages]
+    if len(readable) < 2:
+        return [], counts(n=1)
+    kernels = {h.name: h.kernel for h in readable if h.kernel}
+    entries = defaultdict(dict)  # package -> {host: entry}
+    for h in readable:
+        for d in h.packages_differing or []:
+            entries[d["name"]][h.name] = d
+    parts = []
+    if len(set(kernels.values())) > 1:
+        parts.append("kernel release differs: %s." % _by_value(kernels))
+    names = sorted(entries, key=package_priority)
+    if names:
+        texts = []
+        for name in names[:8]:
+            per = entries[name]
+            text = "; ".join("%s on %s" % (v, ", ".join(sorted(hs))) for v, hs in sorted(
+                _group_versions(per).items()))
+            rest = [h.name for h in readable if h.name not in per]
+            if rest:
+                text += ", %s on the %d other node(s)" % (next(iter(per.values()))["others"], len(rest))
+            texts.append("%s %s" % (name, text))
+        total = max([len(names)] + [h.packages_differing_count or 0 for h in readable])
+        parts.append("%d package(s) differ: %s%s" % (total, "; ".join(texts), "; ..." if len(names) > 8 else ""))
+    if not parts:
+        return [], counts(p=1)
+    dates = {h.name: h.image_build_date[:10] for h in readable if h.image_build_date}
+    if len(set(dates.values())) > 1:
+        parts.append("image build dates: %s" % _by_value(dates))
+    microcode_only = len(set(kernels.values())) <= 1 and names and all(n.startswith("ucode-") for n in names)
+    detail = " ".join(parts)
+    if microcode_only:
+        return [Finding("CLUSTER-OS-IMAGE-SKEW", "info", "nodes/os-image",
+                        "microcode only: " + detail)], counts(f=1)
+    return [Finding("CLUSTER-OS-IMAGE-SKEW", "warning", "nodes/os-image", detail)], counts(f=1)
+
+
+def _group_versions(per: dict) -> dict:
+    out = defaultdict(list)
+    for host_name, d in per.items():
+        out[d["version"]].append(host_name)
+    return out
+
+
+def _mitigation_skew(vms, cluster, cfg):
+    peers = _peers(cluster.hosts)
+    if not peers:
+        return [], counts(n=1)
+    if len(peers) == 1:
+        return [], counts(p=1)
+    readable = [h for h in peers if h.cpu_vulnerabilities is not None]
+    if len(readable) < 2:
+        return [], counts(n=1)
+    groups = defaultdict(list)
+    for h in readable:
+        groups[h.cpu_model or h.kubevirt_host_model or "unknown CPU"].append(h)
+    findings, c = [], counts()
+    for model, members in sorted(groups.items()):
+        if len(members) < 2:
+            continue
+        diffs = []
+        for name in sorted({n for h in members for n in h.cpu_vulnerabilities}):
+            values = {h.name: h.cpu_vulnerabilities.get(name, "absent") for h in members}
+            if len(set(values.values())) > 1:
+                diffs.append("%s: %s" % (name, _by_value(values)))
+        if diffs:
+            findings.append(Finding("CLUSTER-MITIGATION-SKEW", "info", "cpu-model/" + model, "; ".join(diffs)))
+            c["finding"] += 1
+        else:
+            c["pass"] += 1
+    if not c["pass"] and not c["finding"]:
+        c["pass"] = 1  # no two hosts of the same CPU model: nothing to compare
+    return findings, c
+
+
 def _rule(rid, title, severity, rationale, fix, refs, check, restart=False):
     return Rule(rid, title, severity, "host", rationale, fix, restart, refs, check_fleet=check)
 
@@ -1256,4 +1532,71 @@ HOST_RULES = [
           "elapsed time). Zombies (Z) are only information.",
           "Find what the D-state processes wait on (`cat /proc/<pid>/stack`, dmesg hung task lines, storage paths).",
           [KERNEL_PROC_STATES, HV_TROUBLESHOOT], _stuck_processes),
+    _rule("HOST-LOAD-HIGH", "Host load average above its thread count", "warning",
+          "The 15-minute load average of uptime per host thread. On a Harvester host the load counts runnable vCPU "
+          "threads: above one per thread VMs wait for CPU. From host_load_per_thread_info (1.0) information, from "
+          "host_load_per_thread_warn (1.5) a warning. HOST-CPU-OVERCOMMIT gives the configured vCPU ratio, "
+          "MET-VCPU-DELAY the measured wait per VM (Prometheus).",
+          "Rebalance VMs across hosts, add hosts, or reduce the vCPUs of busy VMs; confirm with the measured vCPU "
+          "delay over a longer window.",
+          [KERNEL_PROC_STATES, KV_OVERCOMMIT], _load_high),
+    _rule("HOST-CPU-SNAPSHOT", "CPU snapshot with I/O wait, steal or one CPU saturated by interrupts", "info",
+          "mpstat -P ALL of the supportconfig covers about 3 seconds at the collection: a snapshot, so only extreme "
+          "values are reported, with their time. iowait above host_cpu_snapshot_iowait_percent (20 %) points at "
+          "storage, steal above host_cpu_snapshot_steal_percent (5 %) at a nested or virtualised host (a bare-metal "
+          "host has none), and one CPU at host_cpu_snapshot_irq_percent (100 %) of softirq or hardware interrupts at "
+          "interrupts pinned to a single CPU (irqbalance, NIC queue affinity).",
+          "Check the storage paths for iowait, the hypervisor below for steal, and the interrupt affinity "
+          "(/proc/interrupts, irqbalance, NIC queues) for a saturated CPU.",
+          [MPSTAT_MAN, HV_HOST], _cpu_snapshot),
+    _rule("HOST-DISK-IO-SNAPSHOT", "Disk saturated with high latency in the I/O snapshot", "info",
+          "iostat -x of the supportconfig: the first report (averages since boot) is skipped, the others (about "
+          "3 seconds) averaged per device. A device above host_disk_io_snapshot_util_percent (90 %) utilisation with "
+          "an await above host_disk_io_snapshot_await_ms (20 ms) was saturated at the collection; the OS disk, "
+          "Longhorn disks and Longhorn volumes are named when the disk data tells them apart. A snapshot: confirm "
+          "with the measured latency (Prometheus) before acting.",
+          "Look at what writes to the device (Longhorn replicas, rebuilds, backups, logs), spread replicas over "
+          "more disks, or move busy volumes.",
+          [IOSTAT_MAN, LONGHORN_SETTINGS], _disk_io_snapshot),
+    _rule("HOST-KERNEL-TAINTED", "Kernel tainted", "warning",
+          "/proc/sys/kernel/tainted decoded bit by bit (kernel documentation, tainted-kernels). D (the kernel died: "
+          "oops or BUG), L (soft lockup), M (machine check), B (bad page) and W (kernel warning) are a warning: the "
+          "kernel met an error since boot. P (proprietary), O (out-of-tree), E (unsigned module), C (staging) and X "
+          "(externally supported module) are information, see HOST-MODULES-THIRD-PARTY; other bits (K live patch...) "
+          "are listed as information.",
+          "For D, L, M, B or W read the kernel log of the host (HOST-KERNEL-ERRORS) and the BMC event log; for module "
+          "taints check the modules with the hardware vendor and SUSE support. The taint clears only at reboot.",
+          [KERNEL_TAINTED, HV_TROUBLESHOOT], _kernel_tainted),
+    _rule("HOST-MODULES-THIRD-PARTY", "Kernel modules that are not SUSE in-tree", "info",
+          "modinfo of every loaded module (modules.txt of the supportconfig): intree N, no signer, or a signer that "
+          "does not name SUSE. A third-party storage or network driver matters for support cases and performance; "
+          "listed with its version and signer.",
+          "Keep third-party drivers at the version certified by the hardware vendor for this SUSE release, and "
+          "mention them in support cases.",
+          [KERNEL_MODULE_SIGNING, KERNEL_TAINTED], _modules_third_party),
+    _rule("HOST-CPU-VULNERABLE", "CPU vulnerability reported as not mitigated", "info",
+          "The kernel's status of each CPU vulnerability (sysfs vulnerabilities, supportconfig basic health check): "
+          "an entry starting with Vulnerable is not mitigated. Mitigations cost performance; choosing them is a "
+          "security and performance trade-off for the operator, the report states the facts only.",
+          "Review the entries against the security policy; mitigations depend on the microcode, the kernel and its "
+          "command line (mitigations=, spectre_v2=...).",
+          [KERNEL_HW_VULN], _cpu_vulnerable),
+]
+
+HOST_CLUSTER_RULES = [
+    Rule("CLUSTER-OS-IMAGE-SKEW", "OS image differs between nodes", "warning", "cluster",
+         "The Harvester OS is an immutable image: every node should run the same kernel and packages (rpm.txt of "
+         "the supportconfig; install dates are the image build date, not a patch date). A difference means an "
+         "upgrade that did not complete on every node, or a node installed from another ISO. The detail names the "
+         "first differing packages, kernel, microcode, containerd and rke2 first. Microcode only is information (it "
+         "changes CPU behaviour and mitigations, and can matter for live migration).",
+         "Finish the upgrade on the nodes that lag behind, or reinstall the odd node from the cluster's version.",
+         False, [HV_UPGRADE, HV_HOST], check_fleet=_os_image_skew),
+    Rule("CLUSTER-MITIGATION-SKEW", "CPU vulnerability status differs between hosts of the same CPU model", "info",
+         "cluster",
+         "Hosts of one CPU model should report the same vulnerability statuses; a difference usually comes from the "
+         "microcode, the kernel or a kernel command line (mitigations=off) on one node, and changes performance and "
+         "exposure depending on where a VM runs.",
+         "Align microcode, kernel and kernel command line across the hosts of the model.",
+         False, [KERNEL_HW_VULN, HV_HOST], check_fleet=_mitigation_skew),
 ]

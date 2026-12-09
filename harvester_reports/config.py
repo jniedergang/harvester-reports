@@ -67,6 +67,14 @@ DEFAULTS = {
     "host_disk_reallocated_warn": 100,  # reallocated sectors (grown defects) from which a warning, info below
     "host_disk_temperature_warn_celsius": 65,
     "host_stuck_processes_warn": 3,  # processes in D state at capture from which a warning, info below
+    # 0.11.0 load and snapshots (mpstat and iostat cover a few seconds of the collection: only extreme values)
+    "host_load_per_thread_info": 1.0,  # 15-minute load average per host thread
+    "host_load_per_thread_warn": 1.5,
+    "host_cpu_snapshot_iowait_percent": 20,
+    "host_cpu_snapshot_steal_percent": 5,
+    "host_cpu_snapshot_irq_percent": 100,  # one CPU in %soft or %irq, rounded to the unit
+    "host_disk_io_snapshot_util_percent": 90,  # a device above this %util and above the await below
+    "host_disk_io_snapshot_await_ms": 20,
     "events_repeat_warn": 10,  # EVENTS-WARNINGS: an event repeated this many times makes its reason a warning
 }
 

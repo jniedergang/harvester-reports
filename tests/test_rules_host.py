@@ -18,9 +18,9 @@ def host(name, **kw):
     return HostRecord(name=name, **kw)
 
 
-def run(rule_id, hosts, vms=(), **facts):
+def run(rule_id, hosts, vms=(), config=None, **facts):
     facts.setdefault("hosts", hosts)
-    findings, counts = RULES[rule_id].check_fleet(list(vms), ClusterFacts(**facts), CFG)
+    findings, counts = RULES[rule_id].check_fleet(list(vms), ClusterFacts(**facts), config or CFG)
     return {f.target: (f.severity, f.detail) for f in findings}, counts
 
 
@@ -29,7 +29,7 @@ def vm(name, node, vcpu=4, mem=16.0, **kw):
 
 
 def test_every_host_rule_has_scope_host_references_and_a_unique_id():
-    assert len(HOST_RULES) == 29 and len({r.id for r in HOST_RULES}) == 29
+    assert len(HOST_RULES) == 35 and len({r.id for r in HOST_RULES}) == 35
     for r in HOST_RULES:
         assert r.scope == "host" and r.references and r.rationale and r.fix, r.id
     for old in ("NODE-HYGIENE", "CLUSTER-N1-HEADROOM", "NET-MTU-CONSISTENCY", "NODE-OVERCOMMIT"):

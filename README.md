@@ -382,6 +382,32 @@ state at capture (3; fewer, and zombies, are information; supportconfig's own pr
 children are left out; its `ps` gives no elapsed time, so the count decides) and is not evaluable
 when `ps` produced no output in the supportconfig.
 
+The 0.11.0 rules read `uptime`, `mpstat -P ALL`, `/proc/sys/kernel/tainted` and the CPU
+vulnerabilities of `basic-health-check.txt`, `iostat -x` of `fs-diskio.txt`, the `modinfo` sections of
+`modules.txt` and the package lists of `rpm.txt`. `HOST-LOAD-HIGH` compares the 15-minute load average
+with the host threads: information above `host_load_per_thread_info` (1.0), a warning above
+`host_load_per_thread_warn` (1.5); on a Harvester host the load counts runnable vCPU threads.
+`mpstat` and `iostat` cover about 3 seconds of the collection: they are shown as a snapshot with its
+time, and only extreme values raise a finding. `HOST-CPU-SNAPSHOT` (information) reports an %iowait
+above `host_cpu_snapshot_iowait_percent` (20), a %steal above `host_cpu_snapshot_steal_percent` (5; a
+bare-metal host has none) or one CPU at `host_cpu_snapshot_irq_percent` (100, rounded) of softirq or
+hardware interrupts. `HOST-DISK-IO-SNAPSHOT` (information) skips the first iostat report (averages
+since boot) and reports a device above `host_disk_io_snapshot_util_percent` (90) utilisation with an
+await above `host_disk_io_snapshot_await_ms` (20 ms), naming the OS disk, Longhorn disks and Longhorn
+volumes when the disk data tells them apart; iostat prints no time, so its detail says "during the
+supportconfig collection". `HOST-KERNEL-TAINTED` decodes the taint bit by bit: D, L, M, B or W is a
+warning, the module taints (P, O, E, C, X) and the other bits are information.
+`HOST-MODULES-THIRD-PARTY` (information) lists the loaded modules with `intree: N`, no signer or a
+signer that does not name SUSE. `CLUSTER-OS-IMAGE-SKEW` compares the kernel release and the package
+versions of the nodes (the OS is an immutable image: install dates are the image build date, shown
+per node, not a patch date): a warning on any difference, information when only the microcode
+differs; `report.json` keeps per host the key versions (kernel, microcode, containerd, rke2), a digest
+of the package list and the packages whose version differs from the other nodes, not the full list.
+`HOST-CPU-VULNERABLE` (information) lists the vulnerabilities reported as `Vulnerable` without any
+recommendation (mitigations are a security and performance trade-off), and `CLUSTER-MITIGATION-SKEW`
+(information) compares the statuses of hosts of the same CPU model. The skew rules pass on a
+single-node cluster and are not evaluable with fewer than two readable nodes.
+
 ## Events and PodDisruptionBudgets
 
 Since 0.9.0 the audit reads the Kubernetes Warning events (core `events`, listed live with the
@@ -490,13 +516,16 @@ seven tabs:
   opens a side panel with its hardware summary, its findings grouped by severity with their fix,
   and its guest drivers.
 - **Hosts**: one row per node (roles, CPU, threads, memory, running VMs, vCPU and memory ratios,
-  kernel, bridge and bond MTUs, iSCSI sessions, findings per severity), sortable and filterable;
-  clicking a host opens a side panel with its findings and its data grouped by topic (overview,
-  CPU and memory, storage, network, versions, time and kernel log), each value followed by its
-  source and capture date, and the availability of each source.
+  15-minute load per thread, kernel, bridge and bond MTUs, iSCSI sessions, findings per severity),
+  sortable and filterable; clicking a host opens a side panel with its findings and its data grouped
+  by topic (overview, CPU and memory, storage, network, load and CPU snapshot, disk I/O snapshot,
+  kernel taint and third-party modules, CPU vulnerabilities, packages, versions, time and kernel
+  log), each value followed by its source and capture date, and the availability of each source.
 - **Guest drivers**: see below.
 - **Cluster**: nodes (capacity, allocatable, OS image, kernel, labels of interest), the settings
-  read and the networks (network attachment definitions, VLAN configs, cluster networks).
+  read, the networks (network attachment definitions, VLAN configs, cluster networks) and, with a
+  support bundle, the OS image per node (kernel, microcode, image build date, packages that differ
+  from the other nodes).
 - **Collection**: per kind, whether it was read, forbidden, absent or failed, with the message;
   for a `Forbidden` the RBAC fix (`access create`, with `--guest-drivers` for exec, or by hand
   re-apply `examples/rbac-readonly.yaml` or the guest-drivers RoleBinding per namespace) and the
@@ -554,7 +583,9 @@ needs a guest or VM restart.
 |----|-------|----------|-----------|
 | `AGENT-MISSING` | Guest agent not connected | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `BACKUP-COVERAGE` | VM disks without a recent backup | warning | [link](https://docs.harvesterhci.io/v1.8/vm/backup-restore) |
+| `CLUSTER-MITIGATION-SKEW` | CPU vulnerability status differs between hosts of the same CPU model | info | [link](https://docs.kernel.org/admin-guide/hw-vuln/index.html) |
 | `CLUSTER-N1-HEADROOM` | Not enough room to absorb the loss of the busiest node | warning | [link](https://docs.harvesterhci.io/v1.8/host/) |
+| `CLUSTER-OS-IMAGE-SKEW` | OS image differs between nodes | warning | [link](https://docs.harvesterhci.io/v1.8/upgrade/index) |
 | `CLUSTER-RESILIENCE-SETTINGS` | Cluster settings that weaken recovery | info | [link](https://docs.harvesterhci.io/v1.8/advanced/index) |
 | `CPU-LIMIT-EQ-VCPU` | CPU limit equal to the vCPU count | info | [link](https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/) |
 | `CPU-MODEL-NOT-PORTABLE` | CPU model that limits live migration | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
@@ -572,16 +603,22 @@ needs a guest or VM restart.
 | `HOST-CLOCKSOURCE` | Host clocksource is not tsc | warning | [link](https://docs.kernel.org/timers/timekeeping.html) |
 | `HOST-CPU-MISMATCH` | CPU model or features differ between hosts | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `HOST-CPU-OVERCOMMIT` | Host vCPU overcommit above the configured ratio | warning | [link](https://kubevirt.io/user-guide/compute/node_overcommit/) |
+| `HOST-CPU-SNAPSHOT` | CPU snapshot with I/O wait, steal or one CPU saturated by interrupts | info | [link](https://man7.org/linux/man-pages/man1/mpstat.1.html) |
+| `HOST-CPU-VULNERABLE` | CPU vulnerability reported as not mitigated | info | [link](https://docs.kernel.org/admin-guide/hw-vuln/index.html) |
 | `HOST-DISK-ERRORS` | Disk I/O errors in the kernel log or failing SMART health | warning | [link](https://docs.harvesterhci.io/v1.8/troubleshooting/harvester) |
 | `HOST-DISK-HEALTH` | Local disk wear, bad sectors or temperature from SMART | warning | [link](https://www.smartmontools.org/wiki/FAQ) |
+| `HOST-DISK-IO-SNAPSHOT` | Disk saturated with high latency in the I/O snapshot | info | [link](https://man7.org/linux/man-pages/man1/iostat.1.html) |
 | `HOST-DISK-SCHEDULER` | I/O scheduler other than none or mq-deadline on flash devices | info | [link](https://docs.kernel.org/block/blk-mq.html) |
 | `HOST-FS-FULL` | Host filesystem almost full | warning | [link](https://docs.harvesterhci.io/v1.8/troubleshooting/harvester) |
 | `HOST-ISCSI-INITIATOR-DUP` | Same iSCSI initiator name on several hosts | critical | [link](https://github.com/open-iscsi/open-iscsi/blob/master/README) |
 | `HOST-ISCSI-PATHS` | iSCSI paths per target differ between hosts or below the minimum | warning | [link](https://github.com/open-iscsi/open-iscsi/blob/master/README) |
 | `HOST-KERNEL-ERRORS` | Hardware errors, lockups or OOM kills in the kernel log | warning | [link](https://docs.harvesterhci.io/v1.8/troubleshooting/harvester) |
+| `HOST-KERNEL-TAINTED` | Kernel tainted | warning | [link](https://docs.kernel.org/admin-guide/tainted-kernels.html) |
 | `HOST-LINK` | Uplink down or at a different speed | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
 | `HOST-LINK-FLAPS` | Network interface link going down repeatedly | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
+| `HOST-LOAD-HIGH` | Host load average above its thread count | warning | [link](https://docs.kernel.org/filesystems/proc.html) |
 | `HOST-MEM-OVERCOMMIT` | Guest memory of running VMs above the host allocatable memory | warning | [link](https://kubevirt.io/user-guide/compute/node_overcommit/) |
+| `HOST-MODULES-THIRD-PARTY` | Kernel modules that are not SUSE in-tree | info | [link](https://docs.kernel.org/admin-guide/module-signing.html) |
 | `HOST-MTU` | Interface MTU differs between hosts or below the cluster network | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
 | `HOST-MULTIPATH-PROFILE` | Multipath settings differ from the storage vendor values | warning | [link](https://support.everpuredata.com/r/linux/recommended-dmmultipath-settings) |
 | `HOST-NIC-ERRORS` | Interface errors or drops above the threshold | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
