@@ -108,7 +108,7 @@ var d=document,root=d.documentElement;root.classList.add('js');
 var DATA=JSON.parse(d.getElementById('hr-data').textContent),MULTI=DATA.clusters.length>1;
 var SEV={critical:0,warning:1,info:2,na:3},TEXT=new Intl.Collator(undefined,{sensitivity:'base',numeric:true});
 var MULT={k:1e3,K:1e3,M:1e6,G:1e9,T:1e12,Ki:1024,Mi:1048576,Gi:1073741824,Ti:1099511627776};
-var FILTERS={'problems':['Filter findings','findings'],'vms':['Filter VMs','VMs'],'hosts':['Filter hosts','hosts'],'drivers':['Filter drivers','entries'],'rules':['Filter rules','rules']};
+var FILTERS={'problems':['Filter findings','findings'],'vms':['Filter VMs','VMs'],'hosts':['Filter hosts','hosts'],'drivers':['Filter drivers','entries'],'guestnics':['Filter adapters','adapters'],'rules':['Filter rules','rules']};
 var state={tab:null,ci:'*',vm:null,host:null,rule:null,sev:null},psel={},pchips={},tables=[],byId={},tabs={},keys=[];
 function pl(n,w){return n+' '+w+(n===1?'':'s');}
 function has(o,k){return Object.prototype.hasOwnProperty.call(o,k);}
@@ -219,12 +219,12 @@ clusterSel.addEventListener('change',function(){go({ci:clusterSel.value,vm:null,
 var toc=d.querySelector('nav.toc');toc.parentNode.replaceChild(bar,toc);
 // tables
 $$('main table').forEach(function(t){if(t.tHead&&t.tBodies.length)new Table(t);});
-['vms','drivers'].forEach(function(id){var t=byId[id];if(!t)return;controls(t).appendChild(t.count);
+['vms','drivers','guestnics'].forEach(function(id){var t=byId[id];if(!t)return;controls(t).appendChild(t.count);
 var col=t.ths.map(function(th){return th.classList.contains('vmname');}).indexOf(true);
 t.units.forEach(function(r){var c=r.cells[col];if(c&&r.hasAttribute('data-vm'))vmButton(c,+r.getAttribute('data-vm'));});});
 if(byId.hosts){var ht=byId.hosts;controls(ht).appendChild(ht.count);var hcol=ht.ths.map(function(th){return th.classList.contains('hostname');}).indexOf(true);
 ht.units.forEach(function(r){var c=r.cells[hcol];if(c&&r.hasAttribute('data-host'))hostButton(c,+r.getAttribute('data-host'));});}
-if(byId.drivers){var det=byId.drivers.t.closest('details');if(det)det.open=true;}
+['drivers','guestnics'].forEach(function(id){var det=byId[id]&&byId[id].t.closest('details');if(det)det.open=true;});
 if(byId.rules)setupRules(byId.rules);if(byId.problems)setupProblems(byId.problems);
 $$('td[data-vm]').forEach(function(c){vmButton(c,+c.getAttribute('data-vm'));});
 $$('#rules td[data-host],#problems td[data-host]').forEach(function(c){hostButton(c,+c.getAttribute('data-host'));});

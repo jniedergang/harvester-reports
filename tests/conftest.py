@@ -64,7 +64,9 @@ def hostile_result():
 def synthetic_result():
     """Two clusters from the fixture bundle, with guest drivers whose versions sort differently as
     text and as versions (2.6.1.9 < 2.6.1.51), for the sort tests."""
-    result = merge([audit(bundle=FIXTURE, cluster_name="alpha"), audit(bundle=FIXTURE, cluster_name="beta")])
+    nics = os.path.join(os.path.dirname(FIXTURE), "guest-nics.csv")
+    result = merge([audit(bundle=FIXTURE, cluster_name="alpha", guest_nics_csv=nics),
+                    audit(bundle=FIXTURE, cluster_name="beta", guest_nics_csv=nics)])
     versions = ["2.6.1.9", "2.6.1.51", "2.6.0.24", "2.6.1.10"]
     for c in result.clusters:
         for i, vm in enumerate(vm for vm in c.vms if vm.os_family == "windows"):

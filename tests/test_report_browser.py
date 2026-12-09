@@ -296,3 +296,19 @@ def test_vm_panel_lists_recent_warning_events(page, report_url):
     page.keyboard.press("Escape")
     page.goto(report_url + "#tab=vms&c=alpha&vm=alpha%2Fdemo%2Flinux-app")
     assert "No Warning event." in page.locator("[role=dialog]").text_content()
+
+
+def test_guest_nic_table_filters_and_opens_the_vm(page):
+    page.click("#tab-drivers")
+    assert page.locator("#guestnics").is_visible()
+    total = page.locator("#guestnics tbody tr:not(.hide)").count()
+    page.fill("#p-drivers input[placeholder='Filter adapters']", "e1000")
+    rows = _column(page, "guestnics", 4)
+    assert rows and set(rows) == {"e1000"} and len(rows) < total
+    page.select_option("#hr-cluster", label="beta")
+    assert set(_column(page, "guestnics", 0)) == {"beta"}
+    opener = page.locator("#guestnics tbody tr:not(.hide) button.vm").first
+    name = opener.text_content()
+    opener.click()
+    dialog = page.locator("[role=dialog]")
+    assert dialog.is_visible() and dialog.locator("h2").text_content() == name

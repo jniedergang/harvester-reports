@@ -13,7 +13,9 @@ from collections import defaultdict
 from harvester_reports.config import DEFAULTS
 from harvester_reports.drivers import driver_family, is_vmdp, version_tuple
 from harvester_reports.report.assets import CSS, JS
-from harvester_reports.report.tabular import VM_COLUMNS, driver_rows, host_row, iscsi_summary, mtu_summary, vm_row
+from harvester_reports.guest_network import receive_buffers, transmit_buffers
+from harvester_reports.report.tabular import (VM_COLUMNS, driver_rows, guest_nic_rows, host_row, iscsi_summary,
+                                              mtu_summary, vm_row)
 
 ORDER = {"critical": 0, "warning": 1, "info": 2}
 SEVERITIES = ("critical", "warning", "info")
@@ -651,7 +653,7 @@ def _drivers_section(index) -> str:
                        % (ci, e(c.name), _drivers_synthesis([(ci, vm) for vm in c.vms], reference)))
     rows = list(driver_rows(result))
     if not rows:
-        return "".join(out)
+        return "".join(out) + _nics_section(index)
     cluster_index = {id(c): ci for ci, c in enumerate(result.clusters)}
     out.append("<details><summary>Drivers per VM (%s)</summary><div class='scroll'><table id='drivers'><thead><tr>"
                "<th>cluster</th><th>namespace</th><th class='vmname'>VM</th><th>driver</th><th data-type='ver'>version"
@@ -665,7 +667,120 @@ def _drivers_section(index) -> str:
                                                    d.get("version", ""), d.get("date", ""), d.get("source", ""),
                                                    d.get("signature", "")))))
     out.append("</tbody></table></div></details>")
+    return "".join(out) + _nics_section(index)
+
+
+# --- Guest network adapters (0.10.0) ---------------------------------------------------------
+
+NIC_COLLECT_NOTE = ("<p class='note'>Collect them in the guests with <code>scripts/collect-guest-drivers.ps1 "
+                    "-NicOutFile</code> and give the file with <code>--guest-nics-csv</code>.</p>")
+
+
+def _value_of(prop) -> str:
+    """"value / max" of an adapter property, the value alone when the driver reports no range."""
+    if not prop:
+        return ""
+    value, top = prop.get("value"), prop.get("max")
+    if value is None:
+        return ""
+    return "%s / %s" % (value, top) if top is not None else str(value)
+
+
+def _value_key(item):
+    """Integers first, in numeric order, then the text values."""
+    value = item[0]
+    return (0, value, "") if isinstance(value, int) else (1, 0, str(value))
+
+
+def _nics_synthesis(vms) -> str:
+    """vms: [(cluster index, vm)]: adapters per model and driver, receive buffer values."""
+    with_data = [(ci, vm) for ci, vm in vms if vm.guest_nics]
+    reasons = defaultdict(int)
+    for _, vm in vms:
+        if not vm.guest_nics:
+            reasons[vm.guest_nics_reason or "unknown"] += 1
+    if not with_data:
+        return ("<p>No guest network adapter data for the %s: %s.</p>%s"
+                % (_plural(len(vms), "VM"), ", ".join("%s (%d)" % (e(r), n) for r, n in
+                                                       sorted(reasons.items(), key=lambda x: (-x[1], x[0]))),
+                   NIC_COLLECT_NOTE))
+    drivers = defaultdict(lambda: [0, set()])  # (model, driver, version) -> [adapters, VMs]
+    buffers = defaultdict(lambda: defaultdict(int))  # keyword -> value -> adapters
+    marks, totals = {}, defaultdict(lambda: [0, 0, 0])  # (keyword, value) -> label; keyword -> [n, default, max]
+    n_adapters = 0
+    for ci, vm in with_data:
+        for a in vm.guest_nics:
+            n_adapters += 1
+            d = drivers[(a.get("model") or "", a.get("driver_name") or "", a.get("driver_version") or "")]
+            d[0] += 1
+            d[1].add((ci, vm.namespace, vm.name))
+            kw, prop = receive_buffers(a)
+            if prop is None or prop.get("value") is None:
+                continue
+            value = prop["value"]
+            buffers[kw][value] += 1
+            at_default, at_max = value == prop.get("default"), value == prop.get("max")
+            t = totals[kw]
+            t[0], t[1], t[2] = t[0] + 1, t[1] + at_default, t[2] + at_max
+            marks[(kw, value)] = ", ".join(x for x, on in (("default", at_default), ("maximum", at_max)) if on)
+    out = ["<p>%d of %s with guest network adapter data (%s).</p>"
+           % (len(with_data), _plural(len(vms), "VM"), _plural(n_adapters, "adapter"))]
+    missing = sum(reasons.values())
+    if missing:
+        out.append("<details><summary>VMs without guest network adapter data: %d</summary><table class='compact'>"
+                   "<tr><th>Reason</th><th>VMs</th></tr>%s</table></details>" % (missing, _reasons_rows(reasons)))
+    out.append(_table([("Model", ""), ("Driver", ""), ("Version", "ver"), ("Adapters", "num"), ("VMs", "num")], [
+        "<tr><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%d</td></tr>" % (e(m), e(n), e(v), x[0], len(x[1]))
+        for (m, n, v), x in sorted(drivers.items(), key=lambda i: (i[0][0], i[0][1].lower(),
+                                                                    [-p for p in version_tuple(i[0][2])]))],
+        cls="synthesis"))
+    if buffers:
+        out.append("<p>Receive buffers: %s.</p>" % "; ".join(
+            "%s: %s, %d at the default, %d at the maximum" % (e(kw), _plural(t[0], "adapter"), t[1], t[2])
+            for kw, t in sorted(totals.items())))
+        out.append(_table([("Keyword", ""), ("Value", "num"), ("Adapters", "num"), ("Note", "")], [
+            "<tr><td>%s</td><td>%s</td><td>%d</td><td>%s</td></tr>" % (e(kw), e(v), n, e(marks[(kw, v)]))
+            for kw in sorted(buffers) for v, n in sorted(buffers[kw].items(), key=_value_key)],
+            cls="compact"))
     return "".join(out)
+
+
+def _nics_section(index) -> str:
+    result = index.result
+    out = ["<h3>Network adapters</h3><div class='scope' data-scope='*'>",
+           _nics_synthesis([(ci, vm) for ci, _, vm in index.vms]), "</div>"]
+    if index.multi:
+        for ci, c in enumerate(result.clusters):
+            out.append("<div class='scope' data-scope='%d' data-only='1'><h4>Cluster %s</h4>%s</div>"
+                       % (ci, e(c.name), _nics_synthesis([(ci, vm) for vm in c.vms])))
+    rows = list(guest_nic_rows(result))
+    if not rows:
+        return "".join(out)
+    cluster_index = {id(c): ci for ci, c in enumerate(result.clusters)}
+    out.append("<details><summary>Adapters per VM (%s)</summary><div class='scroll'><table id='guestnics'><thead>"
+               "<tr><th>cluster</th><th>namespace</th><th class='vmname'>VM</th><th>adapter</th><th>model</th>"
+               "<th data-type='ver'>driver version</th><th data-type='num'>receive buffers</th>"
+               "<th data-type='num'>transmit buffers</th><th>RSS</th><th data-type='num'>RSS queues</th>"
+               "<th>VM multiqueue</th></tr></thead><tbody>" % _plural(len(rows), "adapter"))
+    for c, vm, a in rows:
+        ci = cluster_index[id(c)]
+        props = a.get("properties") or {}
+        rx_kw, rx = receive_buffers(a)
+        _, tx = transmit_buffers(a)
+        cells = ["<td>%s</td>" % e(x) for x in (c.name, vm.namespace, vm.name, a.get("adapter", ""),
+                                                a.get("model", ""), a.get("driver_version", ""))]
+        cells.append("<td title='%s'>%s</td>" % (e(rx_kw), e(_value_of(rx))) if rx_kw else "<td></td>")
+        cells.append("<td>%s</td>" % e(_value_of(tx)))
+        cells += ["<td>%s</td>" % e(_blank((props.get(k) or {}).get("value"))) for k in ("*RSS", "*NumRssQueues")]
+        cells.append("<td>%s</td>" % ("yes" if vm.multiqueue else "no"))
+        out.append("<tr data-c='%d' data-vm='%d'>%s</tr>" % (
+            ci, index.vm_ids[(ci, "%s/%s" % (vm.namespace, vm.name))], "".join(cells)))
+    out.append("</tbody></table></div></details>")
+    return "".join(out)
+
+
+def _blank(v):
+    return "" if v is None else v
 
 
 # --- Cluster ---------------------------------------------------------------------------------

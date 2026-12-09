@@ -102,9 +102,22 @@ def driver_rows(result):
                 yield c, vm, d
 
 
+GUEST_NIC_COLUMNS = ["cluster", "namespace", "vm", "adapter", "mac", "model", "driver_name", "driver_version",
+                     "keyword", "display_name", "value", "default", "min", "max"]
+
+
+def guest_nic_rows(result):
+    """(cluster, vm, adapter) for every guest network adapter of every VM, in report order."""
+    for c in result.clusters:
+        for vm in c.vms:
+            for a in vm.guest_nics or []:
+                yield c, vm, a
+
+
 def render_csv(result) -> dict:
-    """{"vms.csv", "findings.csv", "drivers.csv", "hosts.csv"}: str each; the first column is the cluster name.
-    drivers.csv has the columns of a drivers CSV, so it can be given back to --drivers-csv."""
+    """{"vms.csv", "findings.csv", "drivers.csv", "hosts.csv", "guest-nics.csv"}: str each; the first column
+    is the cluster name. drivers.csv and guest-nics.csv (one row per adapter property) have the columns of
+    the guest collector's CSVs, so they can be given back to --drivers-csv and --guest-nics-csv."""
     vm_rows, finding_rows, drv_rows = [], [], []
     for c in result.clusters:
         for vm in c.vms:
@@ -121,7 +134,15 @@ def render_csv(result) -> dict:
                                                 d.get("date", ""))]
                         + [format_pci_id(d.get("vendor_id")), format_pci_id(d.get("device_id")), d.get("source", ""),
                            _csv_safe(d.get("signature", ""))])
+    nic_rows = []
+    for c, vm, a in guest_nic_rows(result):
+        head = [c.name, vm.namespace, vm.name] + [a.get(k, "") for k in ("adapter", "mac", "model", "driver_name",
+                                                                         "driver_version")]
+        for kw, p in (a.get("properties") or {}).items():
+            cells = head + [kw, p.get("display_name", "")] + [_blank(p.get(k)) for k in ("value", "default", "min", "max")]
+            nic_rows.append([_csv_safe(x) for x in cells])
     return {"vms.csv": _csv_text(["cluster"] + VM_COLUMNS, vm_rows),
+            "guest-nics.csv": _csv_text(GUEST_NIC_COLUMNS, nic_rows),
             "findings.csv": _csv_text(["cluster", "rule_id", "severity", "target", "detail"], finding_rows),
             "drivers.csv": _csv_text(DRIVER_COLUMNS, drv_rows),
             "hosts.csv": _csv_text(["cluster"] + HOST_COLUMNS, host_rows)}
