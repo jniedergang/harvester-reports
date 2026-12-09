@@ -60,15 +60,15 @@ old, smaller reservation, and nothing shows it.
     the new rule; the problem there is the emulated NIC itself (existing rule `HW-EMULATED-NIC`).
   The keyword to "receive buffers" mapping is the only table in the tool; an unknown keyword is
   shown raw, never guessed.
-- CLI and API: `--nics-csv <path>` / `audit(..., nics_csv=...)`, loaded like `--drivers-csv`
-  (namespace and vm keys, cluster column optional, formula prefix undone). Model: `VmRecord.nics`
-  (list of adapter dicts, `None` when not collected) and `nics_reason`; `to_dict` / `from_dict`
-  additive, `schema_version` stays 1. Bundle and live modes alone give `nics = None` with the reason
-  "guest network settings come from the guest collector (--nics-csv)".
+- CLI and API: `--guest-nics-csv <path>` / `audit(..., guest_nics_csv=...)`, loaded like `--drivers-csv`
+  (namespace and vm keys, cluster column optional, formula prefix undone). Model: `VmRecord.guest_nics` (`nics` already holds the interfaces of the VM spec)
+  (list of adapter dicts, `None` when not collected) and `guest_nics_reason`; `to_dict` / `from_dict`
+  additive, `schema_version` stays 1. Bundle and live modes alone give `guest_nics = None` with the reason
+  "guest network settings come from the guest collector (--guest-nics-csv)".
 - Report, Guest drivers tab, new section "Network adapters": a fleet summary (adapters per model
   and driver, count per receive buffer value, how many at default and how many at maximum) and a
   per VM table (adapter, model, driver version, receive and transmit buffers as `value / max`, RSS),
-  sortable and filterable like the other tables. CSV export `nics.csv` and JSON key `nics`.
+  sortable and filterable like the other tables. CSV export `guest-nics.csv` and JSON key `guest_nics`.
 - New rule `WIN-NIC-RX-BUFFERS` (Windows VMs, virtio adapters): finding when the receive buffers
   of an adapter are below the maximum the adapter reports. Severity info; warning when the same VM also has
   `MET-RX-DROPS` above its threshold (packets dropped towards the guest in the Prometheus window),
