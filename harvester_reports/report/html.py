@@ -686,6 +686,21 @@ def _value_of(prop) -> str:
     return "%s / %s" % (value, top) if top is not None else str(value)
 
 
+def _mark_text(mark) -> str:
+    """"default" / "maximum" when every adapter with this value is so, "default (1 of 2)" when only
+    some are (two drivers can share a value with different defaults or ranges)."""
+    n, at_default, at_max = mark
+    return ", ".join(label if count == n else "%s (%d of %d)" % (label, count, n)
+                     for label, count in (("default", at_default), ("maximum", at_max)) if count)
+
+
+def _rss_text(value) -> str:
+    """*RSS is a 0/1 switch; any other value is shown as reported."""
+    if isinstance(value, int) and not isinstance(value, bool) and value in (0, 1):
+        return "on" if value else "off"
+    return "" if value is None else str(value)
+
+
 def _value_key(item):
     """Integers first, in numeric order, then the text values."""
     value = item[0]
@@ -706,7 +721,8 @@ def _nics_synthesis(vms) -> str:
                    NIC_COLLECT_NOTE))
     drivers = defaultdict(lambda: [0, set()])  # (model, driver, version) -> [adapters, VMs]
     buffers = defaultdict(lambda: defaultdict(int))  # keyword -> value -> adapters
-    marks, totals = {}, defaultdict(lambda: [0, 0, 0])  # (keyword, value) -> label; keyword -> [n, default, max]
+    marks = defaultdict(lambda: [0, 0, 0])  # (keyword, value) -> [adapters, at default, at maximum]
+    totals = defaultdict(lambda: [0, 0, 0])  # keyword -> [adapters, at default, at maximum]
     n_adapters = 0
     for ci, vm in with_data:
         for a in vm.guest_nics:
@@ -720,9 +736,8 @@ def _nics_synthesis(vms) -> str:
             value = prop["value"]
             buffers[kw][value] += 1
             at_default, at_max = value == prop.get("default"), value == prop.get("max")
-            t = totals[kw]
-            t[0], t[1], t[2] = t[0] + 1, t[1] + at_default, t[2] + at_max
-            marks[(kw, value)] = ", ".join(x for x, on in (("default", at_default), ("maximum", at_max)) if on)
+            for t in (totals[kw], marks[(kw, value)]):
+                t[0], t[1], t[2] = t[0] + 1, t[1] + at_default, t[2] + at_max
     out = ["<p>%d of %s with guest network adapter data (%s).</p>"
            % (len(with_data), _plural(len(vms), "VM"), _plural(n_adapters, "adapter"))]
     missing = sum(reasons.values())
@@ -739,7 +754,7 @@ def _nics_synthesis(vms) -> str:
             "%s: %s, %d at the default, %d at the maximum" % (e(kw), _plural(t[0], "adapter"), t[1], t[2])
             for kw, t in sorted(totals.items())))
         out.append(_table([("Keyword", ""), ("Value", "num"), ("Adapters", "num"), ("Note", "")], [
-            "<tr><td>%s</td><td>%s</td><td>%d</td><td>%s</td></tr>" % (e(kw), e(v), n, e(marks[(kw, v)]))
+            "<tr><td>%s</td><td>%s</td><td>%d</td><td>%s</td></tr>" % (e(kw), e(v), n, e(_mark_text(marks[(kw, v)])))
             for kw in sorted(buffers) for v, n in sorted(buffers[kw].items(), key=_value_key)],
             cls="compact"))
     return "".join(out)
@@ -758,9 +773,9 @@ def _nics_section(index) -> str:
         return "".join(out)
     cluster_index = {id(c): ci for ci, c in enumerate(result.clusters)}
     out.append("<details><summary>Adapters per VM (%s)</summary><div class='scroll'><table id='guestnics'><thead>"
-               "<tr><th>cluster</th><th>namespace</th><th class='vmname'>VM</th><th>adapter</th><th>model</th>"
-               "<th data-type='ver'>driver version</th><th data-type='num'>receive buffers</th>"
-               "<th data-type='num'>transmit buffers</th><th>RSS</th><th data-type='num'>RSS queues</th>"
+               "<tr><th>Cluster</th><th>Namespace</th><th class='vmname'>VM</th><th>Adapter</th><th>Model</th>"
+               "<th data-type='ver'>Driver version</th><th data-type='num'>Receive buffers</th>"
+               "<th data-type='num'>Transmit buffers</th><th>RSS</th><th data-type='num'>RSS queues</th>"
                "<th>VM multiqueue</th></tr></thead><tbody>" % _plural(len(rows), "adapter"))
     for c, vm, a in rows:
         ci = cluster_index[id(c)]
@@ -771,7 +786,8 @@ def _nics_section(index) -> str:
                                                 a.get("model", ""), a.get("driver_version", ""))]
         cells.append("<td title='%s'>%s</td>" % (e(rx_kw), e(_value_of(rx))) if rx_kw else "<td></td>")
         cells.append("<td>%s</td>" % e(_value_of(tx)))
-        cells += ["<td>%s</td>" % e(_blank((props.get(k) or {}).get("value"))) for k in ("*RSS", "*NumRssQueues")]
+        cells.append("<td>%s</td>" % e(_rss_text(_prop(props, "*RSS").get("value"))))
+        cells.append("<td>%s</td>" % e(_blank(_prop(props, "*NumRssQueues").get("value"))))
         cells.append("<td>%s</td>" % ("yes" if vm.multiqueue else "no"))
         out.append("<tr data-c='%d' data-vm='%d'>%s</tr>" % (
             ci, index.vm_ids[(ci, "%s/%s" % (vm.namespace, vm.name))], "".join(cells)))
@@ -781,6 +797,11 @@ def _nics_section(index) -> str:
 
 def _blank(v):
     return "" if v is None else v
+
+
+def _prop(props, keyword) -> dict:
+    """An adapter property by keyword, without regard to case (as Windows matches them)."""
+    return next((p for k, p in props.items() if k.lower() == keyword.lower()), {}) or {}
 
 
 # --- Cluster ---------------------------------------------------------------------------------

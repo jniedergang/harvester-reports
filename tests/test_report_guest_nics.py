@@ -81,7 +81,7 @@ def test_per_vm_table_without_scripts():
     sec = _section(SCRIPT_RE.sub("", render_html(_result(_fleet()))))
     assert "<table id='guestnics'>" in sec
     assert ("<td>ns</td><td>a</td><td>Ethernet</td><td>virtio</td><td>2.6.1.51</td><td title='NumRcb'>4096 / 4096</td><td></td>"
-            "<td>1</td><td>16</td><td>yes</td>") in sec
+            "<td>on</td><td>16</td><td>yes</td>") in sec
     assert ("<td>ns</td><td>b</td><td>Ethernet 2</td><td>e1000</td><td>8.4.13.0</td><td title='*ReceiveBuffers'>256 / 2048</td>"
             "<td>512 / 2048</td><td></td><td></td><td>no</td>") in sec
     assert "Adapters per VM (4 adapters)" in sec
@@ -153,3 +153,30 @@ def test_adapter_without_properties_round_trips_through_the_csv(tmp_path):
     f = tmp_path / "g.csv"
     f.write_text(text)
     assert load_guest_nics_csv(str(f))[("ns", "a")] == vms[0].guest_nics
+
+
+def test_per_vm_table_headers_are_title_case():
+    sec = _section(render_html(_result(_fleet())))
+    head = re.search(r"<table id='guestnics'><thead><tr>(.*?)</tr>", sec).group(1)
+    assert re.findall(r"<th[^>]*>([^<]*)</th>", head) == [
+        "Cluster", "Namespace", "VM", "Adapter", "Model", "Driver version", "Receive buffers", "Transmit buffers",
+        "RSS", "RSS queues", "VM multiqueue"]
+
+
+def test_rss_shows_on_off_and_unknown_values_raw():
+    nics = [_virtio(256, name="a0"), _virtio(256, name="a1"), _virtio(256, name="a2")]
+    nics[1]["properties"]["*RSS"]["value"] = 0
+    nics[2]["properties"]["*RSS"]["value"] = 7
+    sec = _section(SCRIPT_RE.sub("", render_html(_result([VMRecord(namespace="ns", name="v", guest_nics=nics)]))))
+    cells = re.findall(r"<td>(a\d)</td>.*?<td>(on|off|7)</td><td>16</td>", sec)
+    assert cells == [("a0", "on"), ("a1", "off"), ("a2", "7")]
+
+
+def test_note_keeps_every_label_when_two_drivers_share_a_value():
+    a = _e1000()  # *ReceiveBuffers 256, default 256, max 2048
+    b = _e1000()
+    b["adapter"] = "Ethernet 3"
+    b["properties"]["*ReceiveBuffers"] = _p(256, 512, 80, 256)  # same value: at its maximum, not default
+    sec = _section(render_html(_result([VMRecord(namespace="ns", name="v", guest_nics=[a, b])])))
+    assert re.search(r"<tr><td>\*ReceiveBuffers</td><td>256</td><td>2</td>"
+                     r"<td>default \(1 of 2\), maximum \(1 of 2\)</td></tr>", sec)
