@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
 changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
 
-## [0.10.0] - unreleased
+## [0.10.0] - 2026-12-09
 
 ### Added
 
