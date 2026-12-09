@@ -215,15 +215,30 @@ def _load_drivers(path, cluster_name=None):
         raise ConfigError(str(exc))
 
 
+def _load_guest_nics(path, cluster_name=None):
+    import csv
+    from harvester_reports.guest_network import load_guest_nics_csv
+    try:
+        return load_guest_nics_csv(path, cluster_name=cluster_name)
+    except (OSError, UnicodeDecodeError, csv.Error) as exc:
+        raise ConfigError("cannot read guest NIC CSV %s: %s" % (path, read_error_reason(exc)))
+    except ValueError as exc:  # missing columns: the message names the columns, not the content
+        raise ConfigError(str(exc))
+
+
 def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=None, guest=True,
           drivers_csv=None, prometheus_url=None, prometheus_token=None, window="24h",
-          progress: Progress = None, timeout: float = 60, collect_guest_drivers: bool = False) -> AuditResult:
+          progress: Progress = None, timeout: float = 60, collect_guest_drivers: bool = False,
+          guest_nics_csv=None) -> AuditResult:
     """Audit one cluster, live (kubeconfig path, read-only kubectl) or from a support bundle, or
     both: with a kubeconfig and a bundle, the current state comes from the API (and Prometheus) and
     the host files (supportconfig, OEM files, kernel log) from the bundle.
     collect_guest_drivers (live only) asks the guest agent of each running VM for its PCI device
-    drivers, through one exec in the virt-launcher pod (needs create on pods/exec)."""
+    drivers, through one exec in the virt-launcher pod (needs create on pods/exec).
+    guest_nics_csv (0.10.0): the network adapter settings written in the guests by
+    scripts/collect-guest-drivers.ps1 -NicOutFile (live or bundle)."""
     from harvester_reports.drivers import apply_drivers
+    from harvester_reports.guest_network import apply_guest_nics
     from harvester_reports.metrics import collect_host_metrics, collect_metrics
     from harvester_reports.model import build_model
     from harvester_reports.rules.base import run_rules
@@ -264,6 +279,7 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
         # cluster_name (not the display name, which defaults to "cluster") so an unnamed audit
         # never filters out every row of an explicitly-named drivers.csv by accident.
         apply_drivers(vms, _load_drivers(drivers_csv, cluster_name))
+    apply_guest_nics(vms, _load_guest_nics(guest_nics_csv, cluster_name) if guest_nics_csv else None)
     if snap.host_files and facts.hosts and not any(
             (h.sources.get("bundle") or {}).get("status") in ("ok", "partial") and (h.sources.get("api") or {}).get(
                 "status") == "ok" for h in facts.hosts) and facts.nodes:

@@ -26,12 +26,14 @@ def parser() -> argparse.ArgumentParser:
                    help="live only: ask each running Windows VM's guest agent for its PCI device drivers "
                         "(one read-only virsh query per VM in its virt-launcher pod, needs create on pods/exec)")
     a.add_argument("--drivers-csv", help="CSV with namespace,vm,driver_name,driver_version[,driver_date]")
+    a.add_argument("--guest-nics-csv", help="CSV of guest network adapter settings written by "
+                                            "scripts/collect-guest-drivers.ps1 -NicOutFile")
     a.add_argument("--prometheus", help="Prometheus URL of Rancher Monitoring")
     a.add_argument("--prometheus-token-file", help="file containing a bearer token")
     a.add_argument("--window", default="24h", help="metrics window, e.g. 24h")
     a.add_argument("--config", help="YAML file overriding thresholds")
-    a.add_argument("--cluster-name", help="name shown in the report (default: cluster); also used, "
-                                          "when given, to filter a cluster column in --drivers-csv")
+    a.add_argument("--cluster-name", help="name shown in the report (default: cluster); also used, when "
+                                          "given, to filter a cluster column in --drivers-csv and --guest-nics-csv")
     a.add_argument("--out", required=True, help="output directory")
     m = sub.add_parser("merge", help="combine report.json files of several clusters into one report")
     m.add_argument("reports", nargs="+", help="report.json files written by audit (or merge)")
@@ -122,7 +124,7 @@ def _audit(args) -> int:
         warnings.simplefilter("always")
         result = audit(kubeconfig=args.kubeconfig, bundle=args.bundle, cluster_name=args.cluster_name,
                        config=args.config, context=args.context, guest=not args.no_guest,
-                       drivers_csv=args.drivers_csv, prometheus_url=args.prometheus, prometheus_token=token,
+                       drivers_csv=args.drivers_csv, guest_nics_csv=args.guest_nics_csv, prometheus_url=args.prometheus, prometheus_token=token,
                        window=args.window, collect_guest_drivers=args.collect_guest_drivers,
                        progress=DriverProgress())
     for w in caught:

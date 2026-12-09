@@ -128,6 +128,10 @@ class VMRecord:
     # 0.9.0: Warning events of the VM, its VMI, virt-launcher pods and volumes ({"reason", "kind", "name",
     # "count", "first", "last", "message", "component"}); None when the events of its namespace were not read
     warning_events: Optional[List[dict]] = None
+    # 0.10.0: network adapter advanced settings read in the guest (guest_network.py), None when not
+    # collected; guest_nics_reason says why. nics above is the VM spec, this is the guest's view.
+    guest_nics: Optional[List[dict]] = None
+    guest_nics_reason: str = ""
 
     @property
     def key(self) -> Tuple[str, str]:
