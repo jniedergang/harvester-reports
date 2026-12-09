@@ -113,7 +113,7 @@ old, smaller reservation, and nothing shows it.
     gains or loses) host devices or GPUs; nothing re-applies a changed setting to existing VMs;
   - exceptions, never stale: dedicated CPU placement (requests = limits for cpu and memory); host
     devices or GPUs (memory request = guest memory = limit minus reserved memory; seen in the lab on a
-    VM with a USB reader passed through); VMs without limits (na).
+    VM with a USB device passed through); VMs without limits (na).
   The rule compares the actual requests with these expected values (tolerance: 1 MiB, 1 millicore)
   and reports the implied ratio for each resource that differs.
 
@@ -127,7 +127,8 @@ old, smaller reservation, and nothing shows it.
   model round trip, report section (escaping, readable without JS), CSV/JSON export, rule
   finding / warning with drops / pass / na, overcommit rule with synthetic VMs at 100, 150, 200 %
   and the na cases. Full suite also with `-W error`, browser tests with Playwright.
-- Real data check: lab live (expected: no finding, the passthrough VM excluded) and a real fleet bundle (outputs outside the repo) for the overcommit rule;
+- Real data check: live on the lab cluster (expected: no finding, the passthrough VM excluded) and on
+  a real fleet bundle (outputs outside the repo) for the overcommit rule;
   the NIC part needs a collector run on a real fleet (outputs outside the repo).
 
 ## Implementation notes (0.10.0)
@@ -146,8 +147,9 @@ old, smaller reservation, and nothing shows it.
   now intends". A resource with a limit but no request is not compared (missing data, not a
   finding). The fleet line is emitted only with two stale VMs or more (with one it would repeat
   the VM's own finding). The fix needs a VM restart for the new requests to reach the pod, so the
-  rule is marked as needing a restart. Checked on a lab bundle (1.9.1, 150 %: no finding) and on
-  a real fleet bundle (memory setting lowered after VM creation: most VMs flagged); lab live (the
-  passthrough VM) was not run.
-- Not done: the run of the collector on the lab Windows VM (the PowerShell tests run against
-  mocked objects shaped like the lab sample), and a collector run on a real fleet.
+  rule is marked as needing a restart. Checked on 09/12/2026: lab cluster live (1.9.1, memory
+  150 %): no finding, the VM with a passed-through device excluded; a real fleet bundle where the
+  memory setting had been lowered after VM creation: most VMs flagged, confirmed independently.
+- Collector run on the lab Windows VM (Server 2025, VMDP 2.5.5.3, Windows PowerShell 5.1) on
+  09/12/2026: NIC rows as expected for pvvxnet and e1000, drivers CSV unchanged; the rule gives pass
+  at NumRcb 4096 and an info finding at 256. Not done: a collector run on a real fleet.
