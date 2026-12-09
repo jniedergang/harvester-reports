@@ -100,9 +100,20 @@ old, smaller reservation, and nothing shows it.
   when both match. Fix: touching the limits re-runs the webhook (for example set the same CPU and
   memory again from the UI, or change and restore them); a restart alone does not. Fleet rollup
   counts VMs per ratio.
-- Before writing it, check on a lab cluster (1.8.2 and 1.9.1) that the webhook
-  still behaves this way in both versions and how a VM with explicitly set requests (Terraform,
-  `reservedMemory`) looks, so the rule does not flag a deliberate setting as stale.
+- Webhook semantics, read in harvester/harvester `pkg/webhook/resources/virtualmachine/mutator.go`
+  (identical in v1.8.2, v1.9.0 and v1.9.1) and checked on a single-node lab cluster (1.9.1, overcommit cpu 1600 /
+  memory 150: every VM with limits matched) on 09/12/2026:
+  - expected cpu request = `limits.cpu` in milli x 100 / cpu ratio (integer division); expected
+    memory request = `limits.memory` x 100 / memory ratio, rounded down to a MiB (4Gi at 150 % gives
+    2730Mi);
+  - recomputed only on create, or on update when cpu or memory limits change, the
+    `harvesterhci.io/reservedMemory` annotation changes, dedicated CPU is toggled, or the VM has (or
+    gains or loses) host devices or GPUs; nothing re-applies a changed setting to existing VMs;
+  - exceptions, never stale: dedicated CPU placement (requests = limits for cpu and memory); host
+    devices or GPUs (memory request = guest memory = limit minus reserved memory; seen in the lab on a
+    VM with a USB reader passed through); VMs without limits (na).
+  The rule compares the actual requests with these expected values (tolerance: 1 MiB, 1 millicore)
+  and reports the implied ratio for each resource that differs.
 
 ## Testing
 
@@ -114,5 +125,5 @@ old, smaller reservation, and nothing shows it.
   model round trip, report section (escaping, readable without JS), CSV/JSON export, rule
   finding / warning with drops / pass / na, overcommit rule with synthetic VMs at 100, 150, 200 %
   and the na cases. Full suite also with `-W error`, browser tests with Playwright.
-- Real data check: run on a real fleet bundle (outputs outside the repo) for the overcommit rule;
+- Real data check: lab live (expected: no finding, the passthrough VM excluded) and a real fleet bundle (outputs outside the repo) for the overcommit rule;
   the NIC part needs a collector run on a real fleet (outputs outside the repo).
