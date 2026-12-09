@@ -1,0 +1,106 @@
+# harvester-reports 0.10.0: guest network adapter settings and stale overcommit ratio, design
+
+Date: 2026-12-09. Status: approved (decisions 2, 4, 5, 6 A of 09/12/2026). The host data from the
+supportconfig planned for 0.10.0 (iostat, mpstat, kernel taint, rpm, CPU mitigations) moves to
+0.11.0 (decision 1 B).
+
+## Why
+
+Guest network: on a Windows fleet migrated from VMware, raising the Receive Buffer setting of the
+guest network adapter from its default (256) to 4096 shortened a nightly batch by 1.5 hours. The
+operator wants to see, across the whole cluster, the current value per Windows VM and adapter, the
+adapters left at the default, and those where raising it is most likely to help.
+
+Neither Harvester nor the guest agent exposes adapter advanced properties: `guest-get-devices`
+(the only agent command the live mode runs) returns PCI drivers only. Reading them live would need
+`guest-exec`, which runs code in every guest and leaves the read-only principle; ruled out
+(decision 5 A). The only source is the guest-side collector, which already runs in the guests
+(Ansible, GPO) for the driver signatures, and changes nothing.
+
+Stale overcommit ratio: the Harvester mutating webhook computes the requests of a VM from its limits
+and the overcommit-config setting (`requests = limits x 100 / ratio`, for cpu and memory) only when
+the VM is created or its limits change. Changing the setting later does not touch existing VMs: a
+cluster where memory overcommit was lowered to stop host pressure still runs the old VMs with the
+old, smaller reservation, and nothing shows it.
+
+## Changes
+
+### Guest network adapters
+
+- `scripts/collect-guest-drivers.ps1`: new optional parameter `-NicOutFile <path>`. When given, it
+  also writes one CSV row per network adapter of a virtio NIC (VEN_1AF4) or emulated NIC (e1000,
+  e1000e, rtl8139) with:
+
+      namespace,vm,adapter,mac,model,driver_name,driver_version,keyword,display_name,value,default,min,max
+
+  one row per advanced property of interest (receive buffers, transmit buffers, RSS, RSS queues,
+  offloads). Read with `Get-NetAdapter` and `Get-NetAdapterAdvancedProperty -AllProperties`;
+  `default`, `min`, `max` come from the adapter itself (`DefaultRegistryValue`,
+  `NumericParameterMinValue`, `NumericParameterMaxValue`), not from a table in the tool, so a driver
+  version with another range is read as it is. Same UTF-8 output and `-NoHeader` rules as the
+  drivers CSV. The drivers CSV is unchanged (older loaders keep working).
+- Keywords, as known on 09/12/2026 (lab and field work), to confirm in the lab run
+  (decision 6 A, lab Windows VM, official VMDP 2.5.5.3, pvvxnet 2.6.1.51 WHQL):
+  - SUSE VMDP virtio-net (pvvxnet, "SUSE Network Driver for Windows"): `NumRcb` "Receive Buffers"
+    (INF default 256, min 256, max 4096); also `LinkSpeed` (default 1000, display only, SUSE/vmdp#5),
+    `*NumRssQueues` (default 16), `*RSS`, `*LsoV2IPv4`, `*LsoV2IPv6`, and `*NdisPoll` (only in the
+    Server2022-25-Win11 build; the 2016/2019 binary has no such property, so its absence is not a
+    finding). A VMDP upgrade without `/preserve_net_params` resets `NumRcb` and `LinkSpeed` to their
+    defaults: the report makes that visible after an upgrade.
+  - Red Hat virtio-win netkvm (seen on Server 2025 guests): different keywords (`*ReceiveBuffers`
+    or `Init.MaxRxBuffers` depending on the version); read from its INF before mapping, never assumed.
+  - Emulated e1000 / e1000e / rtl8139: listed in the table for completeness, but not evaluated by
+    the new rule; the problem there is the emulated NIC itself (existing rule `HW-EMULATED-NIC`).
+  The keyword to "receive buffers" mapping is the only table in the tool; an unknown keyword is
+  shown raw, never guessed.
+- CLI and API: `--nics-csv <path>` / `audit(..., nics_csv=...)`, loaded like `--drivers-csv`
+  (namespace and vm keys, cluster column optional, formula prefix undone). Model: `VmRecord.nics`
+  (list of adapter dicts, `None` when not collected) and `nics_reason`; `to_dict` / `from_dict`
+  additive, `schema_version` stays 1. Bundle and live modes alone give `nics = None` with the reason
+  "guest network settings come from the guest collector (--nics-csv)".
+- Report, Guest drivers tab, new section "Network adapters": a fleet summary (adapters per model
+  and driver, count per receive buffer value, how many at default and how many at maximum) and a
+  per VM table (adapter, model, driver version, receive and transmit buffers as `value / max`, RSS),
+  sortable and filterable like the other tables. CSV export `nics.csv` and JSON key `nics`.
+- New rule `WIN-NIC-RX-BUFFERS` (Windows VMs, virtio adapters): finding when the receive buffers
+  of an adapter are below the maximum the adapter reports. Severity info; warning when the same VM also has
+  `MET-RX-DROPS` above its threshold (packets dropped towards the guest in the Prometheus window),
+  which is the case where raising the buffers is most likely to help. na without collector data for
+  the VM, or when the adapter does not report the property; pass when every adapter is at its
+  maximum. Detail names the adapter, value, maximum and the drops when known. Fix: raise Receive
+  Buffers (Device Manager, adapter Advanced tab, or `Set-NetAdapterAdvancedProperty -RegistryKeyword
+  <kw> -RegistryValue <max>`; the adapter resets briefly). References: SUSE VMDP documentation, the
+  driver vendor documentation for the keyword. The rule text says what the report cannot know: a
+  higher value costs guest non-paged memory and is only worth it under load. Evidence is mixed:
+  repeated lab runs (12/2026) showed no confirmed gain, while one operator measured a nightly
+  batch 1.5 hours faster after raising it with other changes (VMDP update, CPU settings). Hence info
+  by default and warning only with measured drops, never a blanket "set 4096 everywhere".
+- `MET-RX-DROPS` fix text points to `WIN-NIC-RX-BUFFERS` for Windows guests.
+
+### Stale overcommit ratio
+
+- New rule `VM-OVERCOMMIT-STALE` (info, all VMs with cpu or memory limits): the ratio
+  `limits / requests` of the VM differs from the current overcommit-config value for cpu or memory
+  (tolerance for rounding, resource quantities parsed as elsewhere). Detail: "memory reserved at
+  1/1.5 of the limit (150 %), the cluster setting is now 100 %". A ratio higher than the setting
+  means the VM reserves less than the cluster now intends (host memory pressure risk); lower means it
+  reserves more than needed. na when overcommit-config is not readable or the VM has no limits; pass
+  when both match. Fix: touching the limits re-runs the webhook (for example set the same CPU and
+  memory again from the UI, or change and restore them); a restart alone does not. Fleet rollup
+  counts VMs per ratio.
+- Before writing it, check on a lab cluster (1.8.2 and 1.9.1) that the webhook
+  still behaves this way in both versions and how a VM with explicitly set requests (Terraform,
+  `reservedMemory`) looks, so the rule does not flag a deliberate setting as stale.
+
+## Testing
+
+- PowerShell: the NIC part of the collector against mocked `Get-NetAdapter` /
+  `Get-NetAdapterAdvancedProperty` objects in the `mcr.microsoft.com/powershell` container (skipped
+  when absent), PowerShell 5.1 compatible syntax; one real run on the lab VM (output kept outside
+  the repo, synthetic fixture derived from it).
+- Python: CSV loader (columns, missing optional columns, formula prefix, unknown keyword kept raw),
+  model round trip, report section (escaping, readable without JS), CSV/JSON export, rule
+  finding / warning with drops / pass / na, overcommit rule with synthetic VMs at 100, 150, 200 %
+  and the na cases. Full suite also with `-W error`, browser tests with Playwright.
+- Real data check: run on a real fleet bundle (outputs outside the repo) for the overcommit rule;
+  the NIC part needs a collector run on a real fleet (outputs outside the repo).
