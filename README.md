@@ -32,8 +32,8 @@ See [QUICKSTART.md](QUICKSTART.md) for a six-step walkthrough.
 
 It reads a cluster through `kubectl` (live mode) or an offline Harvester support bundle
 (`--bundle` mode), normalises the virtual machines it finds, runs the rules below against them,
-and writes the report. Optional inputs (a guest driver CSV, a Prometheus URL) add a few more
-rules; everything else works without them.
+and writes the report. Optional inputs (a guest driver CSV, a guest network adapter CSV, a
+Prometheus URL) add a few more rules; everything else works without them.
 
 The audit never changes anything on the cluster, never runs a command inside a guest, and never
 reads secrets or configmaps. In live mode every call made to the cluster is a `kubectl get`; any other
@@ -435,6 +435,18 @@ evaluable.
   feeding a multi-cluster `drivers.csv` back to a single named audit does not apply another
   cluster's row to a same-named VM; without `--cluster-name` every row is used regardless of its
   `cluster` column, keyed by `namespace,vm` only.
+- `--guest-nics-csv FILE` (0.10.0): the advanced settings of the guest network adapters, written
+  by the same collector with `-NicOutFile FILE` (one row per adapter property, columns
+  `namespace,vm,adapter,mac,model,driver_name,driver_version,keyword,display_name,value,default,min,max`).
+  Neither Harvester nor the guest agent exposes them, and reading them live would mean running code
+  in every guest, so the collector is the only source. It reads every physical adapter and every
+  virtio, e1000, e1000e or rtl8139 adapter with `Get-NetAdapterAdvancedProperty -AllProperties` and
+  keeps the receive and transmit buffers, link speed, RSS, RSS queues, offloads, NDIS poll mode,
+  jumbo packet and MTU properties; `default`, `min` and `max` come from the driver itself, not from
+  a table in the tool. The `cluster` column and `--cluster-name` filtering work as for
+  `--drivers-csv`, and the report's `guest-nics.csv` can be given back; see `examples/guest-nics.csv`. Without it, every VM says
+  "guest network settings come from the guest collector (--guest-nics-csv)"; a VM missing from the
+  file says "no row for this VM in the guest NIC CSV". Rule `WIN-NIC-RX-BUFFERS` uses it.
 - `--prometheus URL --prometheus-token-file FILE --window 24h`: reads CPU throttling, vCPU delay
   and RX drop counters from the Prometheus of Rancher Monitoring, and the node-exporter series of
   the host checks (see [Host analysis](#host-analysis)), as instant queries whose rate or
@@ -458,9 +470,10 @@ harvester-reports audit --bundle supportbundle_dr.zip --cluster-name dr --out re
 harvester-reports merge report-prod/report.json report-dr/report.json --out report-all
 ```
 
-`report-all/` gets the same six files. The HTML gets a cluster selector ("All clusters" by
+`report-all/` gets the same seven files (`report.html`, `report.json`, `vms.csv`, `findings.csv`,
+`drivers.csv`, `hosts.csv`, `guest-nics.csv`). The HTML gets a cluster selector ("All clusters" by
 default) that filters every tab, a per-cluster table in the Summary, and a cluster column in the
-findings, VM and host tables; `vms.csv`, `findings.csv`, `hosts.csv` and `drivers.csv` start
+findings, VM and host tables; `vms.csv`, `findings.csv`, `hosts.csv`, `drivers.csv` and `guest-nics.csv` start
 with a `cluster` column. Cluster names must
 be unique. `merge` also reads the `report.json` files written by 0.1.0.
 
@@ -509,6 +522,16 @@ guest, exec forbidden, agent command failed). With signature data (from
 signature, and a legend explains the values. `drivers.csv` has the columns `cluster, namespace,
 vm, driver_name, driver_version, driver_date, vendor_id, device_id, source, signature` (the
 `vms.csv` cell escaping applies), so it can be given back to `--drivers-csv`.
+
+After the drivers, the **Network adapters** part (0.10.0, with `--guest-nics-csv`) counts the VMs
+with adapter data (and the reasons for the others), the adapters per model, driver and version,
+and for the receive buffers (`NumRcb` on SUSE VMDP, `*ReceiveBuffers`, `MaxRxBuffers` or
+`Init.MaxRxBuffers` elsewhere, an unknown keyword is shown raw) how many adapters use each value
+and how many are at the default and at the maximum; then one row per adapter (namespace, VM,
+adapter, model, driver version, receive and transmit buffers as `value / max`, RSS, RSS queues and
+whether the VM has multi-queue on), sortable and filterable. `guest-nics.csv` has the columns of
+the collector's file with a leading `cluster` column, one row per adapter property, and the JSON
+VM records carry `guest_nics`.
 
 ## Reading the report
 
@@ -639,6 +662,21 @@ Where some rules get their data:
   current cluster this rule mainly matters when the setting has been set to 0 or on an older
   Harvester version. Not evaluable when the `Setting` kind was not read at all (distinct from the
   setting being read and simply absent or 0, which still runs the per-VM check above).
+- `WIN-NIC-RX-BUFFERS` (0.10.0) needs `--guest-nics-csv` and looks only at virtio adapters: a
+  receive buffer value below the maximum the adapter reports is info, a warning only when the VM
+  is single-queue and its measured `rx_drops` (the `MET-RX-DROPS` metric) are above
+  `metrics_rx_drops_warn`. With `networkInterfaceMultiqueue` on it never escalates and suggests
+  comparing with 256 under load (a lab campaign saw more drops at 1024 with 8 queues). Emulated
+  adapters are shown but not evaluated; not evaluable without data for the VM or when no virtio
+  adapter reports its receive buffers with a maximum.
+- `VM-OVERCOMMIT-STALE` (0.10.0) redoes the Harvester webhook's arithmetic on the exact quantities
+  of the VM template: expected cpu request = `limits.cpu` in millicores x 100 / cpu ratio (integer
+  division), expected memory request = `limits.memory` x 100 / memory ratio, rounded down to a MiB
+  (4Gi at 150 % gives 2730Mi), with the ratios of the current `overcommit-config`. Dedicated CPU
+  placement expects requests equal to limits, and host devices or GPUs a memory request equal to
+  the guest memory (the webhook's own exceptions). Tolerance 1 MiB and 1 millicore. Not evaluable
+  without limits or without a readable `overcommit-config`; a resource without a request is not
+  compared. With two or more stale VMs a `fleet` line counts them per implied ratio.
 - `VM-MIGRATION-TARGETS` evaluates the running virt-launcher pod's `nodeSelector` and required
   node affinity against the labels of the other Ready, schedulable nodes (the scheduler's own
   semantics, taints aside): no target is critical, one target is a warning, except on a cluster
@@ -746,20 +784,23 @@ prod = audit(kubeconfig="./prod.yaml", bundle="supportbundle_prod.zip", cluster_
 
 both = merge([prod, dr])
 html = render_html(both)          # str
-csvs = render_csv(both)           # {"vms.csv", "findings.csv", "drivers.csv", "hosts.csv"}: str each
+csvs = render_csv(both)           # {"vms.csv", ..., "guest-nics.csv"}: str each
 text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
 ```
 
 - `audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=None, guest=True,
   drivers_csv=None, prometheus_url=None, prometheus_token=None, window="24h", progress=None,
-  timeout=60, collect_guest_drivers=False) -> AuditResult`: `kubeconfig`, `bundle`, or both
+  timeout=60, collect_guest_drivers=False, guest_nics_csv=None) -> AuditResult`: `kubeconfig`, `bundle`, or both
   (since 0.8.0: the live state from the API, only the host files from the bundle; at least one is
   required, `ConfigError` otherwise); `collect_guest_drivers=True` (needs `kubeconfig`,
   `ConfigError` with a bundle alone) queries the guest
   agents as described in [Guest drivers](#guest-drivers). Each VM's `drivers` is a list of
   `{"name", "version", "date", "vendor_id", "device_id", "source", "signature"}` and `drivers_reason`
   says why it is empty; entries of a report written before 0.6.0 get `""`/`None` defaults and source
-  `csv`, and before 0.7.0 an empty `signature`. `config` is `None`
+  `csv`, and before 0.7.0 an empty `signature`. `guest_nics_csv` (0.10.0) gives each VM
+  `guest_nics`, a list of `{"adapter", "mac", "model", "driver_name", "driver_version",
+  "properties": {keyword: {"display_name", "value", "default", "min", "max"}}}` (`None` when not
+  collected, `guest_nics_reason` says why; `None` in a report written before 0.10.0). `config` is `None`
   (defaults), a dict merged over the defaults, or the path of a YAML file. `progress(step,
   message)` is called with the steps `read`, `drivers` (only with `collect_guest_drivers`, once per
   VM queried, message `guest drivers: <done>/<total>`), `model`, `metrics` (only with

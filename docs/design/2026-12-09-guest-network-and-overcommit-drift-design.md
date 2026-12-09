@@ -1,6 +1,8 @@
 # harvester-reports 0.10.0: guest network adapter settings and stale overcommit ratio, design
 
-Date: 2026-12-09. Status: approved (decisions 2, 4, 5, 6 A of 09/12/2026). The host data from the
+Date: 2026-12-09. Status: approved (decisions 2, 4, 5, 6 A of 09/12/2026), implemented on
+2026-12-09 for 0.10.0 (see "Implementation notes" at the end for the differences and the
+real-environment checks still open). The host data from the
 supportconfig planned for 0.10.0 (iostat, mpstat, kernel taint, rpm, CPU mitigations) moves to
 0.11.0 (decision 1 B).
 
@@ -127,3 +129,25 @@ old, smaller reservation, and nothing shows it.
   and the na cases. Full suite also with `-W error`, browser tests with Playwright.
 - Real data check: lab live (expected: no finding, the passthrough VM excluded) and a real fleet bundle (outputs outside the repo) for the overcommit rule;
   the NIC part needs a collector run on a real fleet (outputs outside the repo).
+
+## Implementation notes (0.10.0)
+
+- `guest-nics.csv` written by the report has a leading `cluster` column, like `drivers.csv`, so a
+  multi-cluster export can be given back with `--cluster-name` filtering; the collector's own file
+  has no such column (the loader accepts both).
+- The collector reads every adapter of `Get-NetAdapter -Physical` plus any virtio or emulated
+  adapter found by PnPDeviceID; a physical adapter of another kind (passthrough) is listed with model
+  `other` and never evaluated. MAC addresses are normalised to the `52:54:00:...` form on load.
+- `WIN-NIC-RX-BUFFERS`: a VM whose adapters are all non-virtio passes (nothing in scope); a virtio
+  adapter whose receive buffers have no numeric maximum is not judged, and a VM with no judged
+  adapter is not evaluable rather than passing.
+- `VM-OVERCOMMIT-STALE`: the detail reads "memory request 2Gi for a limit of 4Gi, computed at
+  200 %; the cluster setting is now 150 % (expected 2730Mi): the VM reserves less than the cluster
+  now intends". A resource with a limit but no request is not compared (missing data, not a
+  finding). The fleet line is emitted only with two stale VMs or more (with one it would repeat
+  the VM's own finding). The fix needs a VM restart for the new requests to reach the pod, so the
+  rule is marked as needing a restart. Checked on a lab bundle (1.9.1, 150 %: no finding) and on
+  a real fleet bundle (memory setting lowered after VM creation: most VMs flagged); lab live (the
+  passthrough VM) was not run.
+- Not done: the run of the collector on the lab Windows VM (the PowerShell tests run against
+  mocked objects shaped like the lab sample), and a collector run on a real fleet.

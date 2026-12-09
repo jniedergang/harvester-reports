@@ -6,6 +6,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
 changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
 
+## [0.10.0] - unreleased
+
+### Added
+
+- Guest collector: `scripts/collect-guest-drivers.ps1 -NicOutFile FILE` also writes the advanced
+  settings of the guest network adapters (physical, virtio, e1000, e1000e, rtl8139), one row per
+  property of interest (receive and transmit buffers, link speed, RSS, RSS queues, offloads, NDIS
+  poll mode, jumbo packet, MTU) with the current value and the default and range declared by the
+  driver itself. Read-only; without the parameter the script does exactly what it did before.
+- `--guest-nics-csv FILE` (API `audit(..., guest_nics_csv=...)`): loads that file into
+  `VmRecord.guest_nics` (with `guest_nics_reason` when a VM has none), with the same `cluster`
+  column filtering and formula escape handling as `--drivers-csv`.
+- Report: a "Network adapters" part in the Guest drivers tab (adapters per model and driver, receive
+  buffer values with how many are at the default and at the maximum, one row per adapter with
+  receive and transmit buffers as `value / max`, RSS, RSS queues and VM multi-queue), a
+  `guest-nics.csv` export (reloadable with `--guest-nics-csv`) and `guest_nics` in `report.json`.
+- Rule `WIN-NIC-RX-BUFFERS` (info): receive buffers of a virtio adapter of a Windows guest below the
+  maximum the adapter reports; warning only on a single-queue VM whose measured RX drops are above
+  `metrics_rx_drops_warn`; never escalated on a multi-queue VM, where the detail suggests comparing
+  with 256 under load.
+- Rule `VM-OVERCOMMIT-STALE` (info): VM requests that no longer match what the Harvester webhook
+  would compute from the current `overcommit-config` (exact integer arithmetic of the webhook,
+  dedicated CPU and host device exceptions), with a fleet line counting the stale VMs per implied
+  ratio. `VmRecord` gains the exact template quantities (`cpu_limit_milli`, `cpu_request_milli`,
+  `memory_limit_bytes`, `memory_request_bytes`, `memory_guest_bytes`) and `host_devices`.
+
+### Changed
+
+- `MET-RX-DROPS` fix text points to `WIN-NIC-RX-BUFFERS` for Windows guests.
+- `render_csv` returns a fifth file, `guest-nics.csv` (additive; the other files are unchanged).
+  `report.json` VM records gain the 0.10.0 keys above; `schema_version` stays 1 and reports written
+  by 0.9.0 load with `guest_nics` set to `None`.
+
 ## [0.9.0] - 2026-12-04
 
 ### Added

@@ -200,6 +200,10 @@ The collector also records the signature type of each driver package (`whql` for
 SUSE VMDP package, `attestation` or `vendor:SUSE LLC` for the Community ISO), which the guest
 agent cannot report: rule `DRIVER-NOT-WHQL` uses it.
 
+Network adapter settings (receive buffers, RSS, for rule `WIN-NIC-RX-BUFFERS`): add
+`-NicOutFile <vm>-nics.csv` to the same command, concatenate those files the same way, and add
+`--guest-nics-csv all-nics.csv` to the audit. Nothing else reads them.
+
 ### 4d. Offline, from a support bundle (no cluster access, no driver data)
 
 ```bash
@@ -226,7 +230,7 @@ critical ones first, sortable and filterable; click a VM or host to open its pan
 for the fix. The Findings tab groups them by rule with why each matters. The guest drivers
 section shows which driver versions run on how many VMs, the Hosts tab one row per node (click a
 host for its data, each value with its source and capture date). `vms.csv`, `findings.csv`,
-`hosts.csv` and `drivers.csv` are the same data in tabular form, `report.json` is for scripting.
+`hosts.csv`, `drivers.csv` and `guest-nics.csv` are the same data in tabular form, `report.json` is for scripting.
 
 Audited several clusters? `python3 harvester-reports.pyz merge report-prod/report.json report-dr/report.json --out report-all` combines them into one report.
 

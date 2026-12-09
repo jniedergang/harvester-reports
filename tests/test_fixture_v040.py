@@ -77,7 +77,9 @@ def test_fixture_exercises_every_0_4_0_rule(cluster):
     from harvester_reports.rules.cluster_rules import CLUSTER_RULES
     from harvester_reports.rules.storage_rules import STORAGE_RULES
     from harvester_reports.rules.windows_rules import WINDOWS_RULES
-    new = AVAILABILITY_RULES + WINDOWS_RULES + STORAGE_RULES + CLUSTER_RULES
+    # WIN-NIC-RX-BUFFERS (0.10.0) lives with the Windows rules but needs the guest NIC CSV, which a
+    # bundle alone never has
+    new = [r for r in AVAILABILITY_RULES + WINDOWS_RULES + STORAGE_RULES + CLUSTER_RULES if r.id != "WIN-NIC-RX-BUFFERS"]
     assert len(new) == 24
     # MIGRATION-FAILURE-HISTORY: this fixture's failed migrations carry no timestamp (unlike a real
     # cluster), which demonstrates the na-when-unknown-age behaviour instead of a finding.

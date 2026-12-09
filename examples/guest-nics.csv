@@ -1,0 +1,6 @@
+namespace,vm,adapter,mac,model,driver_name,driver_version,keyword,display_name,value,default,min,max
+demo,app01,Ethernet,52-54-00-00-00-01,virtio,SUSE Network Driver for Windows,2.6.1.51,NumRcb,Receive Buffers,256,256,256,4096
+demo,app01,Ethernet,52-54-00-00-00-01,virtio,SUSE Network Driver for Windows,2.6.1.51,LinkSpeed,Link Speed,1000,1000,,
+demo,app01,Ethernet,52-54-00-00-00-01,virtio,SUSE Network Driver for Windows,2.6.1.51,*RSS,Receive Side Scaling,1,1,,
+demo,app01,Ethernet,52-54-00-00-00-01,virtio,SUSE Network Driver for Windows,2.6.1.51,*NumRssQueues,Maximum Number of RSS Queues,16,16,1,32
+demo,app01,Ethernet,52-54-00-00-00-01,virtio,SUSE Network Driver for Windows,2.6.1.51,MTU,MTU,1500,1500,576,61426
