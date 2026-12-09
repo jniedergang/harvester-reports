@@ -1,6 +1,6 @@
 # harvester-reports 0.11.0: host load, kernel taint and modules, OS image consistency, CPU mitigations, design
 
-Date: 2026-12-09. Status: approved 09/12/2026 (scope as written; no per-node patch date, replaced by the image consistency check). Follows the 0.8.0 host analysis
+Date: 2026-12-09. Status: approved 09/12/2026 (scope as written; no per-node patch date, replaced by the image consistency check); implemented in 0.11.0 (see Implementation notes). Follows the 0.8.0 host analysis
 and the 0.9.0 host data: same in-memory, read-only reading of the supportconfig of each node
 (`sources/nodes.py`), with the capture time and the source file recorded for every value.
 
@@ -81,3 +81,34 @@ Two facts shape the rules:
 - Rules: pass / finding / na for each, thresholds from config, single-node cluster.
 - Real data: lab bundles (1.8.2 and 1.9.1) and a real fleet bundle, outputs outside the repo.
 - Report: host and cluster panels readable without JS, every string escaped.
+
+## Implementation notes (0.11.0)
+
+- Section lookup: commands are matched by their command line without the directory of the binary
+  (`/bin/uptime`, `/usr/bin/uptime` and `uptime` all match), so older and newer supportconfigs read
+  the same; the mpstat and iostat intervals come from the command line of the section header.
+- mpstat: the `Average:` lines are used when present, else the samples are averaged per CPU; the
+  leading time of a sample takes one token or two (AM/PM), located from the header line.
+- iostat prints no time: the `HOST-DISK-IO-SNAPSHOT` detail says "snapshot of N s during the
+  supportconfig collection (iostat prints no time)" instead of a time. With a single report (only
+  the averages since boot) the rule is not evaluable. Idle devices are left out of the stored
+  snapshot and at most 64 devices are kept, busiest first (a real host lists close to 900 dm and
+  sd devices).
+- Disk roles: a device can be both the OS disk and a Longhorn disk (the default disk on the system
+  disk); the label then reads "OS disk, Longhorn disk". Longhorn volumes are named from the lsblk
+  model `VIRTUAL-DISK`.
+- "One CPU at 100 %" of softirq or hardware interrupts is `host_cpu_snapshot_irq_percent` (100)
+  compared with the average rounded to the unit (99.67 counts).
+- Taint table: bits 0 to 19 (J, fwctl debug operation, added by recent kernels); other bits are
+  listed as "bit N".
+- Packages: the full list is not written to `report.json`. `os_packages` keeps the count, a 16-hex
+  digest of the sorted list and the kernel, microcode, containerd and rke2 versions;
+  `packages_differing` (at most 100 entries, with `packages_differing_count`) is computed when the
+  hosts are built, against the most common version among the nodes of the cluster that have a list
+  (a package missing on a node is "absent"; when versions are tied, every node gets an entry naming
+  the other versions). `gpg-pubkey` entries (signing keys) are not packages and are left out.
+- Rule placement: the two cluster rules live in `rules/host_rules.py` (`HOST_CLUSTER_RULES`, scope
+  `cluster`) since they read the host records; targets are `nodes/os-image` and
+  `cpu-model/<model>`. A bundle-only host (no node of that name) is not compared.
+- Report: the host side panel keeps its 0.8.0 design (topics in the data block, rendered by the
+  script; without scripts the Hosts table and the Cluster tab OS image table are plain HTML).

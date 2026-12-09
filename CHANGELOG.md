@@ -6,6 +6,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
 changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
 
+## [0.11.0] - unreleased
+
+### Added
+
+- Host data from the supportconfig of each node: load averages (`uptime`), a CPU snapshot
+  (`mpstat -P ALL`: all CPUs and the busiest CPU in softirq and hardware interrupts), a disk I/O
+  snapshot (`iostat -x`, the averages since boot skipped, idle devices left out), the kernel taint
+  value and its letters, the loaded modules that are not SUSE in-tree (`modinfo` in `modules.txt`,
+  now read), the CPU vulnerability statuses, and the package list (`rpm.txt`, now read) with the
+  image build date. Columns of `mpstat` and `iostat` are read by name (old and new sysstat).
+- `HostRecord` fields (additive, `None` when absent): `load_avg`, `load_at`, `cpu_snapshot`,
+  `disk_io_snapshot`, `kernel_tainted`, `kernel_taint_flags`, `modules_checked`,
+  `third_party_modules`, `cpu_vulnerabilities`, `os_packages` (count, digest and the kernel,
+  microcode, containerd and rke2 versions; the full package list is not written to `report.json`),
+  `image_build_date`, `packages_differing` and `packages_differing_count` (packages whose version
+  differs from the other nodes, computed when the hosts are built).
+- Rules `HOST-LOAD-HIGH` (15-minute load per thread, `host_load_per_thread_info` 1.0 and
+  `host_load_per_thread_warn` 1.5), `HOST-CPU-SNAPSHOT` (info: iowait, steal, one CPU saturated by
+  interrupts), `HOST-DISK-IO-SNAPSHOT` (info: a device above 90 % util with an await above 20 ms),
+  `HOST-KERNEL-TAINTED` (warning for D, L, M, B, W; info for module and other taints),
+  `HOST-MODULES-THIRD-PARTY` (info), `HOST-CPU-VULNERABLE` (info, factual), and the cluster rules
+  `CLUSTER-OS-IMAGE-SKEW` (warning; info when only the microcode differs) and
+  `CLUSTER-MITIGATION-SKEW` (info: hosts of the same CPU model with different statuses). New
+  thresholds: `host_cpu_snapshot_iowait_percent`, `host_cpu_snapshot_steal_percent`,
+  `host_cpu_snapshot_irq_percent`, `host_disk_io_snapshot_util_percent`,
+  `host_disk_io_snapshot_await_ms`.
+- Report: host panel topics Load and CPU (snapshot), Disk I/O (snapshot), Kernel, CPU
+  vulnerabilities and Packages; a "load 15 min / threads" column in the Hosts tab; an OS image
+  table per node in the Cluster tab; `hosts.csv` gains `load_1`, `load_5`, `load_15`,
+  `load_per_thread`, `kernel_tainted`, `taint_flags`, `image_build_date`, `ucode_intel` and
+  `ucode_amd`, appended after the existing columns.
+
 ## [0.10.0] - 2026-12-09
 
 ### Added
