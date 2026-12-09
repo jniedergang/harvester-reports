@@ -2,6 +2,7 @@
 import json
 import re
 from dataclasses import dataclass, field
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from typing import Dict, List, Optional, Set, Tuple
 
 from harvester_reports.errors import make_error
@@ -36,6 +37,42 @@ def parse_quantity_gib(q) -> float:
         if s.endswith(unit):
             return float(s[: -len(unit)]) * UNITS[unit]
     return float(s) / 1024 ** 3  # plain number, including "1e3" exponent notation
+
+
+_EXACT_UNITS = {"Ki": 1024, "Mi": 1024 ** 2, "Gi": 1024 ** 3, "Ti": 1024 ** 4, "Pi": 1024 ** 5, "Ei": 1024 ** 6,
+                "n": Decimal("1e-9"), "u": Decimal("1e-6"), "m": Decimal("1e-3"), "k": 10 ** 3, "K": 10 ** 3,
+                "M": 10 ** 6, "G": 10 ** 9, "T": 10 ** 12, "P": 10 ** 15, "E": 10 ** 18}
+
+
+def _quantity_decimal(q) -> Optional[Decimal]:
+    """A Kubernetes quantity as an exact Decimal (for the webhook arithmetic, where a GiB float
+    loses the MiB), None when unreadable."""
+    if isinstance(q, bool) or q is None:
+        return None
+    s = str(q).strip()
+    for unit in sorted(_EXACT_UNITS, key=len, reverse=True):
+        if s.endswith(unit) and s[:-len(unit)]:
+            s, scale = s[:-len(unit)], Decimal(_EXACT_UNITS[unit])
+            break
+    else:
+        scale = Decimal(1)
+    try:
+        value = Decimal(s) * scale
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() else None
+
+
+def parse_quantity_bytes(q) -> Optional[int]:
+    """Bytes of a memory quantity, rounded up like resource.Quantity.Value(); None when unreadable."""
+    value = _quantity_decimal(q)
+    return int(value.to_integral_value(rounding=ROUND_CEILING)) if value is not None else None
+
+
+def parse_cpu_milli(q) -> Optional[int]:
+    """Millicores of a CPU quantity, rounded up like resource.Quantity.MilliValue(); None when unreadable."""
+    value = _quantity_decimal(q)
+    return int((value * 1000).to_integral_value(rounding=ROUND_CEILING)) if value is not None else None
 
 
 def parse_cpu(q) -> float:
@@ -132,6 +169,14 @@ class VMRecord:
     # collected; guest_nics_reason says why. nics above is the VM spec, this is the guest's view.
     guest_nics: Optional[List[dict]] = None
     guest_nics_reason: str = ""
+    # 0.10.0: exact template resources (VM-OVERCOMMIT-STALE redoes the webhook's integer arithmetic,
+    # which the rounded GiB / cpu floats above cannot), and the host devices and GPUs (deviceName)
+    cpu_limit_milli: Optional[int] = None
+    cpu_request_milli: Optional[int] = None
+    memory_limit_bytes: Optional[int] = None
+    memory_request_bytes: Optional[int] = None
+    memory_guest_bytes: Optional[int] = None
+    host_devices: List[str] = field(default_factory=list)
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -354,6 +399,12 @@ def _vm_record(vm: dict, vmi: Optional[dict], config: dict) -> VMRecord:
                         "replicas": None, "robustness": None})
     r.cpu_limit = parse_cpu(lim["cpu"]) if "cpu" in lim else None
     r.cpu_request = parse_cpu(req["cpu"]) if "cpu" in req else None
+    r.cpu_limit_milli, r.cpu_request_milli = parse_cpu_milli(lim.get("cpu")), parse_cpu_milli(req.get("cpu"))
+    r.memory_limit_bytes, r.memory_request_bytes = parse_quantity_bytes(lim.get("memory")), parse_quantity_bytes(
+        req.get("memory"))
+    r.memory_guest_bytes = parse_quantity_bytes((dom.get("memory") or {}).get("guest"))
+    r.host_devices = [str(d.get("deviceName") or d.get("name") or "") for d in
+                      list(dev.get("hostDevices") or []) + list(dev.get("gpus") or [])]
     r.qos_class = status.get("qosClass", "")
     r.machine_type = (dom.get("machine") or {}).get("type", "")
     r.firmware = "efi" if "efi" in ((dom.get("firmware") or {}).get("bootloader") or {}) else "bios"

@@ -599,6 +599,7 @@ needs a guest or VM restart.
 | `UPGRADE-MIGRATION-FAILURE-POLICY` | Upgrade policy for VMs that cannot be migrated | info | [link](https://docs.harvesterhci.io/v1.8/upgrade/index) |
 | `VM-MIGRATION-TARGETS` | Running VM with fewer than two migration targets | critical | [link](https://kubevirt.io/user-guide/compute/node_assignment/) |
 | `VM-NOT-MIGRATABLE` | Running VM that cannot live migrate | critical | [link](https://kubevirt.io/user-guide/compute/live_migration/) |
+| `VM-OVERCOMMIT-STALE` | VM requests computed from an older overcommit-config | info | [link](https://docs.harvesterhci.io/v1.8/advanced/index#overcommit-config) |
 | `VM-RESTART-REQUIRED` | VM spec changes waiting for a restart | info | [link](https://kubevirt.io/user-guide/user_workloads/vm_rollout_strategies/) |
 | `VMI-OUTDATED-LAUNCHER` | VM still running an outdated virt-launcher image | warning | [link](https://kubevirt.io/user-guide/cluster_admin/updating_and_deletion/) |
 | `VMI-PAUSED-OR-ERROR` | VM paused on I/O error or in an error state | critical | [link](https://kubevirt.io/user-guide/user_workloads/lifecycle/) |

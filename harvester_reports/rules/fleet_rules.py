@@ -321,6 +321,93 @@ def _migration_network(vms, cluster, cfg):
     return [], _counts(p=1)
 
 
+MIB = 1024 ** 2
+HV_OVERCOMMIT = "https://docs.harvesterhci.io/v1.8/advanced/index#overcommit-config"
+HV_MUTATOR = "https://github.com/harvester/harvester/blob/v1.9.1/pkg/webhook/resources/virtualmachine/mutator.go"
+
+
+def _bytes_text(n: int) -> str:
+    for unit, size in (("Gi", 1024 ** 3), ("Mi", MIB), ("Ki", 1024)):
+        if n % size == 0:
+            return "%d%s" % (n // size, unit)
+    return str(n)
+
+
+def _milli_text(n: int) -> str:
+    return str(n // 1000) if n % 1000 == 0 else "%dm" % n
+
+
+def _ratio(cluster, key):
+    value = (cluster.overcommit or {}).get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _overcommit_drift(vm, cluster):
+    """(status, detail, [(resource, implied ratio)]) for one VM, following the webhook: requests =
+    limits x 100 / ratio (cpu in millicores, memory floored to a MiB), except requests = limits with
+    dedicated CPU, and memory request = guest memory with host devices or GPUs."""
+    if vm.cpu_limit_milli is None and vm.memory_limit_bytes is None:
+        return "na", "no CPU or memory limits", []
+    if not cluster.overcommit:
+        return "na", "overcommit-config not read", []
+    checks = []  # (resource, limit, request, expected, tolerance, why, fmt)
+    if vm.cpu_limit_milli is not None and vm.cpu_request_milli is not None:
+        ratio = _ratio(cluster, "cpu")
+        if vm.dedicated_cpu:
+            checks.append(("cpu", vm.cpu_limit_milli, vm.cpu_request_milli, vm.cpu_limit_milli, 1,
+                           "dedicated CPU: requests equal limits", _milli_text))
+        elif ratio:
+            checks.append(("cpu", vm.cpu_limit_milli, vm.cpu_request_milli, vm.cpu_limit_milli * 100 // ratio, 1,
+                           ratio, _milli_text))
+    if vm.memory_limit_bytes is not None and vm.memory_request_bytes is not None:
+        ratio = _ratio(cluster, "memory")
+        if vm.dedicated_cpu:
+            checks.append(("memory", vm.memory_limit_bytes, vm.memory_request_bytes, vm.memory_limit_bytes, MIB,
+                           "dedicated CPU: requests equal limits", _bytes_text))
+        elif vm.host_devices:
+            if vm.memory_guest_bytes is not None:
+                checks.append(("memory", vm.memory_limit_bytes, vm.memory_request_bytes, vm.memory_guest_bytes, MIB,
+                               "host devices: memory request equals guest memory", _bytes_text))
+        elif ratio:
+            expected = vm.memory_limit_bytes * 100 // ratio // MIB * MIB
+            checks.append(("memory", vm.memory_limit_bytes, vm.memory_request_bytes, expected, MIB, ratio,
+                           _bytes_text))
+    if not checks:
+        return "na", "requests or overcommit ratios not readable", []
+    notes, implied = [], []
+    for res, limit, request, expected, tolerance, why, fmt in checks:
+        if abs(request - expected) <= tolerance:
+            continue
+        pct = round(limit * 100.0 / request) if request else 0
+        if isinstance(why, int):
+            implied.append((res, pct))
+            notes.append("%s request %s for a limit of %s, computed at %d %%; the cluster setting is now %d %% "
+                         "(expected %s): the VM reserves %s than the cluster now intends"
+                         % (res, fmt(request), fmt(limit), pct, why, fmt(expected), "less" if pct > why else "more"))
+        else:
+            notes.append("%s request %s, expected %s (%s)" % (res, fmt(request), fmt(expected), why))
+    return ("finding", "; ".join(notes), implied) if notes else ("pass", "", [])
+
+
+def _overcommit_stale(vms, cluster, cfg):
+    findings, c = [], _counts()
+    by_ratio = defaultdict(int)
+    for vm in vms:
+        status, detail, implied = _overcommit_drift(vm, cluster)
+        c[status] += 1
+        if status == "finding":
+            findings.append(Finding("VM-OVERCOMMIT-STALE", "info", "%s/%s" % vm.key, detail))
+            for item in implied:
+                by_ratio[item] += 1
+    if c["finding"] > 1 and by_ratio:
+        findings.append(Finding("VM-OVERCOMMIT-STALE", "info", "fleet", "%d VMs with stale requests: %s; setting %s" % (
+            c["finding"], ", ".join("%s %d %%: %d VM%s" % (res, pct, n, "" if n == 1 else "s")
+                                    for (res, pct), n in sorted(by_ratio.items())),
+            ", ".join("%s %s %%" % (k, (cluster.overcommit or {}).get(k)) for k in ("cpu", "memory")
+                      if k in (cluster.overcommit or {})))))
+    return findings, c
+
+
 FLEET_RULES = [
     Rule("DC-ANTIAFFINITY", "Domain controller pair without anti-affinity", "warning", "domain controller pairs",
          "Both DCs of a domain can land on the same host and fail together.",
@@ -356,6 +443,23 @@ FLEET_RULES = [
          "High vCPU or memory overcommit on a host increases vCPU wait and the risk of memory pressure.",
          "Rebalance VMs or review the overcommit-config setting.",
          False, [], check_fleet=_overcommit),
+    Rule("VM-OVERCOMMIT-STALE", "VM requests computed from an older overcommit-config", "info",
+         "VMs with CPU or memory limits",
+         "The Harvester webhook sets the requests of a VM from its limits and the overcommit-config setting "
+         "(requests = limits x 100 / ratio, cpu in millicores, memory rounded down to a MiB: 4Gi at 150 % gives "
+         "2730Mi) only when the VM is created or its limits, reserved memory, dedicated CPU or host devices "
+         "change. Changing the setting later does not touch existing VMs: after memory overcommit was lowered "
+         "to relieve host pressure, older VMs still reserve the old, smaller amount and the scheduler places "
+         "VMs on that basis. A ratio implied by the VM above the setting means it reserves less than the "
+         "cluster now intends (host memory pressure risk); below means it reserves more than needed. Not "
+         "stale by design: dedicated CPU placement (requests equal limits) and VMs with host devices or GPUs "
+         "(memory request equals the guest memory). Tolerance 1 MiB and 1 millicore; not evaluable without "
+         "limits or without a readable overcommit-config. With several stale VMs, a fleet line counts them per "
+         "implied ratio.",
+         "Touching the limits re-runs the webhook: set the CPU or memory of the VM again from the UI (or change "
+         "and restore them), then restart the VM for the new requests to apply to its pod. A restart alone does "
+         "not recompute the requests.",
+         True, [HV_OVERCOMMIT, HV_MUTATOR], check_fleet=_overcommit_stale),
     Rule("WIN-VBS-NESTED", "Windows 11 / Server 2025 guest may run VBS nested", "warning",
          "Windows 11 and Windows Server 2025 VMs",
          "Credential Guard is on by default on a domain-joined, non-domain-controller Windows Server 2025 (and "
