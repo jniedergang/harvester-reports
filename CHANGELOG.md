@@ -7,7 +7,7 @@ follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI o
 (removed or renamed CSV columns or JSON keys); MINOR for new rules, options, CSV columns appended at
 the end and new JSON keys; PATCH for fixes.
 
-## [0.11.0] - unreleased
+## [0.11.0] - 2026-12-09
 
 ### Added
 

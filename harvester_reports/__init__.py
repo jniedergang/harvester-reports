@@ -1,4 +1,4 @@
-__version__ = "0.10.0"
+__version__ = "0.11.0"
 
 from harvester_reports.errors import ConfigError, HarvesterReportsError, SourceError  # noqa: E402
 from harvester_reports.api import (AuditResult, ClusterAudit, audit, merge, render_csv,  # noqa: E402
