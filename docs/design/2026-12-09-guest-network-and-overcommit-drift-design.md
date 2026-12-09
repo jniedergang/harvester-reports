@@ -39,8 +39,10 @@ old, smaller reservation, and nothing shows it.
   `NumericParameterMinValue`, `NumericParameterMaxValue`), not from a table in the tool, so a driver
   version with another range is read as it is. Same UTF-8 output and `-NoHeader` rules as the
   drivers CSV. The drivers CSV is unchanged (older loaders keep working).
-- Keywords, as known on 09/12/2026 (lab and field work), to confirm in the lab run
-  (decision 6 A, lab Windows VM, official VMDP 2.5.5.3, pvvxnet 2.6.1.51 WHQL):
+- Keywords, measured on 09/12/2026 on a lab Server 2025 VM (official VMDP 2.5.5.3, pvvxnet
+  2.6.1.51 WHQL, and the Microsoft inbox e1000 driver 8.4.13.0), `Get-NetAdapterAdvancedProperty
+  -AllProperties` gives `DefaultRegistryValue`, `NumericParameterMinValue` and
+  `NumericParameterMaxValue` for numeric properties, so ranges are read, not hard-coded:
   - SUSE VMDP virtio-net (pvvxnet, "SUSE Network Driver for Windows"): `NumRcb` "Receive Buffers"
     (INF default 256, min 256, max 4096); also `LinkSpeed` (default 1000, display only, SUSE/vmdp#5),
     `*NumRssQueues` (default 16), `*RSS`, `*LsoV2IPv4`, `*LsoV2IPv6`, and `*NdisPoll` (only in the
@@ -49,6 +51,11 @@ old, smaller reservation, and nothing shows it.
     defaults: the report makes that visible after an upgrade.
   - Red Hat virtio-win netkvm (seen on Server 2025 guests): different keywords (`*ReceiveBuffers`
     or `Init.MaxRxBuffers` depending on the version); read from its INF before mapping, never assumed.
+  - Intel e1000 inbox driver: `*ReceiveBuffers` (default 256, 80 to 2048), `*TransmitBuffers`
+    (default 512, 80 to 2048).
+  - A new virtio adapter on a PCI slot used before reuses the Windows device instance and keeps the
+    previous advanced settings (seen in the lab: `NumRcb` 4096 on a just-added adapter), so the
+    value alone does not tell who set it.
   - Emulated e1000 / e1000e / rtl8139: listed in the table for completeness, but not evaluated by
     the new rule; the problem there is the emulated NIC itself (existing rule `HW-EMULATED-NIC`).
   The keyword to "receive buffers" mapping is the only table in the tool; an unknown keyword is
