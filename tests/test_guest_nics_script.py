@@ -38,8 +38,9 @@ def test_nic_keyword_list_is_the_documented_one():
                         "*JumboPacket", "MTU"]
 
 
-# mocks: a virtio adapter (VMDP pvvxnet), an emulated e1000, a hidden software adapter (excluded), and
-# a physical passthrough NIC whose advanced properties cannot be read (skipped, no abort)
+# mocks: a virtio adapter (VMDP pvvxnet), an emulated e1000, a hidden software adapter (excluded), a
+# virtio adapter whose name holds wildcard characters, a virtio adapter and a physical passthrough NIC
+# whose advanced properties cannot be read (one row with an empty keyword each, no abort)
 MOCKS = r"""
 $global:nicCalls = 0
 function New-Prop([string]$Kw, [string]$Display, $Value, $Default, $Min, $Max) {
@@ -54,6 +55,8 @@ function Get-NetAdapter {
         [PSCustomObject]@{ Name = 'Ethernet'; MacAddress = '52-54-00-12-34-56'; PnPDeviceID = 'PCI\VEN_1AF4&DEV_1041&SUBSYS_11001AF4&REV_01\3&1'; DriverDescription = 'SUSE Network Driver for Windows'; DriverVersionString = '2.6.1.51'; Virtual = $false },
         [PSCustomObject]@{ Name = 'Ethernet 2'; MacAddress = '52-54-00-AA-BB-CC'; PnPDeviceID = 'PCI\VEN_8086&DEV_100E&SUBSYS_11001AF4&REV_03\3&2'; DriverDescription = 'Intel(R) PRO/1000 MT Network Connection'; DriverVersionString = '8.4.13.0'; Virtual = $false },
         [PSCustomObject]@{ Name = 'Loopback'; MacAddress = ''; PnPDeviceID = 'ROOT\NET\0000'; DriverDescription = 'Software Loopback'; DriverVersionString = '10.0'; Virtual = $true },
+        [PSCustomObject]@{ Name = 'Ethernet [3]'; MacAddress = '52-54-00-00-00-03'; PnPDeviceID = 'PCI\VEN_1AF4&DEV_1041&SUBSYS_11001AF4&REV_01\3&3'; DriverDescription = 'SUSE Network Driver for Windows'; DriverVersionString = '2.6.1.51'; Virtual = $false },
+        [PSCustomObject]@{ Name = 'Broken'; MacAddress = '52-54-00-00-00-04'; PnPDeviceID = 'PCI\VEN_1AF4&DEV_1041&SUBSYS_11001AF4&REV_01\3&4'; DriverDescription = 'SUSE Network Driver for Windows'; DriverVersionString = '2.6.1.51'; Virtual = $false },
         [PSCustomObject]@{ Name = 'Passthrough'; MacAddress = '0C-42-A1-00-00-01'; PnPDeviceID = 'PCI\VEN_15B3&DEV_1018&SUBSYS_0\4&1'; DriverDescription = 'Some Vendor Adapter'; DriverVersionString = '1.0'; Virtual = $false }
     )
     if ($Physical) { return @($all | Where-Object { -not $_.Virtual -and $_.Name -ne 'Ethernet 2' }) }
@@ -74,30 +77,35 @@ function Get-NetAdapterAdvancedProperty {
             (New-Prop '*ReceiveBuffers' 'Receive Buffers' '256' '256' 80 2048),
             (New-Prop '*TransmitBuffers' 'Transmit Buffers' '512' '512' 80 2048),
             (New-Prop '*JumboPacket' 'Jumbo Packet' '1514' '1514' $null $null)) }
+        # only the escaped name matches: an unescaped wildcard name would fall to the default
+        'Ethernet `[3`]' { return @((New-Prop 'numrcb' 'Receive Buffers' '1024' '256' 256 4096)) }
         default { throw 'cannot read the advanced properties' }
     }
 }
 function Get-CimInstance { param([string]$ClassName) return @() }
 """
 
+VIRTIO = "prod,app01,%s,%s,virtio,SUSE Network Driver for Windows,2.6.1.51,"
+INTEL = "prod,app01,Ethernet 2,52-54-00-AA-BB-CC,e1000,Intel(R) PRO/1000 MT Network Connection,8.4.13.0,"
+ETH = VIRTIO % ("Ethernet", "52-54-00-12-34-56")
 EXPECTED = [
     NIC_HEADER,
-    "prod,app01,Ethernet,52-54-00-12-34-56,virtio,SUSE Network Driver for Windows,2.6.1.51,NumRcb,Receive Buffers,"
-    "4096,256,256,4096",
-    "prod,app01,Ethernet,52-54-00-12-34-56,virtio,SUSE Network Driver for Windows,2.6.1.51,LinkSpeed,Link Speed,"
-    "10000,1000,,",
-    "prod,app01,Ethernet,52-54-00-12-34-56,virtio,SUSE Network Driver for Windows,2.6.1.51,*RSS,"
-    "Receive Side Scaling,1,1,,",
-    "prod,app01,Ethernet,52-54-00-12-34-56,virtio,SUSE Network Driver for Windows,2.6.1.51,*NumRssQueues,"
-    "Maximum Number of RSS Queues,16,16,1,32",
-    "prod,app01,Ethernet,52-54-00-12-34-56,virtio,SUSE Network Driver for Windows,2.6.1.51,MTU,\"MTU, bytes\","
-    "1500,1500,576,61426",
-    "prod,app01,Ethernet 2,52-54-00-AA-BB-CC,e1000,Intel(R) PRO/1000 MT Network Connection,8.4.13.0,"
-    "*ReceiveBuffers,Receive Buffers,256,256,80,2048",
-    "prod,app01,Ethernet 2,52-54-00-AA-BB-CC,e1000,Intel(R) PRO/1000 MT Network Connection,8.4.13.0,"
-    "*TransmitBuffers,Transmit Buffers,512,512,80,2048",
-    "prod,app01,Ethernet 2,52-54-00-AA-BB-CC,e1000,Intel(R) PRO/1000 MT Network Connection,8.4.13.0,"
-    "*JumboPacket,Jumbo Packet,1514,1514,,",
+    # one row with an empty keyword per adapter, before its properties: an adapter whose properties
+    # cannot be read is still known to exist (WIN-NIC-RX-BUFFERS then says na, not pass)
+    ETH + ",,,,,",
+    ETH + "NumRcb,Receive Buffers,4096,256,256,4096",
+    ETH + "LinkSpeed,Link Speed,10000,1000,,",
+    ETH + "*RSS,Receive Side Scaling,1,1,,",
+    ETH + "*NumRssQueues,Maximum Number of RSS Queues,16,16,1,32",
+    ETH + "MTU,\"MTU, bytes\",1500,1500,576,61426",
+    INTEL + ",,,,,",
+    INTEL + "*ReceiveBuffers,Receive Buffers,256,256,80,2048",
+    INTEL + "*TransmitBuffers,Transmit Buffers,512,512,80,2048",
+    INTEL + "*JumboPacket,Jumbo Packet,1514,1514,,",
+    VIRTIO % ("Ethernet [3]", "52-54-00-00-00-03") + ",,,,,",
+    VIRTIO % ("Ethernet [3]", "52-54-00-00-00-03") + "numrcb,Receive Buffers,1024,256,256,4096",
+    VIRTIO % ("Broken", "52-54-00-00-00-04") + ",,,,,",
+    "prod,app01,Passthrough,0C-42-A1-00-00-01,other,Some Vendor Adapter,1.0,,,,,,",
 ]
 
 
@@ -125,7 +133,7 @@ def test_nic_out_file_rows_filter_and_empty_ranges(tmp_path):
                "Write-Output ('BOM=' + ($b.Length -ge 3 -and $b[0] -eq 0xEF))\n"
                "Get-Content /tmp/n.csv | Write-Output\nWrite-Output '--'\nGet-Content /tmp/d.csv | Write-Output\n")
     lines = out.splitlines()
-    assert len(warnings) == 1 and "Passthrough" in warnings[0]
+    assert len(warnings) == 2 and "Broken" in warnings[0] and "Passthrough" in warnings[1]
     assert lines[0] == "BOM=False"
     sep = lines.index("--")
     assert lines[1:sep] == EXPECTED

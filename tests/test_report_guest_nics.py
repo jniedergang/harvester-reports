@@ -140,3 +140,16 @@ def test_guest_nics_csv_rows_and_formula_escaping(tmp_path):
     loaded = load_guest_nics_csv(str(f), cluster_name="demo")
     assert loaded[("ns", "g")][0]["adapter"] == "=cmd"
     assert loaded[("ns", "a")] == vms[0].guest_nics
+
+
+def test_adapter_without_properties_round_trips_through_the_csv(tmp_path):
+    from harvester_reports.guest_network import load_guest_nics_csv
+    bare = {"adapter": "Broken", "mac": "", "model": "virtio", "driver_name": NET, "driver_version": "2.6.1.51",
+            "properties": {}}
+    vms = [VMRecord(namespace="ns", name="a", guest_nics=[bare, _virtio(256)])]
+    text = render_csv(_result(vms))["guest-nics.csv"]
+    rows = list(csv.reader(io.StringIO(text)))
+    assert ["demo", "ns", "a", "Broken", "", "virtio", NET, "2.6.1.51", "", "", "", "", "", ""] in rows
+    f = tmp_path / "g.csv"
+    f.write_text(text)
+    assert load_guest_nics_csv(str(f))[("ns", "a")] == vms[0].guest_nics

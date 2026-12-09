@@ -19,7 +19,8 @@ ADAPTER_FIELDS = ("mac", "model", "driver_name", "driver_version")
 NUMERIC_FIELDS = ("value", "default", "min", "max")
 # The only keyword table of the tool: which advanced property holds the receive buffers, first match
 # wins. NumRcb: SUSE VMDP pvvxnet; *ReceiveBuffers: Intel e1000 family (also some netkvm versions);
-# MaxRxBuffers and Init.MaxRxBuffers: Red Hat netkvm. Any other keyword is shown raw.
+# MaxRxBuffers and Init.MaxRxBuffers: Red Hat netkvm. Matched without regard to case, like Windows
+# does. Any other keyword is shown raw.
 RECEIVE_BUFFER_KEYWORDS = ("NumRcb", "*ReceiveBuffers", "MaxRxBuffers", "Init.MaxRxBuffers")
 TRANSMIT_BUFFER_KEYWORDS = ("*TransmitBuffers",)
 GUEST_NICS_NOT_GIVEN = "guest network settings come from the guest collector (--guest-nics-csv)"
@@ -84,9 +85,13 @@ def apply_guest_nics(vms, nics: Optional[Dict[Tuple[str, str], List[dict]]]) -> 
 
 def _first(adapter: dict, keywords) -> Tuple[Optional[str], Optional[dict]]:
     props = (adapter or {}).get("properties") or {}
+    by_lower = {}
+    for kw in props:  # Windows registry keywords are case-insensitive; the first spelling wins
+        by_lower.setdefault(kw.lower(), kw)
     for kw in keywords:
-        if kw in props:
-            return kw, props[kw]
+        found = by_lower.get(kw.lower())
+        if found is not None:
+            return found, props[found]
     return None, None
 
 

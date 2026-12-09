@@ -156,3 +156,22 @@ def test_cli_option(tmp_path):
         doc = json.load(fh)
     vm = next(v for v in doc["clusters"][0]["vms"] if v["name"] == "win-dc01")
     assert vm["guest_nics"][0]["properties"]["NumRcb"]["value"] == 4096
+
+
+def test_empty_keyword_row_lists_an_adapter_without_properties(tmp_path):
+    # the collector writes it first for every adapter, and alone when the properties cannot be read
+    f = tmp_path / "n.csv"
+    f.write_text(HEADER + "ns,a,Broken,52-54-00-00-00-04,virtio,D,1,,,,,,\n"
+                 "ns,a,Ethernet,,virtio,D,1,,,,,,\nns,a,Ethernet,,virtio,D,1,NumRcb,R,256,256,256,4096\n")
+    broken, eth = load_guest_nics_csv(str(f))[("ns", "a")]
+    assert broken["adapter"] == "Broken" and broken["properties"] == {}
+    assert list(eth["properties"]) == ["NumRcb"]
+
+
+def test_receive_buffer_keywords_match_in_any_case():
+    prop = {"value": 256, "max": 4096}
+    assert receive_buffers({"properties": {"numrcb": prop}}) == ("numrcb", prop)
+    assert receive_buffers({"properties": {"*RECEIVEBUFFERS": prop}}) == ("*RECEIVEBUFFERS", prop)
+    # the order of the table still wins over the order of the adapter's properties
+    other = {"value": 1, "max": 2}
+    assert receive_buffers({"properties": {"init.maxrxbuffers": other, "NUMRCB": prop}}) == ("NUMRCB", prop)

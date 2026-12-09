@@ -138,7 +138,10 @@ def render_csv(result) -> dict:
     for c, vm, a in guest_nic_rows(result):
         head = [c.name, vm.namespace, vm.name] + [a.get(k, "") for k in ("adapter", "mac", "model", "driver_name",
                                                                          "driver_version")]
-        for kw, p in (a.get("properties") or {}).items():
+        props = a.get("properties") or {}
+        if not props:  # the adapter alone, as the collector writes it (empty keyword)
+            nic_rows.append([_csv_safe(x) for x in head + [""] * 6])
+        for kw, p in props.items():
             cells = head + [kw, p.get("display_name", "")] + [_blank(p.get(k)) for k in ("value", "default", "min", "max")]
             nic_rows.append([_csv_safe(x) for x in cells])
     return {"vms.csv": _csv_text(["cluster"] + VM_COLUMNS, vm_rows),

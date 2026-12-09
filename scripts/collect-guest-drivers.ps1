@@ -41,8 +41,9 @@
     *JumboPacket, MTU. value is the current RegistryValue, default the DefaultRegistryValue, and
     min / max the range the driver itself declares (NumericParameterMinValue and
     NumericParameterMaxValue, blank for a property that is a list of choices). model is virtio,
-    e1000, e1000e, rtl8139 or other, from the PnPDeviceID. An adapter whose properties cannot be
-    read is skipped; the drivers CSV is always written first.
+    e1000, e1000e, rtl8139 or other, from the PnPDeviceID. Each adapter first gets one row with
+    an empty keyword, so an adapter whose properties cannot be read is still listed; the drivers
+    CSV is always written first.
 
     It changes nothing on the guest and needs no cluster permission. Use it when the live
     collection through the guest agent (--collect-guest-drivers, which needs pods/exec) is not
@@ -157,8 +158,12 @@ function Get-NicRows([string]$Namespace, [string]$VmName, [bool]$NoHeader) {
         if (-not $version) { $version = [string](Get-Prop $adapter 'DriverVersion') }
         $prefix = @($Namespace, $VmName, $name, [string](Get-Prop $adapter 'MacAddress'), $model,
             [string](Get-Prop $adapter 'DriverDescription'), $version)
+        # one row with an empty keyword first: the adapter is known to exist even when none of its
+        # properties can be read or is of interest
+        $out.Add((($prefix + @('', '', '', '', '', '') | ForEach-Object { ConvertTo-CsvField $_ }) -join ','))
         try {
-            $properties = @(Get-NetAdapterAdvancedProperty -Name $name -AllProperties)
+            # the name is a wildcard pattern for this cmdlet: "Ethernet [1]" must match itself only
+            $properties = @(Get-NetAdapterAdvancedProperty -Name ([WildcardPattern]::Escape($name)) -AllProperties)
         } catch {
             Write-Warning ('cannot read the advanced properties of ' + $name + ': ' + $_)
             continue

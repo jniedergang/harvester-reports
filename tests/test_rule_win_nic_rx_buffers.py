@@ -112,3 +112,21 @@ def test_rule_texts():
     assert any("Set-NetAdapterAdvancedProperty" in r or "set-netadapteradvancedproperty" in r for r in rule.references)
     assert any("vmdp" in r.lower() for r in rule.references)
     assert "WIN-NIC-RX-BUFFERS" in RULES["MET-RX-DROPS"].fix
+
+
+def test_virtio_adapter_without_data_next_to_an_emulated_one_is_na():
+    # the collector could not read the virtio adapter's properties: only its empty-keyword row is there
+    unread = {"adapter": "Ethernet", "mac": "", "model": "virtio", "driver_name": "d", "driver_version": "1",
+              "properties": {}}
+    findings, counts = run([vm(nics=[unread, nic(256, top=2048, model="e1000", kw="*ReceiveBuffers")])])
+    assert findings == [] and counts == {"pass": 0, "finding": 0, "na": 1}
+
+
+def test_drops_exactly_at_the_threshold_stay_info():
+    (f,), _ = one(vm(nics=[nic(256)], drops=float(DEFAULTS["metrics_rx_drops_warn"])))
+    assert f.severity == "info"
+
+
+def test_keyword_in_another_case_is_evaluated():
+    (f,), _ = one(vm(nics=[nic(256, kw="numrcb")]))
+    assert "numrcb 256 / 4096" in f.detail
