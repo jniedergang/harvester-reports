@@ -12,6 +12,7 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 
 - Guest collector: `scripts/collect-guest-drivers.ps1 -NicOutFile FILE` also writes the advanced
   settings of the guest network adapters (physical, virtio, e1000, e1000e, rtl8139), one row per
+  adapter (empty keyword, so an adapter whose properties cannot be read is still listed) and one per
   property of interest (receive and transmit buffers, link speed, RSS, RSS queues, offloads, NDIS
   poll mode, jumbo packet, MTU) with the current value and the default and range declared by the
   driver itself. Read-only; without the parameter the script does exactly what it did before.
@@ -28,8 +29,9 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
   with 256 under load.
 - Rule `VM-OVERCOMMIT-STALE` (info): VM requests that no longer match what the Harvester webhook
   would compute from the current `overcommit-config` (exact integer arithmetic of the webhook,
-  dedicated CPU and host device exceptions), with a fleet line counting the stale VMs per implied
-  ratio. `VmRecord` gains the exact template quantities (`cpu_limit_milli`, `cpu_request_milli`,
+  dedicated CPU and host device exceptions; memory hotplug with host devices is not evaluable),
+  with a fleet line counting the stale VMs per implied ratio. The fix is to touch the limits and stop
+  and start the VM: a live migration keeps the old requests. `VmRecord` gains the exact template quantities (`cpu_limit_milli`, `cpu_request_milli`,
   `memory_limit_bytes`, `memory_request_bytes`, `memory_guest_bytes`) and `host_devices`.
 
 ### Changed
