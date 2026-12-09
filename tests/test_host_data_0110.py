@@ -22,6 +22,9 @@ def test_uptime_load_averages_and_time():
     assert out == {"load_avg": [30.78, 26.77, 25.69], "load_at": "07:20:57"}
     assert parse_uptime(" 10:01:02 up 3 min,  1 user,  load average: 0.08, 0.02, 0.01")["load_avg"] == [0.08, 0.02, 0.01]
     assert parse_uptime("") is None and parse_uptime("garbage") is None
+    # a locale with decimal commas
+    assert parse_uptime(" 07:20:57 up 2 days,  3:04,  0 users,  load average: 0,52, 0,58, 0,59")["load_avg"] == \
+        [0.52, 0.58, 0.59]
 
 
 def test_mpstat_reads_the_average_lines_by_column_name():
@@ -51,6 +54,8 @@ def test_tainted_value_and_decoding():
     assert decode_taint(1 << 7) == [("D", "kernel died recently (oops or BUG)")]
     letters = [x[0] for x in decode_taint((1 << 4) | (1 << 9) | (1 << 14) | (1 << 16) | (1 << 25))]
     assert letters == ["M", "W", "L", "X", "bit 25"]
+    # SUSE kernels: TAINT_NO_SUPPORT, bit 31, letter n (patches.suse/add-suse-supported-flag.patch)
+    assert decode_taint(2147483648) == [("n", "unsupported module loaded (SUSE kernels)")]
 
 
 def test_vulnerabilities_with_and_without_the_path_prefix():
@@ -83,14 +88,17 @@ def test_iostat_old_sysstat_header_and_a_single_report():
 def test_modules_third_party_by_intree_or_signer():
     sc = SupportConfig({"modules.txt": modules([
         ("8021q", {"version": "1.8"}), ("ice", {}),
-        ("vendor_fc", {"version": "14.2.1", "intree": "N", "signer": "Vendor Inc. Secure Boot", "license_": "GPL"}),
-        ("unsigned_mod", {"version": "2.0", "intree": "N", "signer": ""}),
+        ("vendor_fc", {"version": "14.2.1", "intree": "", "signer": "Vendor Inc. Secure Boot", "license_": "GPL"}),
+        ("unsigned_mod", {"version": "2.0", "intree": "", "signer": ""}),
+        ("kmp_oot", {"version": "1.2", "intree": "", "signer": "SUSE Linux Enterprise Secure Boot Signkey"}),
         ("odd_signer", {"signer": "Some Other CA"})])})
     out = parse_modules(sc)
-    assert out["modules_checked"] == 5
-    assert [m["name"] for m in out["third_party_modules"]] == ["odd_signer", "unsigned_mod", "vendor_fc"]
+    assert out["modules_checked"] == 6
+    # no intree line = out of tree (the kernel prints intree only for in-tree modules), even signed by SUSE
+    assert [m["name"] for m in out["third_party_modules"]] == ["kmp_oot", "odd_signer", "unsigned_mod", "vendor_fc"]
     fc = next(m for m in out["third_party_modules"] if m["name"] == "vendor_fc")
-    assert fc == {"name": "vendor_fc", "version": "14.2.1", "signer": "Vendor Inc. Secure Boot", "intree": "N"}
+    assert fc == {"name": "vendor_fc", "version": "14.2.1", "signer": "Vendor Inc. Secure Boot", "intree": ""}
+    assert next(m for m in out["third_party_modules"] if m["name"] == "odd_signer")["intree"] == "Y"
     assert next(m for m in out["third_party_modules"] if m["name"] == "unsigned_mod")["signer"] == ""
     assert parse_modules(SupportConfig({})) is None
 
@@ -117,7 +125,7 @@ def test_supportconfig_puts_the_new_facts_together():
     files = supportconfig_files()
     files["basic-health-check.txt"] = health_0110(tainted="4097", uptime_bin="/usr/bin")
     files["fs-diskio.txt"] += iostat([{"sda": (1, 1, 1, 1, 0, 1)}, {"sda": (1, 2, 1, 3, 0.2, 4)}])
-    files["modules.txt"] = modules([("8021q", {}), ("vendor_fc", {"intree": "N", "signer": ""})])
+    files["modules.txt"] = modules([("8021q", {}), ("vendor_fc", {"intree": "", "signer": ""})])
     files["rpm.txt"] = rpm()
     sc = read_supportconfig(txz(files))
     out = parse_supportconfig(sc)
@@ -182,7 +190,9 @@ def test_packages_differing_from_the_other_nodes_are_computed_at_build_time():
     snap = snapshot(host_files={"node-a": _facts(), "node-b": _facts(), "node-c": _facts(
         dict(BASE_PACKAGES, **{"ucode-intel": "20260512-1.1", "extra-tool": "1.0-1.1"}))})
     snap.add("Node", snap.objects["Node"] + [dict(snap.objects["Node"][1], metadata={"name": "node-c"})])
-    hosts = {h.name: h for h in build_model(snap, merge_config({}))[1].hosts}
+    facts = build_model(snap, merge_config({}))[1]
+    hosts = {h.name: h for h in facts.hosts}
+    assert facts.packages_differing_total == 2  # distinct packages, counted before any cap
     c = hosts["node-c"]
     assert c.packages_differing_count == 2
     assert c.packages_differing == [{"name": "ucode-intel", "version": "20260512-1.1", "others": "20260210-1.1"},
@@ -223,3 +233,71 @@ def test_new_host_fields_survive_the_json_round_trip():
         for key in ("load_avg", "cpu_snapshot", "os_packages", "packages_differing"):
             del h[key]
     assert AuditResult.from_dict(old).clusters[0].cluster.hosts[0].load_avg is None
+
+
+def test_taint_section_with_a_binary_path_in_its_header():
+    from hostdata import section
+    sc = SupportConfig({"basic-health-check.txt": section("/bin/cat /proc/sys/kernel/tainted", "4096")})
+    out = parse_supportconfig(sc)
+    assert out["kernel_tainted"] == 4096 and out["kernel_taint_flags"] == ["O"]
+
+
+def test_iostat_device_missing_from_some_reports_is_averaged_where_present():
+    boot = {"sda": (1, 1, 1, 1, 0, 1)}
+    r2 = {"sda": (1, 1, 1, 1, 0, 2), "sdb": (10, 500, 5, 50, 9, 95)}
+    r3 = {"sda": (1, 1, 1, 1, 0, 4)}
+    io = parse_iostat(body(iostat([boot, r2, r3])), "/bin/iostat -x 1 3")
+    assert io["device_count"] == 2
+    sdb = next(d for d in io["devices"] if d["device"] == "sdb")
+    assert sdb["util"] == 95.0 and sdb["w_await"] == 50.0  # averaged over the one report it appears in
+    assert next(d for d in io["devices"] if d["device"] == "sda")["util"] == 3.0
+
+
+def test_rpm_last_dates_in_another_locale_format():
+    from hostdata import section
+    rows = ["ucode-intel-20260210-1.1.x86_64             Thu 06 Aug 2026 01:49:03 AM UTC",
+            "coreutils-9.6-1.2.x86_64                    Wed 05 Aug 2026 11:00:00 PM UTC",
+            "systemd-257.1-1.1.x86_64                    2026-08-04T10:00:00 CEST"]
+    out = parse_rpm(SupportConfig({"rpm.txt": section("/bin/rpm -qa --last", "\n".join(rows))}))
+    assert out["image_build_date"] == "2026-08-06 01:49:03" and out["packages"]["coreutils"] == "9.6-1.2"
+    # a date in a language strptime cannot read: no build date, the package map is still read
+    weird = ["ucode-intel-20260210-1.1.x86_64             jeu. 06 août 2026 01:49:03 CEST"]
+    out = parse_rpm(SupportConfig({"rpm.txt": rpm(last=False) + section("/bin/rpm -qa --last", "\n".join(weird))}))
+    assert "image_build_date" not in out and out["packages"]["ucode-intel"] == "20260210-1.1"
+
+
+def test_report_json_never_holds_the_full_package_list():
+    import json
+    from harvester_reports import AuditResult
+    from harvester_reports.api import ClusterAudit
+    from harvester_reports.config import merge_config
+    from harvester_reports.model import build_model
+    from test_hosts import snapshot
+    vms, facts = build_model(snapshot(host_files={"node-a": _facts(), "node-b": _facts()}), merge_config({}))
+    text = json.dumps(AuditResult("0.11.0", "", [], [ClusterAudit("c", "bundle", None, vms, facts, [], {}, [])]).to_dict())
+    assert '"packages":' not in text and "coreutils" not in text and "openssl-3" not in text
+    assert "kernel-default" in text  # key versions only
+
+
+NEW_FIELDS = ("load_avg", "load_at", "cpu_snapshot", "disk_io_snapshot", "kernel_tainted", "kernel_taint_flags",
+              "modules_checked", "third_party_modules", "cpu_vulnerabilities", "os_packages", "image_build_date",
+              "packages_differing", "packages_differing_count")
+
+
+def test_a_0100_report_without_the_new_fields_loads_and_renders():
+    from harvester_reports import AuditResult, render_csv, render_html
+    from demo_report import demo_result
+    old = demo_result().to_dict()
+    for c in old["clusters"]:
+        c["cluster"].pop("packages_differing_total", None)
+        for h in c["cluster"]["hosts"]:
+            for key in NEW_FIELDS:
+                h.pop(key)
+    result = AuditResult.from_dict(old)
+    assert all(h.load_avg is None and h.os_packages is None for h in result.clusters[0].cluster.hosts)
+    html = render_html(result)
+    assert "<h3>OS image</h3>" not in html and "load 15 min / threads" in html
+    rows = render_csv(result)["hosts.csv"].splitlines()
+    assert rows[0].endswith("load_1,load_5,load_15,load_per_thread,kernel_tainted,taint_flags,image_build_date,"
+                            "ucode_intel,ucode_amd")
+    assert all(r.endswith(",,,,,,,,") for r in rows[1:])

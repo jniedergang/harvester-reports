@@ -343,6 +343,9 @@ class ClusterFacts:
     event_namespaces: Optional[List[str]] = None
     pdbs: Optional[List[dict]] = None
     pdb_namespaces: Optional[List[str]] = None  # those whose PDBs were read (None: all, a live read)
+    # 0.11.0: distinct packages whose version differs between the nodes, counted before the per-host
+    # lists are capped (None: fewer than two nodes with a package list, or a report written before)
+    packages_differing_total: Optional[int] = None
 
 
 def _os_family(vm: dict, vmi: dict) -> Tuple[str, str]:

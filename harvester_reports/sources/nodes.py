@@ -769,7 +769,9 @@ def parse_supportconfig(sc: SupportConfig) -> dict:
             out["disk_io_snapshot"] = found
 
     def tainted():
-        value = parse_tainted(sc.section("basic-health-check.txt", "/proc/sys/kernel/tainted") or "")
+        text = next((body for head, body in sc.sections("basic-health-check.txt").items()
+                     if head.split() and head.split()[-1] == "/proc/sys/kernel/tainted"), None)
+        value = parse_tainted(text or "")
         note("tainted", value is not None)
         if value is not None:
             out["kernel_tainted"] = value
@@ -1569,7 +1571,9 @@ def _command_ints(head: str) -> List[int]:
     return [int(t) for t in (head or "").split() if t.isdigit()]
 
 
-UPTIME_RE = re.compile(r"^\s*(\d\d:\d\d:\d\d)?.*load averages?:\s*([\d.]+),?\s+([\d.]+),?\s+([\d.]+)", re.M)
+# load averages with a decimal point or, in some locales, a decimal comma ("0,52, 0,58, 0,59")
+LOAD = r"(\d+(?:[.,]\d+)?)"
+UPTIME_RE = re.compile(r"^\s*(\d\d:\d\d:\d\d)?.*load averages?:\s*%s,?\s+%s,?\s+%s" % (LOAD, LOAD, LOAD), re.M)
 
 
 def parse_uptime(text: str) -> Optional[dict]:
@@ -1577,7 +1581,7 @@ def parse_uptime(text: str) -> Optional[dict]:
     m = UPTIME_RE.search(text or "")
     if not m:
         return None
-    return {"load_avg": [float(m.group(i)) for i in (2, 3, 4)], "load_at": m.group(1) or ""}
+    return {"load_avg": [_float(m.group(i)) for i in (2, 3, 4)], "load_at": m.group(1) or ""}
 
 
 MPSTAT_KEYS = {"usr": "usr", "user": "usr", "nice": "nice", "sys": "sys", "system": "sys", "iowait": "iowait",
@@ -1659,7 +1663,9 @@ TAINT_FLAGS = {0: ("P", "proprietary module loaded"), 1: ("F", "module force loa
                14: ("L", "soft lockup occurred"), 15: ("K", "kernel live patched"),
                16: ("X", "auxiliary taint (SUSE: externally supported module)"),
                17: ("T", "kernel built with the struct randomization plugin"), 18: ("N", "an in-kernel test was run"),
-               19: ("J", "userspace used a mutating debug operation in fwctl")}
+               19: ("J", "userspace used a mutating debug operation in fwctl"),
+               # SUSE kernels (patches.suse/add-suse-supported-flag.patch of SUSE/kernel-source): TAINT_NO_SUPPORT
+               31: ("n", "unsupported module loaded (SUSE kernels)")}
 
 
 def decode_taint(value: int) -> List[Tuple[str, str]]:
@@ -1717,7 +1723,7 @@ def parse_iostat(text: str, head: str = "") -> Optional[dict]:
         return None
     used = reports[1:] if len(reports) > 1 else reports
     devices = {}
-    for name in reports[-1]:
+    for name in sorted({n for r in used for n in r}):  # a device absent from some reports: averaged where present
         rows = [r[name] for r in used if name in r]
         avg = {k: round(sum(r.get(k, 0.0) for r in rows) / len(rows), 2) for k in rows[0]}
         if "r_await" in avg or "w_await" in avg:
@@ -1738,7 +1744,8 @@ MAX_MODULES = 200
 
 def parse_modules(sc: SupportConfig) -> Optional[dict]:
     """Loaded modules (one `modinfo` section each in modules.txt) that are not SUSE in-tree modules:
-    intree N, no signer, or a signer that does not name SUSE. None without any modinfo section."""
+    out of tree (no `intree: Y` line: the kernel prints intree only for in-tree modules), no signer, or a
+    signer that does not name SUSE. None without any modinfo section."""
     checked, third = 0, []
     for head, text in sc.sections("modules.txt").items():
         m = MODINFO_RE.match(head)
@@ -1749,7 +1756,7 @@ def parse_modules(sc: SupportConfig) -> Optional[dict]:
             continue
         checked += 1
         signer, intree = kv.get("signer", ""), kv.get("intree", "")
-        if intree == "N" or not signer or "SUSE" not in signer.upper():
+        if intree != "Y" or not signer or "SUSE" not in signer.upper():
             if len(third) < MAX_MODULES:
                 third.append({"name": kv.get("name") or m.group(1), "version": kv.get("version", ""),
                               "signer": signer, "intree": intree})
@@ -1758,15 +1765,25 @@ def parse_modules(sc: SupportConfig) -> Optional[dict]:
     return {"modules_checked": checked, "third_party_modules": sorted(third, key=lambda x: x["name"])}
 
 
-RPM_LAST_RE = re.compile(r"^(\S+)-([^-\s]+)-([^-\s]+)\.([\w]+)\s+(\w{3} \w{3}\s+\d{1,2} \d\d:\d\d:\d\d \d{4})\s*$")
+RPM_LAST_RE = re.compile(r"^(\S+)-([^-\s]+)-([^-\s]+)\.([\w]+)\s+(\S.*?)\s*$")
+# rpm --last prints the install date with strftime %c: the C locale form, and forms seen in other locales
+RPM_DATE_FORMATS = ("%a %b %d %H:%M:%S %Y", "%a %d %b %Y %I:%M:%S %p", "%a %d %b %Y %H:%M:%S", "%Y-%m-%dT%H:%M:%S",
+                    "%Y-%m-%d %H:%M:%S", "%a %b %d %Y %I:%M:%S %p")
 RPM_IGNORED = ("gpg-pubkey",)
 
 
 def _rpm_date(text: str) -> Optional[str]:
-    try:
-        return datetime.datetime.strptime(" ".join(text.split()), "%a %b %d %H:%M:%S %Y").strftime("%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        return None
+    """An rpm --last date as "YYYY-MM-DD HH:MM:SS", a trailing time zone name dropped; None when no known form
+    matches (a localised month or day name)."""
+    words = text.split()
+    if len(words) > 1 and re.match(r"^[A-Z]{2,5}$|^[+-]\d{4}$", words[-1]):
+        words = words[:-1]
+    for fmt in RPM_DATE_FORMATS:
+        try:
+            return datetime.datetime.strptime(" ".join(words), fmt).strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+    return None
 
 
 def parse_rpm(sc: SupportConfig) -> Optional[dict]:

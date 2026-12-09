@@ -538,7 +538,7 @@ def _modules_text(h) -> str:
         return ""
     if not h.third_party_modules:
         return "none (%s loaded module(s) checked)" % h.modules_checked
-    return "\n".join("%s %s: %s, %s" % (m["name"], m.get("version") or "", "out of tree" if m.get("intree") == "N"
+    return "\n".join("%s %s: %s, %s" % (m["name"], m.get("version") or "", "out of tree" if m.get("intree") != "Y"
                                         else "in tree", "signed by %s" % m["signer"] if m.get("signer") else "unsigned")
                      for m in h.third_party_modules)
 

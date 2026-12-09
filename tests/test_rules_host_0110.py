@@ -64,22 +64,27 @@ def test_kernel_taint_grades_by_letter():
              host("oops", kernel_tainted=(1 << 7) | (1 << 12), kernel_taint_flags=["D", "O"]),
              host("vendor", kernel_tainted=(1 << 12) | (1 << 13) | 1, kernel_taint_flags=["P", "O", "E"]),
              host("patched", kernel_tainted=1 << 15, kernel_taint_flags=["K"]),
-             host("odd", kernel_tainted=1 << 25, kernel_taint_flags=["bit 25"]), host("none")]
+             host("odd", kernel_tainted=1 << 25, kernel_taint_flags=["bit 25"]), host("none"),
+             host("nosupport", kernel_tainted=1 << 31, kernel_taint_flags=["n"])]
     got, counts = run("HOST-KERNEL-TAINTED", hosts)
+    assert got["nosupport"] == ("info", "tainted 2147483648: n (unsupported module loaded (SUSE kernels)); modules: "
+                                        "see HOST-MODULES-THIRD-PARTY")
     assert got["oops"][0] == "warning" and got["vendor"][0] == got["patched"][0] == got["odd"][0] == "info"
     assert got["oops"][1].startswith("tainted 4224: D (kernel died recently (oops or BUG)), O (")
     assert "HOST-MODULES-THIRD-PARTY" in got["vendor"][1] and "bit 25" in got["odd"][1]
-    assert counts == {"pass": 1, "finding": 4, "na": 1}
+    assert counts == {"pass": 1, "finding": 5, "na": 1}
 
 
 def test_third_party_modules_are_listed():
-    mod = {"name": "vendor_fc", "version": "14.2.1", "signer": "Vendor Inc.", "intree": "N"}
+    mod = {"name": "vendor_fc", "version": "14.2.1", "signer": "Vendor Inc.", "intree": ""}
     hosts = [host("vendor", modules_checked=200, third_party_modules=[mod, {"name": "x", "version": "", "signer": "",
-                                                                           "intree": "N"}]),
+                                                                           "intree": ""},
+                                                                      {"name": "y", "version": "1", "signer": "Other CA",
+                                                                       "intree": "Y"}]),
              host("suse", modules_checked=190, third_party_modules=[]), host("none")]
     got, counts = run("HOST-MODULES-THIRD-PARTY", hosts)
-    assert got["vendor"] == ("info", "2 of 200 loaded module(s) not SUSE in-tree: vendor_fc 14.2.1 (out of tree, "
-                                     "signed by Vendor Inc.), x (out of tree, unsigned)")
+    assert got["vendor"] == ("info", "3 of 200 loaded module(s) not SUSE in-tree: vendor_fc 14.2.1 (out of tree, "
+                                     "signed by Vendor Inc.), x (out of tree, unsigned), y 1 (signed by Other CA)")
     assert counts == {"pass": 1, "finding": 1, "na": 1}
 
 
@@ -108,13 +113,14 @@ def test_os_image_skew_kernel_and_packages_is_a_warning():
                       {"name": "kernel-default", "version": "6.12.0-2.1", "others": "6.12.0-1.1"},
                       {"name": "containerd", "version": "2.1.5-1.1", "others": "2.1.4-1.1"},
                       {"name": "zlib", "version": "1.3.1-2.1", "others": "1.3.1-1.1"}])]
-    got, counts = run("CLUSTER-OS-IMAGE-SKEW", hosts)
+    got, counts = run("CLUSTER-OS-IMAGE-SKEW", hosts, packages_differing_total=3)
     sev, detail = got["nodes/os-image"]
     assert sev == "warning" and counts == {"pass": 0, "finding": 1, "na": 0}
     assert detail.startswith("kernel release differs: 6.12.0-1-default on a, b; 6.12.0-2-default on c. "
                              "3 package(s) differ: kernel-default 6.12.0-2.1 on c, 6.12.0-1.1 on the 2 other node(s); "
                              "containerd 2.1.5-1.1 on c, 2.1.4-1.1 on the 2 other node(s); zlib")
-    assert "image build dates: 2026-08-06 on a, b; 2026-10-01 on c" in detail
+    assert detail.endswith("zlib 1.3.1-2.1 on c, 1.3.1-1.1 on the 2 other node(s). "
+                           "Image build dates: 2026-08-06 on a, b; 2026-10-01 on c.")
 
 
 def test_os_image_skew_microcode_only_is_info():
@@ -152,13 +158,30 @@ def test_mitigation_skew_within_one_cpu_model():
     same = [host("a", cpu_model=m, cpu_vulnerabilities=v_ok), host("b", cpu_model=m, cpu_vulnerabilities=v_ok)]
     assert run("CLUSTER-MITIGATION-SKEW", same)[1] == {"pass": 1, "finding": 0, "na": 0}
     assert run("CLUSTER-MITIGATION-SKEW", [host("solo")])[1] == {"pass": 1, "finding": 0, "na": 0}
-    assert run("CLUSTER-MITIGATION-SKEW", [host("a", cpu_vulnerabilities=v_ok), host("b")])[1] == \
+    assert run("CLUSTER-MITIGATION-SKEW", [host("a", cpu_model=m, cpu_vulnerabilities=v_ok), host("b", cpu_model=m)])[1] == \
         {"pass": 0, "finding": 0, "na": 1}
     mixed = [host("a", cpu_model=m, cpu_vulnerabilities=v_ok), host("d", cpu_model="AMD", cpu_vulnerabilities=v_off)]
-    assert run("CLUSTER-MITIGATION-SKEW", mixed)[1] == {"pass": 1, "finding": 0, "na": 0}
+    assert run("CLUSTER-MITIGATION-SKEW", mixed)[1] == {"pass": 0, "finding": 0, "na": 1}  # nothing compared
 
 
 def test_new_rules_are_not_evaluable_without_hosts():
     for rid in ("HOST-LOAD-HIGH", "HOST-CPU-SNAPSHOT", "HOST-DISK-IO-SNAPSHOT", "HOST-KERNEL-TAINTED",
                 "HOST-MODULES-THIRD-PARTY", "HOST-CPU-VULNERABLE", "CLUSTER-OS-IMAGE-SKEW", "CLUSTER-MITIGATION-SKEW"):
         assert RULES[rid].check_fleet([], ClusterFacts(), CFG) == ([], {"pass": 0, "finding": 0, "na": 1}), rid
+
+
+def test_os_image_skew_total_comes_from_the_build_time_count():
+    many = [{"name": "p%03d" % i, "version": "2", "others": "1"} for i in range(100)]
+    hosts = [host("a", kernel="k", os_packages=pk(), packages_differing=many, packages_differing_count=150),
+             host("b", kernel="k", os_packages=pk(digest="b"), packages_differing=[dict(d, version="3") for d in many],
+                  packages_differing_count=150)]
+    got, _ = run("CLUSTER-OS-IMAGE-SKEW", hosts, packages_differing_total=300)
+    assert "300 package(s) differ" in got["nodes/os-image"][1]
+    got, _ = run("CLUSTER-OS-IMAGE-SKEW", hosts)  # a report without the total: a lower bound
+    assert "at least 150 package(s) differ" in got["nodes/os-image"][1]
+
+
+def test_mitigation_skew_ignores_hosts_without_a_cpu_model():
+    v_ok, v_off = {"spectre_v2": "Mitigation: eIBRS"}, {"spectre_v2": "Vulnerable"}
+    hosts = [host("a", cpu_vulnerabilities=v_ok), host("b", cpu_vulnerabilities=v_off)]
+    assert run("CLUSTER-MITIGATION-SKEW", hosts) == ({}, {"pass": 0, "finding": 0, "na": 1})

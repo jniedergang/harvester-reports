@@ -76,7 +76,7 @@ def test_hosts_csv_new_columns_are_appended(demo):
 def test_new_strings_are_escaped():
     evil = "<img src=x onerror=alert(1)>"
     h = HostRecord(name="node-x", kernel=evil, image_build_date=evil, third_party_modules=[
-        {"name": evil, "version": evil, "signer": evil, "intree": "N"}], modules_checked=1,
+        {"name": evil, "version": evil, "signer": evil, "intree": ""}], modules_checked=1,
         os_packages={"count": 1, "digest": evil, "versions": {"ucode-intel": evil}},
         packages_differing=[{"name": evil, "version": evil, "others": evil}], packages_differing_count=1,
         cpu_vulnerabilities={"x": evil}, sources={"bundle": {"status": "ok", "detail": "", "captured_at": ""}})

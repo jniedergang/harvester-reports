@@ -1179,7 +1179,7 @@ def _disk_io_snapshot(vms, cluster, cfg):
 
 
 TAINT_WARNING = ("D", "L", "M", "B", "W")
-TAINT_MODULES = ("P", "O", "E", "C", "X")
+TAINT_MODULES = ("P", "O", "E", "C", "X", "n")
 TAINT_MEANING = dict(TAINT_FLAGS.values())
 
 
@@ -1215,7 +1215,7 @@ def _modules_third_party(vms, cluster, cfg):
             return ("pass", "%s loaded module(s), all SUSE in-tree and signed" % h.modules_checked)
 
         def one(m):
-            notes = ["out of tree"] if m.get("intree") == "N" else []
+            notes = ["out of tree"] if m.get("intree") != "Y" else []
             notes.append("signed by %s" % m["signer"] if m.get("signer") else "unsigned")
             return "%s%s (%s)" % (m["name"], " " + m["version"] if m.get("version") else "", ", ".join(notes))
         return ("finding", "%d of %s loaded module(s) not SUSE in-tree: %s%s" % (
@@ -1263,7 +1263,7 @@ def _os_image_skew(vms, cluster, cfg):
             entries[d["name"]][h.name] = d
     parts = []
     if len(set(kernels.values())) > 1:
-        parts.append("kernel release differs: %s." % _by_value(kernels))
+        parts.append("kernel release differs: %s" % _by_value(kernels))
     names = sorted(entries, key=package_priority)
     if names:
         texts = []
@@ -1275,15 +1275,18 @@ def _os_image_skew(vms, cluster, cfg):
             if rest:
                 text += ", %s on the %d other node(s)" % (next(iter(per.values()))["others"], len(rest))
             texts.append("%s %s" % (name, text))
-        total = max([len(names)] + [h.packages_differing_count or 0 for h in readable])
-        parts.append("%d package(s) differ: %s%s" % (total, "; ".join(texts), "; ..." if len(names) > 8 else ""))
+        if cluster.packages_differing_total is not None:
+            total = "%d" % cluster.packages_differing_total
+        else:  # a report without the build-time total: the per-host lists may be capped, a lower bound
+            total = "at least %d" % max([len(names)] + [h.packages_differing_count or 0 for h in readable])
+        parts.append("%s package(s) differ: %s%s" % (total, "; ".join(texts), "; ..." if len(names) > 8 else ""))
     if not parts:
         return [], counts(p=1)
     dates = {h.name: h.image_build_date[:10] for h in readable if h.image_build_date}
     if len(set(dates.values())) > 1:
-        parts.append("image build dates: %s" % _by_value(dates))
+        parts.append("Image build dates: %s" % _by_value(dates))
     microcode_only = len(set(kernels.values())) <= 1 and names and all(n.startswith("ucode-") for n in names)
-    detail = " ".join(parts)
+    detail = ". ".join(parts) + "."
     if microcode_only:
         return [Finding("CLUSTER-OS-IMAGE-SKEW", "info", "nodes/os-image",
                         "microcode only: " + detail)], counts(f=1)
@@ -1307,8 +1310,9 @@ def _mitigation_skew(vms, cluster, cfg):
     if len(readable) < 2:
         return [], counts(n=1)
     groups = defaultdict(list)
-    for h in readable:
-        groups[h.cpu_model or h.kubevirt_host_model or "unknown CPU"].append(h)
+    for h in readable:  # a host without a known CPU model cannot be grouped: left out
+        if h.cpu_model or h.kubevirt_host_model:
+            groups[h.cpu_model or h.kubevirt_host_model].append(h)
     findings, c = [], counts()
     for model, members in sorted(groups.items()):
         if len(members) < 2:
@@ -1324,7 +1328,7 @@ def _mitigation_skew(vms, cluster, cfg):
         else:
             c["pass"] += 1
     if not c["pass"] and not c["finding"]:
-        c["pass"] = 1  # no two hosts of the same CPU model: nothing to compare
+        c["na"] = 1  # no two hosts of the same known CPU model: nothing compared
     return findings, c
 
 
@@ -1561,15 +1565,16 @@ HOST_RULES = [
     _rule("HOST-KERNEL-TAINTED", "Kernel tainted", "warning",
           "/proc/sys/kernel/tainted decoded bit by bit (kernel documentation, tainted-kernels). D (the kernel died: "
           "oops or BUG), L (soft lockup), M (machine check), B (bad page) and W (kernel warning) are a warning: the "
-          "kernel met an error since boot. P (proprietary), O (out-of-tree), E (unsigned module), C (staging) and X "
-          "(externally supported module) are information, see HOST-MODULES-THIRD-PARTY; other bits (K live patch...) "
+          "kernel met an error since boot. P (proprietary), O (out-of-tree), E (unsigned module), C (staging), X "
+          "(externally supported module) and, on SUSE kernels, n (bit 31, unsupported module) are information, see HOST-MODULES-THIRD-PARTY; other bits (K live patch...) "
           "are listed as information.",
           "For D, L, M, B or W read the kernel log of the host (HOST-KERNEL-ERRORS) and the BMC event log; for module "
           "taints check the modules with the hardware vendor and SUSE support. The taint clears only at reboot.",
           [KERNEL_TAINTED, HV_TROUBLESHOOT], _kernel_tainted),
     _rule("HOST-MODULES-THIRD-PARTY", "Kernel modules that are not SUSE in-tree", "info",
-          "modinfo of every loaded module (modules.txt of the supportconfig): intree N, no signer, or a signer that "
-          "does not name SUSE. A third-party storage or network driver matters for support cases and performance; "
+          "modinfo of every loaded module (modules.txt of the supportconfig): out of tree (no intree: Y line, the "
+          "kernel prints none for an out-of-tree module, even one signed by SUSE), no signer, or a signer that does "
+          "not name SUSE. A third-party storage or network driver matters for support cases and performance; "
           "listed with its version and signer.",
           "Keep third-party drivers at the version certified by the hardware vendor for this SUSE release, and "
           "mention them in support cases.",
@@ -1596,7 +1601,8 @@ HOST_CLUSTER_RULES = [
          "cluster",
          "Hosts of one CPU model should report the same vulnerability statuses; a difference usually comes from the "
          "microcode, the kernel or a kernel command line (mitigations=off) on one node, and changes performance and "
-         "exposure depending on where a VM runs.",
+         "exposure depending on where a VM runs. Hosts without a known CPU model are left out; not evaluable when "
+         "no two hosts share a model.",
          "Align microcode, kernel and kernel command line across the hosts of the model.",
          False, [KERNEL_HW_VULN, HV_HOST], check_fleet=_mitigation_skew),
 ]

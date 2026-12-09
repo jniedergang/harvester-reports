@@ -163,17 +163,20 @@ def packages_differing(lists: Dict[str, Dict[str, str]]) -> Dict[str, List[dict]
     return out
 
 
-def _add_packages(hosts: List[HostRecord], lists: Dict[str, Dict[str, str]], at: Optional[str]) -> None:
+def _add_packages(hosts: List[HostRecord], lists: Dict[str, Dict[str, str]], at: Optional[str]) -> Optional[int]:
+    """Package summaries and per-host differences; returns the number of distinct differing packages."""
     for h in hosts:
         if lists.get(h.name):
             _set(h, "os_packages", package_summary(lists[h.name]), "bundle", at)
     compared = {h.name: lists[h.name] for h in hosts if h.in_cluster and lists.get(h.name)}
     if len(compared) < 2:
-        return
-    for name, diff in packages_differing(compared).items():
+        return None
+    per_host = packages_differing(compared)
+    for name, diff in per_host.items():
         h = next(x for x in hosts if x.name == name)
         _set(h, "packages_differing", diff[:MAX_DIFFERING], "bundle", at)
         _set(h, "packages_differing_count", len(diff), "bundle", at)
+    return len({d["name"] for diff in per_host.values() for d in diff})
 
 
 def build_hosts(snap: Snapshot, vms, facts) -> List[HostRecord]:
@@ -237,6 +240,6 @@ def build_hosts(snap: Snapshot, vms, facts) -> List[HostRecord]:
         if h.numa_nodes and h.memory_gib:
             src = h.data_sources.get("numa_nodes") or ["bundle", at_bundle or ""]
             _set(h, "numa_memory_gib", round(h.memory_gib / h.numa_nodes, 2), src[0], src[1])
-    _add_packages(list(hosts.values()), packages, at_bundle)
+    facts.packages_differing_total = _add_packages(list(hosts.values()), packages, at_bundle)
     return sorted(hosts.values(), key=lambda x: x.name)
 

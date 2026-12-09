@@ -294,7 +294,7 @@ def demo_0110(host):
     io_ = iostat([disk, busy, busy, busy])
     mods = [("8021q", {"version": "1.8"}), ("dm_multipath", {}), ("qede", {"version": "8.74.1.0"})]
     if host == "node-b":
-        mods.append(("demofc", {"version": "1.0.3", "intree": "N", "signer": ""}))
+        mods.append(("demofc", {"version": "1.0.3", "intree": "", "signer": ""}))
     packages, build = BASE_PACKAGES, "Thu Aug  6 01:49:02 2026"
     if host == "node-c":
         packages = dict(BASE_PACKAGES, **{"ucode-intel": "20260512-1.1", "zlib": "1.3.1-2.1"})
@@ -482,6 +482,7 @@ def iostat(reports, old=False):
 
 
 def modinfo(name, version="", intree="Y", signer="SUSE Linux Enterprise Secure Boot CA", license_="GPL"):
+    """One modinfo block; intree="" leaves the intree line out, as the kernel does for an out-of-tree module."""
     lines = ["filename:       /usr/lib/modules/6.12.0-1-default/%s/%s.ko.zst" % (
         "kernel/drivers" if intree == "Y" else "updates", name)]
     if version:
