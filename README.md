@@ -397,16 +397,19 @@ await above `host_disk_io_snapshot_await_ms` (20 ms), naming the OS disk, Longho
 volumes when the disk data tells them apart; iostat prints no time, so its detail says "during the
 supportconfig collection". `HOST-KERNEL-TAINTED` decodes the taint bit by bit: D, L, M, B or W is a
 warning, the module taints (P, O, E, C, X) and the other bits are information.
-`HOST-MODULES-THIRD-PARTY` (information) lists the loaded modules with `intree: N`, no signer or a
-signer that does not name SUSE. `CLUSTER-OS-IMAGE-SKEW` compares the kernel release and the package
+`HOST-MODULES-THIRD-PARTY` (information) lists the loaded modules that are out of tree (no
+`intree: Y` line in `modinfo`: the kernel prints none for an out-of-tree module, even one signed by
+SUSE), have no signer, or a signer that does not name SUSE. The taint table includes the SUSE bit 31
+(`n`, unsupported module loaded). `CLUSTER-OS-IMAGE-SKEW` compares the kernel release and the package
 versions of the nodes (the OS is an immutable image: install dates are the image build date, shown
 per node, not a patch date): a warning on any difference, information when only the microcode
 differs; `report.json` keeps per host the key versions (kernel, microcode, containerd, rke2), a digest
 of the package list and the packages whose version differs from the other nodes, not the full list.
 `HOST-CPU-VULNERABLE` (information) lists the vulnerabilities reported as `Vulnerable` without any
 recommendation (mitigations are a security and performance trade-off), and `CLUSTER-MITIGATION-SKEW`
-(information) compares the statuses of hosts of the same CPU model. The skew rules pass on a
-single-node cluster and are not evaluable with fewer than two readable nodes.
+(information) compares the statuses of hosts of the same CPU model (hosts without a known model are
+left out, not evaluable when no two hosts share a model). The skew rules pass on a single-node
+cluster and are not evaluable with fewer than two readable nodes.
 
 ## Events and PodDisruptionBudgets
 

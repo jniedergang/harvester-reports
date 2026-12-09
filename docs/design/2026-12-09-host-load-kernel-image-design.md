@@ -112,3 +112,20 @@ Two facts shape the rules:
   `cpu-model/<model>`. A bundle-only host (no node of that name) is not compared.
 - Report: the host side panel keeps its 0.8.0 design (topics in the data block, rendered by the
   script; without scripts the Hosts table and the Cluster tab OS image table are plain HTML).
+- Third-party modules (deviation from the spec, which said `intree: N`): the kernel prints an
+  `intree: Y` line for in-tree modules and no intree line at all for out-of-tree ones, never `N`. A
+  module is therefore out of tree unless `intree: Y` is present; an out-of-tree module signed by SUSE
+  (a KMP) is listed too, which keeps HOST-MODULES-THIRD-PARTY consistent with an O taint.
+- Taint bit 31: SUSE kernels define `TAINT_NO_SUPPORT` as bit 31, letter `n` ("an unsupported kernel
+  module was loaded"), in `patches.suse/add-suse-supported-flag.patch` of SUSE/kernel-source (branch
+  SL-16.0, checked 09/12/2026); it is decoded and graded with the module taints (information).
+- Locales: load averages with a decimal comma are read; `rpm -qa --last` dates are read in the C form
+  and the common `%c` variants (`Thu 06 Aug 2026 01:49:03 AM UTC`, ISO); a date in a localised
+  language gives no image build date, the package map still comes from the queryformat list.
+- The taint section is found by its file path as the last word of the header (`/bin/cat
+  /proc/sys/kernel/tainted` works too). iostat averages each device over the reports after the first
+  in which it appears.
+- CLUSTER-OS-IMAGE-SKEW gives the number of distinct differing packages counted when the hosts are
+  built (`ClusterFacts.packages_differing_total`, before the per-host cap); a report without it says
+  "at least N". CLUSTER-MITIGATION-SKEW leaves out hosts without a known CPU model and is not
+  evaluable when no two hosts share a model.

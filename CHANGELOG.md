@@ -3,8 +3,9 @@
 All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
-follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output format
-changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixes.
+follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI or output changes
+(removed or renamed CSV columns or JSON keys); MINOR for new rules, options, CSV columns appended at
+the end and new JSON keys; PATCH for fixes.
 
 ## [0.11.0] - unreleased
 
@@ -13,15 +14,17 @@ changes (CSV columns, JSON keys), MINOR for new rules or options, PATCH for fixe
 - Host data from the supportconfig of each node: load averages (`uptime`), a CPU snapshot
   (`mpstat -P ALL`: all CPUs and the busiest CPU in softirq and hardware interrupts), a disk I/O
   snapshot (`iostat -x`, the averages since boot skipped, idle devices left out), the kernel taint
-  value and its letters, the loaded modules that are not SUSE in-tree (`modinfo` in `modules.txt`,
-  now read), the CPU vulnerability statuses, and the package list (`rpm.txt`, now read) with the
+  value and its letters (with the SUSE bit 31, `n`, unsupported module), the loaded modules that are
+  not SUSE in-tree (`modinfo` in `modules.txt`, now read: no `intree: Y` line, no signer, or a
+  signer that does not name SUSE), the CPU vulnerability statuses, and the package list (`rpm.txt`, now read) with the
   image build date. Columns of `mpstat` and `iostat` are read by name (old and new sysstat).
 - `HostRecord` fields (additive, `None` when absent): `load_avg`, `load_at`, `cpu_snapshot`,
   `disk_io_snapshot`, `kernel_tainted`, `kernel_taint_flags`, `modules_checked`,
   `third_party_modules`, `cpu_vulnerabilities`, `os_packages` (count, digest and the kernel,
   microcode, containerd and rke2 versions; the full package list is not written to `report.json`),
   `image_build_date`, `packages_differing` and `packages_differing_count` (packages whose version
-  differs from the other nodes, computed when the hosts are built).
+  differs from the other nodes, computed when the hosts are built); `ClusterFacts.packages_differing_total`
+  (distinct differing packages, counted before the per-host lists are capped).
 - Rules `HOST-LOAD-HIGH` (15-minute load per thread, `host_load_per_thread_info` 1.0 and
   `host_load_per_thread_warn` 1.5), `HOST-CPU-SNAPSHOT` (info: iowait, steal, one CPU saturated by
   interrupts), `HOST-DISK-IO-SNAPSHOT` (info: a device above 90 % util with an await above 20 ms),
