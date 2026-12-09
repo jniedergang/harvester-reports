@@ -1,6 +1,6 @@
 # harvester-reports 0.11.0: host load, kernel taint and modules, OS image consistency, CPU mitigations, design
 
-Date: 2026-12-09. Status: proposed (to be approved by the maintainer). Follows the 0.8.0 host analysis
+Date: 2026-12-09. Status: approved 09/12/2026 (scope as written; no per-node patch date, replaced by the image consistency check). Follows the 0.8.0 host analysis
 and the 0.9.0 host data: same in-memory, read-only reading of the supportconfig of each node
 (`sources/nodes.py`), with the capture time and the source file recorded for every value.
 
