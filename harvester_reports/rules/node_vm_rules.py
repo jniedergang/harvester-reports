@@ -82,9 +82,9 @@ def _qemu_oom(vms, cluster, cfg):
                     target = "%s/%s" % (ns, m.group(1))
                 elif pod:
                     target = "pod/" + pod  # the VM was renamed, deleted, or its name truncated in the pod name
-                else:
-                    target = "pod-uid/" + uid  # kept apart: two unknown VMs on one host are two findings
             if not target:
+                # not identified: one finding per host, its pods told apart in the detail (a long-lived
+                # cluster can have hundreds of kills of pods gone since)
                 target = "host/%s" % h.name
             kills[target][(h.name, k.get("pid"), k.get("time"))] = (h.name, k)
     findings = []
@@ -110,14 +110,24 @@ def _qemu_oom(vms, cluster, cfg):
             detail += ". %s older qemu kill(s) on %s were not kept (only the most recent 200 per host are): the " \
                       "count is a lower bound" % (sum(by_host[h].kernel_qemu_oom_dropped for h in dropped),
                                                   ", ".join(dropped))
+        repeat = len(events)
         if target.startswith("host/"):
-            detail += ". The VM could not be identified (no pod uid in the kernel line)"
-        elif target.startswith("pod-uid/"):
-            detail += ". The VM could not be identified: pod %s was not found among the current virt-launcher pods " \
-                      "or the containerd log (the VM restarted in a new pod since)" % target[len("pod-uid/"):]
+            per_pod = defaultdict(int)
+            for _, k in events:
+                per_pod[k.get("pod_uid") or ""] += 1
+            uids = sorted(u for u in per_pod if u)
+            # severity per VM: a pod's kills, or each kill line without a pod uid on its own
+            repeat = max([per_pod[u] for u in uids] + [1])
+            if uids:
+                detail += ". The VM(s) could not be identified: %d pod(s) not found among the current virt-launcher " \
+                          "pods or the containerd log (the VM restarted in a new pod, or was deleted, since): %s" % (
+                              len(uids), ", ".join("%s (%d)" % (u, per_pod[u]) for u in uids[:5])
+                              + (" and %d more" % (len(uids) - 5) if len(uids) > 5 else ""))
+            if per_pod.get(""):
+                detail += ". %d kill line(s) carry no pod uid: their VM could not be identified" % per_pod[""]
         elif target.startswith("pod/"):
             detail += ". The pod's VM is not among the VMs read (deleted, renamed or a truncated name)"
-        severity = "critical" if len(events) >= cfg["vm_qemu_oom_repeat"] else "warning"
+        severity = "critical" if repeat >= cfg["vm_qemu_oom_repeat"] else "warning"
         findings.append(Finding("VM-QEMU-OOM", severity, target, detail))
     # a host whose qemu kills went past their cap is not fully evaluated: never a pass for it
     partial = any(h.kernel_qemu_oom_dropped for h in read)

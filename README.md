@@ -462,7 +462,9 @@ was not read.
   kills (2). A node frozen by memory exhaustion without any OOM killer line gives no finding. qemu kills are
   kept in a list of their own (the 200 most recent per host), so the frequent kills of another process cannot
   push them out; when even that cap dropped qemu kills on a host, the rule is not evaluable there besides its
-  findings. A kill whose pod uid matches no current launcher pod nor sandbox is reported on `pod-uid/<uid>`.
+  findings. Kills whose VM cannot be identified (a pod uid that matches no current launcher pod nor sandbox,
+  or no pod uid) are grouped in one finding per host that lists the pod uids and their kill counts; the
+  critical threshold still applies per pod.
 - `HOST-KERNEL-ERRORS` also reports a filesystem the kernel turned read-only (ext4 remount, btrfs forced
   read-only, XFS shutdown, the device kept as named with the time of its last remount; loop devices, which
   hold the read-only root image, are left out) and read-only file system errors of containerd or the

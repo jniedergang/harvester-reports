@@ -82,16 +82,17 @@ def test_qemu_oom_is_not_evaluable_when_the_cap_dropped_qemu_kills():
     assert counts["na"] == 1 and "12 older qemu kill(s)" in findings[0].detail
 
 
-def test_qemu_oom_unknown_pod_uid_is_kept_in_the_target_and_explained():
+def test_qemu_oom_unknown_pods_are_grouped_per_host_and_told_apart():
     other = "11111111-2222-3333-4444-555555555555"
     host = HostRecord("node-a", kernel_oom_kills=[kill(), kill(pod=other, pid="7"), kill(pod="", pid="9")],
                       launcher_sandboxes={})
-    findings, _ = run("VM-QEMU-OOM", [], facts(hosts=[host]))
-    by = {f.target: f.detail for f in findings}
-    assert sorted(by) == ["host/node-a", "pod-uid/" + other, "pod-uid/" + UID]
-    assert "no pod uid in the kernel line" in by["host/node-a"]
-    assert "not found among the current virt-launcher pods or the containerd log" in by["pod-uid/" + UID]
-    assert "no pod uid" not in by["pod-uid/" + UID]
+    (f,), _ = run("VM-QEMU-OOM", [], facts(hosts=[host]))
+    assert f.target == "host/node-a" and f.severity == "warning"  # one kill per VM: below vm_qemu_oom_repeat
+    assert "2 pod(s) not found among the current virt-launcher pods or the containerd log" in f.detail
+    assert UID in f.detail and other in f.detail and "1 kill line(s) carry no pod uid" in f.detail
+    # two kills of the same unknown pod make it critical
+    host.kernel_oom_kills.append(kill(pid="8", time="2026-11-08T00:00:00Z"))
+    assert run("VM-QEMU-OOM", [], facts(hosts=[host]))[0][0].severity == "critical"
 
 
 def test_host_kernel_errors_says_when_qemu_kills_were_dropped():
