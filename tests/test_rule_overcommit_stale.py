@@ -202,3 +202,11 @@ def test_a_resource_that_cannot_be_compared_makes_the_vm_not_evaluable():
 def test_fix_text_says_stop_and_start_not_migrate():
     fix = RULES[RULE].fix
     assert "stop and start the VM from Harvester" in fix and "live migration keeps the old requests" in fix
+
+
+def test_fix_text_gives_restart_the_soft_reboot_trap_and_the_stopgap():
+    """0.12.0, confirmed in a lab (Harvester 1.8.2, KubeVirt 1.7.4)."""
+    fix = RULES[RULE].fix
+    assert "Restart" in fix and "recreates the VMI" in fix
+    assert "Soft Reboot" in fix and "reboot inside the guest" in fix
+    assert "in-place resize" in fix and "next migration reverts it" in fix

@@ -480,8 +480,11 @@ FLEET_RULES = [
          "overcommit-config, or when a resource with a limit cannot be compared (unless another one differs). With several stale VMs, a fleet line counts them per "
          "implied ratio.",
          "Touch the limits so the Harvester webhook recomputes the requests (for example set the memory again in "
-         "the VM edit page), then stop and start the VM from Harvester. A live migration keeps the old requests "
-         "and a reboot from inside the guest is not enough.",
+         "the VM edit page), then stop and start the VM from Harvester, or use Restart (the KubeVirt restart "
+         "subresource recreates the VMI with the new requests). A live migration keeps the old requests, and so "
+         "do a Soft Reboot and a reboot inside the guest. Stopgap when the VM cannot stop yet: an in-place resize "
+         "of the memory request of the compute container fixes the scheduler accounting at once, but the next "
+         "migration reverts it.",
          True, [HV_OVERCOMMIT, HV_MUTATOR], check_fleet=_overcommit_stale),
     Rule("WIN-VBS-NESTED", "Windows 11 / Server 2025 guest may run VBS nested", "warning",
          "Windows 11 and Windows Server 2025 VMs",
