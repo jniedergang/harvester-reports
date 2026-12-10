@@ -526,6 +526,16 @@ evaluable.
   `examples/config.yaml` and the `DEFAULTS` dictionary in `harvester_reports/config.py` for every
   key.
 
+- `--known-issues FILE` (0.13.0): replaces the built-in known issues table with a YAML file of the
+  same schema (a site table, or a newer copy, with no new release). Each entry ties an upstream issue
+  to version ranges (Harvester, Longhorn, RKE2, kernel) and a condition from a closed vocabulary (a
+  setting, an add-on, an object of a collected kind, a kernel module parameter, the node architecture,
+  a count), and is evaluated like a rule with its `KI-` id: finding when the versions and the condition
+  hold, pass when a known version is outside the range or the condition is known false, `na`
+  otherwise. An invalid entry is skipped and reported (`known_issues_invalid`); the Collection tab and
+  `report.json` (`cluster.known_issues`) name the table used. Schema, conditions and a Quickstart:
+  [docs/known-issues.md](docs/known-issues.md).
+
 ## Multi-cluster report
 
 Audit each cluster into its own directory, then combine the `report.json` files into one report:
@@ -612,6 +622,16 @@ target, and the rule's fix on expanding a row. The Summary severity figures open
 (`#tab=problems&sev=critical`). The Findings tab lists the rules with findings first and collapses
 the rules with nothing found behind "Show rules without findings (N)" (all are shown in print and
 without JavaScript). `findings.csv` uses the same order as the Problems tab.
+
+The **Upgrade** tab (0.13.0), after Summary, is a go / no-go checklist before a Harvester upgrade:
+the rules whose failure stalls a node drain or takes a VM down during the upgrade (non-migratable
+VMs, VMs without a migration target, eviction strategy, PodDisruptionBudgets, N-1 headroom, Longhorn
+redundancy, failed migrations) and the known issues flagged `upgrade_blocker`. Each row has a state,
+**blocker** (a critical finding), **to check** (a warning or info finding), **OK** (passed) or **not
+evaluable** (data missing, never a pass), its counts, a link to the rule and one to the Problems tab
+filtered on it; the verdict above it says No-go, Check first, Not decided or Go. The top line gives
+the current Harvester version and the latest upgrade (state, versions, node states) when the upgrades
+were read. The tab reads the same without JavaScript.
 
 Visual views (0.12.0) sit next to the tables they summarise, each with a table equivalent below it
 ("... as a table"); they are drawn when the report is written (SVG and HTML), so they are present

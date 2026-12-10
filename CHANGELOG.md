@@ -7,6 +7,52 @@ follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI o
 (removed or renamed CSV columns or JSON keys); MINOR for new rules, options, CSV columns appended at
 the end and new JSON keys; PATCH for fixes.
 
+## [0.13.0] - unreleased
+
+**Upgrading: re-apply the read-only role** (`kubectl apply -f examples/rbac-readonly.yaml`, or
+`harvester-reports access create` again). It gains `get, list` on `upgrades.harvesterhci.io`,
+`plans.upgrade.cattle.io`, `machines.cluster.x-k8s.io`, `clusters.cluster.x-k8s.io`,
+`clusters.fleet.cattle.io`, `bundles.fleet.cattle.io`, `customresourcedefinitions.apiextensions.k8s.io`,
+`engines.longhorn.io`, `replicas.longhorn.io`, `volumeattachments.longhorn.io`, `backingimages.longhorn.io`,
+`instancemanagers.longhorn.io`, `orphans.longhorn.io`, `backuptargets.longhorn.io`,
+`networkfilesystems.harvesterhci.io`, `addons.harvesterhci.io`, `pcideviceclaims.devices.harvesterhci.io`,
+`blockdevices.harvesterhci.io`, `resourcequotas`, `helmcharts.helm.cattle.io` and
+`ingressclasses.networking.k8s.io`, and the pods of the system namespaces are now listed too. With the older
+role these kinds are Forbidden in the Collection tab, the checks that need them are `na`, and the rest of the
+audit is unchanged.
+
+### Added
+
+- Upgrade tab, after Summary: a go / no-go verdict per cluster, then one row per rule flagged as an upgrade
+  blocker (blocker, to check, OK, not evaluable) with its counts, a link to the rule and to the Problems tab
+  filtered on it; at the top, the current Harvester version and the latest upgrade (state, versions, node
+  states). Readable without JavaScript. Rules gain an `upgrade_blocker` attribute (also in `report.json`
+  rules); it is set on `VM-NOT-MIGRATABLE`, `VM-MIGRATION-TARGETS`, `EVICTION-STRATEGY-NONE`,
+  `PDB-BLOCKS-DRAIN`, `CLUSTER-N1-HEADROOM`, `LONGHORN-REDUNDANCY` and `MIGRATION-FAILURE-HISTORY`.
+- Known issues as data: a YAML table of upstream issues, each tied to version ranges (Harvester, Longhorn,
+  RKE2, kernel) and a condition from a closed vocabulary, evaluated like a rule (`KI-*` ids, in Findings,
+  Problems and the heatmap). The built-in table ships in the package; `--known-issues FILE` (and
+  `audit(known_issues=...)`) replaces it, an invalid entry is skipped and reported (error code
+  `known_issues_invalid`). The table used is shown in the Collection tab and recorded in `report.json`
+  (`cluster.known_issues`). Schema: `docs/known-issues.md`. Three seed entries:
+  `KI-CVE-2025-1974-INGRESS-NGINX`, `KI-LH-PROXY-BACKING-IMAGE`, `KI-KVM-NESTED-ENABLED`.
+- The new kinds above, read in bundle and live modes as optional kinds and trimmed when read to the fields
+  the rules use; `report.json` keeps their counts only (`cluster.kinds_count`), shown in the Collection tab.
+- `cluster.upgrade` in `report.json`: the latest Harvester upgrade (name, version, previous version, state,
+  in progress, node states counted), `null` when the upgrades were not read.
+- `cluster.ssl_certificate`: whether the `ssl-certificates` setting holds a certificate and its expiry date
+  (read by a small standard library DER reader; never the certificate or its key).
+- Host data from the bundle (additive `HostRecord` fields): OEM kernel arguments and interface name pins,
+  management interfaces and links (MAC, master), PID 1 resident memory, mount count, loaded kernel modules
+  and module parameters.
+
+### Changed
+
+- Warning events in `report.json` are aggregated per namespace, kind, reason and object (count, first and
+  last times), capped to the 1000 most recent entries, with `warning_events_total` and
+  `warning_events_dropped`; the rules still see every event during an audit. A cold-boot bundle wrote
+  2.7 MB of events before.
+
 ## [0.12.0] - 2026-12-10
 
 **Upgrading: re-apply the read-only role** (`kubectl apply -f examples/rbac-readonly.yaml`, or
