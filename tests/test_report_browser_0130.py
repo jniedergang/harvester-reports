@@ -68,7 +68,8 @@ def test_the_state_help_shows_on_focus(browser, demo_url):
 def test_without_javascript_the_upgrade_checklist_is_readable(browser, demo_url):
     ctx, p = _open(browser, demo_url, js=False)
     assert p.locator("#p-upgrade .badge.nogo").is_visible()
-    assert p.locator("#p-upgrade tbody tr").count() == 7
+    blockers = [r for r in demo_result().rules if r.get("upgrade_blocker")]
+    assert p.locator("#p-upgrade tbody tr").count() == len(blockers) >= 7  # one row per upgrade blocker
     ctx.close()
 
 
