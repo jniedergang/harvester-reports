@@ -109,7 +109,7 @@ def _drivers_panel(html):
 def test_drivers_tab_shows_signatures_with_a_legend():
     html = render_html(audit(bundle=FIXTURE, cluster_name="demo", drivers_csv=DRIVERS_FIXTURE))
     panel = _drivers_panel(html)
-    assert "<th>signature</th>" in panel
+    assert re.search(r"<th(?: [^>]*)?>signature</th>", panel)
     assert "<td>vendor:SUSE LLC</td>" in panel
     assert re.search(r"whql \d+, attestation \d+", panel)
     assert "class='legend'" in panel and "WHQL" in panel and "attestation" in panel
