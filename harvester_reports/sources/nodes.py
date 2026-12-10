@@ -8,6 +8,7 @@ files the host rules need are kept, and only their needed sections are parsed (l
 never read: OEM files are reduced to their name and the categories of what they configure.
 """
 import bisect
+import collections
 import calendar
 import datetime
 import io
@@ -840,6 +841,12 @@ EVENTS = (
     ("io_error", (b"I/O error", b"critical medium error")),
     ("clocksource_unstable", (b"Marking clocksource",)),
 )
+# 0.12.0 event timeline: per host and kind, the time of each event is kept, at most EVENT_TIMES_MAX
+# (the most recent), besides the counts. Kernel error kinds of the timeline (the host rule's
+# KERNEL_ERROR_KINDS: hardware errors, lockups, hung tasks, RCU stalls and OOM kills).
+EVENT_TIMES_MAX = 500
+TIMED_KERNEL_KINDS = ("mce_uncorrected", "mce", "hard_lockup", "soft_lockup", "hung_task", "rcu_stall", "oom_kill",
+                      "cgroup_oom_kill")
 CLOCKSOURCE_RE = re.compile(r"clocksource: Switched to clocksource (\S+)")
 SWITCHED = b"Switched to clocksource"
 KERNEL_CHUNK = 8 * 1024 * 1024
@@ -971,6 +978,8 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
     window: List[str] = []
     clocksource = None
     scan = _LineScan(stamp)
+    times: collections.deque = collections.deque(maxlen=EVENT_TIMES_MAX)
+    timed = [needle for kind, needles in EVENTS if kind in TIMED_KERNEL_KINDS for needle in needles]
     for src in (source,) + more_sources:
         first_block, last_line = True, b""
         for block, end in _chunks(src):
@@ -983,6 +992,13 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
                 first_block = False
             last_line = _last_line(block, end) or last_line
             scan.scan(block, end)
+            starts = set()
+            for needle in timed:
+                starts.update(_walk_back(block, end, needle, EVENT_TIMES_MAX))
+            for start in sorted(starts)[-EVENT_TIMES_MAX:]:
+                ts = stamp(_line(block, start).decode("utf-8", "replace"))
+                if ts:
+                    times.append(ts)
             for kind, needles in EVENTS:
                 for needle in needles:
                     n = block.count(needle, 0, end)
@@ -1011,7 +1027,8 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
         if ts:
             window.append(ts)
     out = {"kernel_events": events, "kernel_log_window": [min(window), max(window)] if window else ["", ""],
-           "kernel_link_flaps": scan.flaps, "kernel_nic_firmware": scan.firmware_counts()}
+           "kernel_link_flaps": scan.flaps, "kernel_nic_firmware": scan.firmware_counts(),
+           "kernel_link_times": scan.link_times(), "kernel_event_times": sorted(times)}
     if clocksource:
         out["clocksource"] = clocksource
     return out
@@ -1114,6 +1131,16 @@ def _walk(block: bytes, end: int, needle: bytes, limit: int = 1000000):
         i = block.find(needle, stop, end)
 
 
+def _walk_back(block: bytes, end: int, needle: bytes, limit: int):
+    """Start offsets of the last lines of block[:end] containing needle, at most limit, last first."""
+    i, n = block.rfind(needle, 0, end), 0
+    while i >= 0 and n < limit:
+        start = block.rfind(b"\n", 0, i) + 1
+        yield start
+        n += 1
+        i = block.rfind(needle, 0, start)
+
+
 def _line(block: bytes, start: int) -> bytes:
     stop = block.find(b"\n", start)
     return block[start:stop if stop >= 0 else len(block)]
@@ -1127,6 +1154,7 @@ class _LineScan:
         self.stamp = stamp
         self.driver_flaps: Dict[str, dict] = {}  # link down lines of the NIC drivers
         self.bond_flaps: Dict[str, dict] = {}  # link down lines of bonding for its slaves
+        self.times: Dict[int, Dict[str, collections.deque]] = {id(self.driver_flaps): {}, id(self.bond_flaps): {}}
         self.firmware: Dict[str, Dict[str, set]] = {}
         self.booting = False  # the previous block held a boot: its probe lines may continue here
 
@@ -1153,6 +1181,8 @@ class _LineScan:
                     if ts:
                         ev["first"] = ts if not ev["first"] or ts < ev["first"] else ev["first"]
                         ev["last"] = max(ev["last"], ts)
+                        per = self.times[id(flaps)]
+                        per.setdefault(iface, collections.deque(maxlen=EVENT_TIMES_MAX)).append(ts)
         # NIC probe lines follow a kernel start: blocks without one (and not right after one) are
         # skipped. A log spanning several boots keeps the firmware of the last one only (a card
         # updated in between would otherwise show both versions).
@@ -1181,6 +1211,18 @@ class _LineScan:
     def flaps(self) -> Dict[str, dict]:
         """Link downs per interface: the driver's or bonding's count, whichever is larger."""
         return merge_link_flaps(self.driver_flaps, self.bond_flaps)
+
+    def link_times(self) -> Dict[str, List[str]]:
+        """Link down times per interface, of the source (driver or bonding) the flap count is taken from."""
+        out = {}
+        for iface in self.flaps:
+            driver, bond = self.driver_flaps.get(iface), self.bond_flaps.get(iface)
+            source = self.bond_flaps if driver is None or (bond is not None and bond["downs"] > driver["downs"]) \
+                else self.driver_flaps
+            got = self.times[id(source)].get(iface)
+            if got:
+                out[iface] = sorted(got)
+        return out
 
     def firmware_counts(self) -> Dict[str, Dict[str, int]]:
         return {drv: {fw: len(devs) for fw, devs in per.items()} for drv, per in self.firmware.items() if per}
@@ -1213,6 +1255,24 @@ def merge_link_flaps(*sources: Optional[Dict[str, dict]]) -> Optional[Dict[str, 
     return out
 
 
+def event_times(journal_times: Optional[dict], journal_links: Optional[dict], journal_flaps: Optional[dict],
+                kernel_times: Optional[List[str]], kernel_links: Optional[dict],
+                kernel_flaps: Optional[dict]) -> Optional[Dict[str, List[str]]]:
+    """{"storage", "link", "kernel"}: sorted event times, the most recent EVENT_TIMES_MAX of each kind.
+    Link downs per interface follow merge_link_flaps (the kernel log only where it has more downs);
+    None when neither the journal nor the kernel log was read."""
+    if journal_times is None and kernel_times is None:
+        return None
+    links: Dict[str, List[str]] = dict(journal_links or {})
+    for iface, got in (kernel_links or {}).items():
+        jd = (journal_flaps or {}).get(iface, {}).get("downs", -1)
+        if (kernel_flaps or {}).get(iface, {}).get("downs", 0) > jd:
+            links[iface] = got
+    flat = sorted(ts for got in links.values() for ts in got)
+    return {"storage": list((journal_times or {}).get("storage", []))[-EVENT_TIMES_MAX:],
+            "link": flat[-EVENT_TIMES_MAX:], "kernel": list(kernel_times or [])[-EVENT_TIMES_MAX:]}
+
+
 def last_boot_firmware(*sources: Optional[Dict[str, Dict[str, int]]]) -> Optional[Dict[str, Dict[str, int]]]:
     """NIC firmware of the last boot: the first source, most recent first (boot.txt, journal, kernel
     log), that holds probe lines; {} when none does, None when no source was read."""
@@ -1226,6 +1286,11 @@ def _first_match(regexes, text: str) -> Optional[str]:
     return next((m.group(1) for m in (r.search(text) for r in regexes) if m), None)
 
 
+# storage failures shown on the timeline (not the kubelet, boot or reinstated context lines)
+TIMED_STORAGE_KINDS = ("path_down", "all_paths_down", "queue_if_no_path", "iscsi_conn_error", "iscsi_login_rejected",
+                       "iscsi_recovery_timeout")
+
+
 class _StorageEvents:
     """Storage path, iSCSI and kubelet pressure events of journal lines, read in time order."""
 
@@ -1234,6 +1299,7 @@ class _StorageEvents:
         self.down: set = set()  # paths down now
         self.devices: set = set()  # paths with a down episode
         self.conn_last: Dict[str, int] = {}  # iSCSI connection -> time of its last error (epoch)
+        self.times: collections.deque = collections.deque(maxlen=EVENT_TIMES_MAX)  # failures of the timeline
 
     def _event(self, kind: str, ts: Optional[str], new: bool) -> None:
         ev = self.kinds.setdefault(kind, {"count": 0, "lines": 0, "first": "", "last": "", "days": {}})
@@ -1244,6 +1310,8 @@ class _StorageEvents:
             return
         ev["count"] += 1
         if ts:
+            if kind in TIMED_STORAGE_KINDS:
+                self.times.append(ts)
             ev["first"] = ts if not ev["first"] or ts < ev["first"] else ev["first"]
             ev["days"][ts[:10]] = ev["days"].get(ts[:10], 0) + 1
 
@@ -1309,7 +1377,8 @@ def parse_journal(blocks, capture: Optional[str] = None) -> dict:
         scan.scan(block, end)
     return {"storage_events": {"kinds": storage.kinds, "window": [first, last], "path_devices": len(storage.devices),
                                "paths_down_at_end": len(storage.down)},
-            "journal_link_flaps": scan.flaps, "journal_nic_firmware": scan.firmware_counts()}
+            "journal_link_flaps": scan.flaps, "journal_nic_firmware": scan.firmware_counts(),
+            "journal_link_times": scan.link_times(), "journal_event_times": {"storage": sorted(storage.times)}}
 
 
 def parse_boot(blocks) -> dict:
@@ -2055,12 +2124,20 @@ def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]
                 facts["bundle_parts"].append("kernel log")
         except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
             facts.pop("kernel_events", None)
-            facts.pop("kernel_link_flaps", None)
+            for key in ("kernel_link_flaps", "kernel_link_times", "kernel_event_times"):
+                facts.pop(key, None)
             err("host_files_unreadable", "kernel log: %s" % exc)
         except Exception as exc:  # a parser bug or an unexpected layout: the other host data is kept
             facts.pop("kernel_events", None)
-            facts.pop("kernel_link_flaps", None)
+            for key in ("kernel_link_flaps", "kernel_link_times", "kernel_event_times"):
+                facts.pop(key, None)
             err("host_files_unreadable", "kernel log parser failed: %s" % _exc_text(exc))
+    # event times of the timeline: link downs per interface from the source the flap count is taken from
+    journal_flaps, kernel_flaps = facts.get("journal_link_flaps"), facts.get("kernel_link_flaps")
+    times = event_times(facts.pop("journal_event_times", None), facts.pop("journal_link_times", None), journal_flaps,
+                        facts.pop("kernel_event_times", None), facts.pop("kernel_link_times", None), kernel_flaps)
+    if times is not None:
+        facts["event_times"] = times
     # link flaps: journal and kernel log overlap, merged per interface; NIC firmware: the last boot
     flaps = merge_link_flaps(facts.pop("journal_link_flaps", None), facts.pop("kernel_link_flaps", None))
     if flaps is not None:

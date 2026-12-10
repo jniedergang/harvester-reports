@@ -22,7 +22,7 @@ BUNDLE_FIELDS = ("cpu_model", "cpu_flags", "sockets", "cores_per_socket", "threa
                  "harvester_version", "storage_events", "link_flaps", "nic_firmware", "filesystems", "smart_disks",
                  "smart_unreadable", "smart_san", "smart_logical", "stuck_processes", "load_avg", "load_at",
                  "cpu_snapshot", "disk_io_snapshot", "kernel_tainted", "kernel_taint_flags", "modules_checked",
-                 "third_party_modules", "cpu_vulnerabilities", "image_build_date")
+                 "third_party_modules", "cpu_vulnerabilities", "image_build_date", "event_times")
 NO_BUNDLE = "no support bundle given (host files come from a bundle: Harvester UI, Support page)"
 NOT_IN_BUNDLE = "this node was not collected in the support bundle"
 NO_NODE = ("no node of this name in %s (removed or renamed since the capture?): host files shown, "

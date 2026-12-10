@@ -298,6 +298,10 @@ class HostRecord:
     os_packages: Optional[dict] = None
     image_build_date: str = ""  # newest install date of rpm -qa --last (build host time)
     packages_differing: Optional[List[dict]] = None
+    # 0.12.0 event timeline: {"storage", "link", "kernel"} -> sorted ISO UTC times of the journal's
+    # storage path and iSCSI failures, link downs (journal or kernel log) and kernel errors and OOM
+    # kills (kernel log), the most recent 500 of each kind; None when no journal or kernel log was read
+    event_times: Optional[Dict[str, List[str]]] = None
     packages_differing_count: Optional[int] = None
     bundle_sections: Dict[str, bool] = field(default_factory=dict)
     data_sources: Dict[str, List[str]] = field(default_factory=dict)
