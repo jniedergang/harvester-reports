@@ -868,7 +868,6 @@ needs a guest or VM restart.
 | `LONGHORN-ORPHAN-INSTANCE` | Orphaned Longhorn engine or replica process | warning | [link](https://github.com/longhorn/longhorn/issues/6764) |
 | `LONGHORN-REBUILD-STALLED` | Longhorn replica rebuild stalled | warning | [link](https://github.com/longhorn/longhorn/issues/13914) |
 | `LONGHORN-REDUNDANCY` | Longhorn volume or setting with weak redundancy | warning | [link](https://longhorn.io/docs/latest/references/settings/) |
-| `LONGHORN-REDUNDANCY` | Longhorn volume or setting with weak redundancy | warning | [link](https://longhorn.io/docs/latest/references/settings/) |
 | `LONGHORN-SHAREMANAGER-UNHEALTHY` | RWX export wanted but not served | warning | [link](https://github.com/harvester/harvester/issues/12081) |
 | `LONGHORN-STALE-ATTACHMENT-TICKET` | Manual Longhorn attachment on another node than the VM | warning | [link](https://github.com/harvester/harvester/issues/6264) |
 | `LONGHORN-STORAGE-NETWORK-NOT-APPLIED` | Storage network setting not applied | warning | [link](https://longhorn.io/docs/1.10.0/advanced-resources/deploy/storage-network/) |

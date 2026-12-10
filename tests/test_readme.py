@@ -33,7 +33,10 @@ def test_readme_rule_table_matches_all_rules():
     assert rows, "no rule rows found in the README table"
     from harvester_reports.known_issues import builtin_rules
     rules = {r.id: r for r in all_rules() + builtin_rules()}  # 0.13.0: the built-in known issues too
-    assert {row[0] for row in rows} == set(rules)
+    ids = [row[0] for row in rows]
+    assert len(ids) == len(set(ids)), "rule listed twice in the README table: %s" % sorted(
+        {i for i in ids if ids.count(i) > 1})
+    assert set(ids) == set(rules)
     for rule_id, title, severity in rows:
         rule = rules[rule_id]
         assert title == rule.title, "README title for %s does not match the rule" % rule_id
