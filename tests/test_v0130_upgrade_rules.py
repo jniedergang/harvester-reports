@@ -108,14 +108,80 @@ def test_large_cluster_gets_time_per_node():
     assert run("UPGRADE-STALLED", facts(HarvesterUpgrade=[u]))[1]["finding"] == 1
 
 
-def test_paused_nodes_are_not_counted_as_stalled():
-    nodes = {"a": {"state": "Succeeded"}, "b": {"state": "Node-upgrade paused", "reason": "AdministrativelyPaused"}}
-    (f,), _ = run("UPGRADE-STALLED", facts(HarvesterUpgrade=[upgrade(nodes=nodes)]))
-    assert f.severity == "warning" and "paused by the administrator" in f.detail and "not done" not in f.detail
-    # a paused node next to a really stuck one stays critical
+PAUSED = {"state": "Node-upgrade paused", "reason": "AdministrativelyPaused"}
+PAUSE_KEY = "harvesterhci.io/node-upgrade-pause-map"
+
+
+def paused_upgrade(nodes, changed=None, **kw):
+    """An upgrade with a node pause map, written by kubectl patch at `changed` (managedFields)."""
+    u = upgrade(nodes=nodes, **kw)
+    u["metadata"]["annotations"] = {PAUSE_KEY: '{"b": "pause", "a": "unpause"}'}
+    if changed:
+        u["metadata"]["managedFields"] = [
+            {"manager": "kubectl-annotate", "operation": "Update", "time": "2026-12-01T00:10:00Z",
+             "fieldsV1": {"f:metadata": {"f:annotations": {"f:other": {}}}}},
+            {"manager": "kubectl-patch", "operation": "Update", "time": changed,
+             "fieldsV1": {"f:metadata": {"f:annotations": {"f:" + PAUSE_KEY: {}}}}}]
+    return u
+
+
+def test_paused_only_upgrade_is_critical_and_names_the_pause_age():
+    nodes = {"a": {"state": "Succeeded"}, "b": dict(PAUSED)}
+    (f,), _ = run("UPGRADE-STALLED", facts(HarvesterUpgrade=[paused_upgrade(nodes, changed="2026-12-03T08:00:00Z")]))
+    assert f.severity == "critical" and "not done" not in f.detail
+    assert "paused" in f.detail and "b" in f.detail and "4 days" in f.detail and "2026-12-03 08:00" in f.detail
+
+
+def test_paused_upgrade_is_critical_whatever_the_age_and_without_timestamp():
+    nodes = {"a": {"state": "Succeeded"}, "b": dict(PAUSED)}
+    # paused one hour ago, the upgrade moved 1 hour ago: still critical (a pause during an upgrade is abnormal)
+    (f,), _ = run("UPGRADE-STALLED", facts(HarvesterUpgrade=[paused_upgrade(nodes, changed=RECENT, updated=RECENT)]))
+    assert f.severity == "critical" and "1 hours" in f.detail
+    # no pause timestamp (live mode drops managedFields): the age is unknown, still critical
+    (f,), _ = run("UPGRADE-STALLED", facts(HarvesterUpgrade=[paused_upgrade(nodes, updated=RECENT)]))
+    assert f.severity == "critical" and "pause age unknown" in f.detail
+    # a paused node next to a really stuck one: critical, both named
     nodes["c"] = {"state": "Post-draining"}
-    (f,), _ = run("UPGRADE-STALLED", facts(HarvesterUpgrade=[upgrade(nodes=nodes)]))
-    assert f.severity == "critical" and "c (Post-draining)" in f.detail
+    (f,), _ = run("UPGRADE-STALLED", facts(HarvesterUpgrade=[paused_upgrade(nodes)]))
+    assert f.severity == "critical" and "c (Post-draining)" in f.detail and "b" in f.detail
+
+
+def test_paused_upgrade_without_any_other_timestamp_is_still_critical():
+    u = paused_upgrade({"b": dict(PAUSED)}, updated=None)
+    u["metadata"]["creationTimestamp"] = ""
+    (f,), c = run("UPGRADE-STALLED", facts(HarvesterUpgrade=[u]))
+    assert f.severity == "critical" and c["finding"] == 1
+
+
+def _plan(name, conditions, applying=()):
+    plan = obj("UpgradePlan")
+    plan["metadata"]["name"] = name
+    plan["metadata"]["namespace"] = "cattle-system"
+    plan["metadata"]["labels"] = {"harvesterhci.io/upgrade": "hvst-upgrade-x"}
+    plan["status"]["conditions"] = conditions
+    plan["status"]["applying"] = list(applying)
+    return plan
+
+
+def test_progressing_multi_node_upgrade_uses_the_per_node_allowance_for_plans():
+    # 8 nodes, 7 h in, 3 done, one draining: per-node budget 16 h. The prepare plan resolved at the start and
+    # has no Complete condition (older system-upgrade-controller) and applies to no node any more.
+    nodes = {"n%d" % i: {"state": "Succeeded" if i < 3 else ("Pre-draining" if i == 3 else "")} for i in range(8)}
+    u = upgrade(nodes=nodes, updated="2026-12-07T03:00:00Z")
+    u["metadata"]["creationTimestamp"] = "2026-12-07T01:00:00Z"
+    p = _plan("hvst-upgrade-x-prepare", [{"type": "LatestResolved", "status": "True",
+                                          "lastUpdateTime": "2026-12-07T01:05:00Z"}])
+    assert run("UPGRADE-STALLED", facts(HarvesterUpgrade=[u], UpgradePlan=[p])) == ([], {"pass": 1, "finding": 0, "na": 0})
+    # an incomplete plan with a Complete condition, 7 h old, is within the 16 h per-node allowance too
+    p2 = _plan("hvst-upgrade-x-node", [{"type": "Complete", "status": "False",
+                                        "lastUpdateTime": "2026-12-07T01:00:00Z"}], applying=["n3"])
+    assert run("UPGRADE-STALLED", facts(HarvesterUpgrade=[u], UpgradePlan=[p2]))[0] == []
+    # a plan without a Complete condition still applying to a node, beyond the allowance, is stuck
+    u_old = upgrade(nodes=nodes, updated="2026-12-06T13:00:00Z")
+    p3 = _plan("hvst-upgrade-x-node", [{"type": "LatestResolved", "status": "True",
+                                        "lastUpdateTime": "2026-12-06T13:00:00Z"}], applying=["n3"])
+    (f,), _ = run("UPGRADE-STALLED", facts(HarvesterUpgrade=[u_old], UpgradePlan=[p3]))
+    assert "hvst-upgrade-x-node" in f.detail
 
 
 def test_plan_without_progress_is_reported():

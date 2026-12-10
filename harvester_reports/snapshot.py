@@ -140,14 +140,31 @@ def _pick(src: dict, keys) -> dict:
     return {k: src[k] for k in keys if k in src}
 
 
+PAUSE_MAP = "harvesterhci.io/node-upgrade-pause-map"
+
+
+def _pause_map_changed(o: dict) -> str:
+    """The time of the last write of the node pause map annotation, from metadata.managedFields (the
+    entries that own that annotation), "" when unknown (live reads drop managedFields)."""
+    times = []
+    for entry in _l(_d(o.get("metadata")).get("managedFields")):
+        fields = _d(_d(_d(entry).get("fieldsV1")).get("f:metadata")).get("f:annotations")
+        if isinstance(fields, dict) and "f:" + PAUSE_MAP in fields:
+            times.append(_s(entry.get("time")))
+    return max(times) if times else ""
+
+
 def slim_upgrade(o: dict) -> dict:
-    """upgrades.harvesterhci.io: labels latestUpgrade, upgradeState, upgradeCleanup; spec.version;
-    status conditions (with lastUpdateTime), per-node state, previous version."""
+    """upgrades.harvesterhci.io: labels latestUpgrade, upgradeState, upgradeCleanup; the node pause map
+    annotation and the time it was last written (pauseMapChanged); spec.version; status conditions (with
+    lastUpdateTime), per-node state, previous version."""
     st = _d(o.get("status"))
     nodes = {str(n): {"state": _s(_d(v).get("state")), "reason": _s(_d(v).get("reason")),
                       "message": _s(_d(v).get("message"))} for n, v in list(_d(st.get("nodeStatuses")).items())[:500]}
-    return {"metadata": _meta(o, labels=("harvesterhci.io/latestUpgrade", "harvesterhci.io/upgradeState",
-                                         "harvesterhci.io/upgradeCleanup"), created=True),
+    meta = _meta(o, labels=("harvesterhci.io/latestUpgrade", "harvesterhci.io/upgradeState",
+                            "harvesterhci.io/upgradeCleanup"), annotations=(PAUSE_MAP,), created=True)
+    meta["pauseMapChanged"] = _pause_map_changed(o)
+    return {"metadata": meta,
             "spec": {"version": _s(_d(o.get("spec")).get("version"))},
             "status": {"conditions": _conditions_updated(st.get("conditions")), "nodeStatuses": nodes,
                        "previousVersion": _s(st.get("previousVersion"))}}

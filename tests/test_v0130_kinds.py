@@ -157,3 +157,24 @@ def test_the_collection_tab_lists_the_new_kinds_with_their_counts(tmp_path):
     html = render_html(audit(bundle=extended_bundle(tmp_path), cluster_name="demo"))
     assert "<td>LonghornReplica</td><td><code>replicas.longhorn.io</code></td><td><span class='st read'>read</span></td>" \
            "<td>2 objects</td>" in html
+
+
+def test_upgrade_keeps_the_pause_map_and_its_last_write_time_from_managed_fields(tmp_path):
+    import copy
+    key = "harvesterhci.io/node-upgrade-pause-map"
+    u = copy.deepcopy(HEALTHY["HarvesterUpgrade"][1][0])
+    u["metadata"]["annotations"] = {key: '{"node-b": "pause"}', "other": "x"}
+    u["metadata"]["managedFields"] = [
+        {"manager": "kubectl-annotate", "operation": "Update", "time": "2026-10-21T15:45:52Z",
+         "fieldsV1": {"f:metadata": {"f:annotations": {"f:" + key: {}}}}},
+        {"manager": "kubectl-patch", "operation": "Update", "time": "2026-12-02T18:14:30Z",
+         "fieldsV1": {"f:metadata": {"f:annotations": {"f:" + key: {}}}}},
+        {"manager": "harvester", "operation": "Update", "time": "2026-12-02T21:18:13Z",
+         "fieldsV1": {"f:status": {"f:nodeStatuses": {}}}}]
+    for json_style in (False, True):
+        root = extended_bundle(tmp_path / str(json_style))
+        write_kind(root, "HarvesterUpgrade", [u], json_style=json_style)
+        got = load_bundle(root, host_files=False).objects["HarvesterUpgrade"][0]["metadata"]
+        assert got["annotations"] == {key: '{"node-b": "pause"}'}
+        assert got["pauseMapChanged"] == "2026-12-02T18:14:30Z"
+        assert "managedFields" not in got

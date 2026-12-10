@@ -87,6 +87,22 @@ def harvester_version(cluster):
 
 # --- UPGRADE-STALLED ----------------------------------------------------------------------------
 
+def _paused_nodes(u):
+    """Nodes of the upgrade held by an administrative pause, sorted."""
+    nodes = u["status"].get("nodeStatuses") or {}
+    return sorted(n for n, s in nodes.items() if s.get("state") != NODE_DONE
+                  and (s.get("state") == NODE_PAUSED or s.get("reason") == "AdministrativelyPaused"))
+
+
+def _plan_incomplete(p) -> bool:
+    """A plan with a Complete condition is judged by it; one without (older system-upgrade-controller) by
+    the nodes it still applies to."""
+    complete = _cond(p, "Complete")
+    if complete is not None:
+        return complete.get("status") != "True"
+    return bool(p["status"].get("applying"))
+
+
 def _upgrade_stalled(vms, cluster, cfg):
     items, u = _latest_upgrade(cluster)
     if items is None:
@@ -100,10 +116,11 @@ def _upgrade_stalled(vms, cluster, cfg):
     created = parse_time(u["metadata"].get("creationTimestamp"))
     if created:
         times.append(created)
-    if not times:
+    paused = _paused_nodes(u)
+    if not times and not paused:
         return [], counts(n=1)
     ref = reference_time(cluster)
-    last = max(times)
+    last = max(times) if times else None
     base = datetime.timedelta(hours=cfg["upgrade_stall_hours"])
     nodes = u["status"].get("nodeStatuses") or {}
     phase = _state(u) or "unknown"
@@ -113,31 +130,38 @@ def _upgrade_stalled(vms, cluster, cfg):
         limit = max(base, datetime.timedelta(hours=cfg["upgrade_stall_hours_per_node"] * max(1, len(nodes))))
     stuck_plans = []
     for p in plans:
-        if (_cond(p, "Complete") or {}).get("status") == "True":
+        if not _plan_incomplete(p):
             continue
         pt = _cond_times(p) or ([created] if created else [])
-        if pt and ref - max(pt) > base:
+        if pt and ref - max(pt) > limit:
             stuck_plans.append(p["metadata"].get("name", ""))
-    if ref - last <= limit and not stuck_plans:
+    stalled = last is not None and ref - last > limit
+    # a pause during an upgrade is abnormal (maintainer decision): critical whatever its age
+    if not stalled and not stuck_plans and not paused:
         return [], counts(p=1)
     pending = {n: s for n, s in nodes.items() if s.get("state") != NODE_DONE}
-    paused = sorted(n for n, s in pending.items()
-                    if s.get("state") == NODE_PAUSED or s.get("reason") == "AdministrativelyPaused")
     active = sorted(n for n in pending if n not in paused)
-    parts = ["upgrade %s to %s in phase %s, no progress for %s (last change %s)" % (
-        name, u["spec"].get("version") or "?", phase, _age(ref - last), last.strftime("%Y-%m-%d %H:%M"))]
-    if active:
+    if stalled:
+        head = "no progress for %s (last change %s)" % (_age(ref - last), last.strftime("%Y-%m-%d %H:%M"))
+    elif last is not None:
+        head = "last change %s ago" % _age(ref - last)
+    else:
+        head = "no timestamp on the upgrade"
+    parts = ["upgrade %s to %s in phase %s, %s" % (name, u["spec"].get("version") or "?", phase, head)]
+    if paused:
+        changed = parse_time(u["metadata"].get("pauseMapChanged"))
+        age = "paused for at least %s (node pause map last changed %s)" % (
+            _age(ref - changed), changed.strftime("%Y-%m-%d %H:%M")) if changed else "pause age unknown"
+        parts.append("held by node(s) paused by the administrator: %s, %s; the upgrade cannot finish until they "
+                     "are unpaused" % (_names(paused), age))
+    if active and (stalled or stuck_plans):
         parts.append("nodes not done: %s" % _names("%s (%s)" % (n, pending[n].get("state") or "no state")
                                                   for n in active))
-    if paused:
-        parts.append("paused by the administrator, not counted as stalled: %s" % _names(paused))
     if stuck_plans:
         parts.append("upgrade plans not complete: %s" % _names(stuck_plans))
     if nodes and not pending:
         parts.append("every node reports Succeeded but the upgrade did not complete")
-    # only paused nodes left: the upgrade waits on an intentional pause, not on a fault
-    severity = "warning" if paused and not active and not stuck_plans else "critical"
-    return [Finding("UPGRADE-STALLED", severity, "upgrade/" + name, "; ".join(parts))], counts(f=1)
+    return [Finding("UPGRADE-STALLED", "critical", "upgrade/" + name, "; ".join(parts))], counts(f=1)
 
 
 # --- CLUSTER-RECONCILE-PAUSED -------------------------------------------------------------------
@@ -496,9 +520,13 @@ UPGRADE_RULES = [
     Rule("UPGRADE-STALLED", "Harvester upgrade stalled", "critical", "cluster",
          "The latest Harvester upgrade is neither Succeeded nor Failed and nothing moved for longer than "
          "upgrade_stall_hours (upgrade_stall_hours_per_node per node while the nodes are upgraded): no "
-         "condition, node or upgrade plan change. Nodes paused by the administrator are not counted as "
-         "stalled; when they are all that is left the finding is a warning. A stall usually comes from a "
-         "paused local cluster, expired certificates, a VM that cannot move or an image pull.",
+         "condition, node or upgrade plan change. An upgrade plan without a Complete condition (older "
+         "system-upgrade-controller) is judged by the nodes it still applies to. An upgrade in progress held "
+         "by nodes paused by the administrator (Node-upgrade paused) is critical whatever the pause age: the "
+         "upgrade cannot finish while they are paused; the finding names them and how long they have been "
+         "paused at least (the last write of the node pause map, from the managed fields of a bundle; unknown "
+         "in live mode). A stall usually comes from a paused local cluster, expired certificates, a VM that "
+         "cannot move or an image pull.",
          "Read the upgrade log and the nodes not done; check CLUSTER-RECONCILE-PAUSED, CERT-EXPIRY, "
          "MANAGEDCHART-NOT-READY and the drain blockers, fix the cause, or resume the paused nodes.",
          False, [HV_UPGRADE, GH + "pull/9512", GH + "issues/8240", GH + "issues/8203", GH + "issues/3863"],

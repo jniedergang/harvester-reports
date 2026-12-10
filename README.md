@@ -557,9 +557,12 @@ capture time of the data.
 - `UPGRADE-STALLED`: the latest `upgrades.harvesterhci.io` is neither Succeeded nor Failed and no
   condition of it or of its upgrade plans changed for `upgrade_stall_hours` (6); while the nodes are
   upgraded one by one, `upgrade_stall_hours_per_node` (2) per node if that is longer. The finding
-  names the phase, the nodes not done and the plans not complete. Nodes paused by the administrator
-  (`Node-upgrade paused`) are not counted as stalled: when only they are left, the finding is a
-  warning.
+  names the phase, the nodes not done and the plans not complete (a plan without a `Complete`
+  condition is judged by its `applying` list). An upgrade in progress held by nodes paused by the
+  administrator (`Node-upgrade paused`) is critical whatever the pause age, even when only paused
+  nodes are left: the finding names them and how long they have been paused at least, from the last
+  write of the `harvesterhci.io/node-upgrade-pause-map` annotation in the bundle's managed fields
+  ("pause age unknown" when absent, as in live mode).
 - `CLUSTER-RECONCILE-PAUSED`: `spec.paused` on `clusters.cluster.x-k8s.io/local` or
   `clusters.fleet.cattle.io/local` in `fleet-local` (the official CAPI-Cluster-Pause pre-check);
   critical during an upgrade.

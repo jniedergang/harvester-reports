@@ -54,8 +54,11 @@ audit is unchanged.
   (README "Upgrade readiness rules").
 - Thresholds `upgrade_stall_hours`, `upgrade_stall_hours_per_node`, `cert_expiry_warn_days` and
   `upgrade_cleanup_grace_hours`.
+- `UPGRADE-STALLED` is critical when an upgrade in progress is held by nodes paused by the administrator,
+  whatever the pause age, and names how long they have been paused at least.
 - The trimmed upgrades and upgrade plans keep the `lastUpdateTime` of their conditions, and the plans their
-  `harvesterhci.io/upgrade` labels.
+  `harvesterhci.io/upgrade` labels; the upgrades keep the node pause map annotation and the time it was last
+  written (from the bundle's managed fields).
 - Not in 0.13.0: `HOST-NIC-NAME-UNPINNED` (bundles carry no NIC inventory, and the install-time management
   interfaces do not match the interface pins on real clusters; the 1.7.0 rename belongs in the known issues
   table).

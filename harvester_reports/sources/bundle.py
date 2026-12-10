@@ -95,6 +95,8 @@ SLIM_KEEP = {
     "SystemPod": {"metadata": ("name", "namespace", "labels", "ownerReferences"), "spec": ("nodeName",),
                   "status": ("phase", "conditions", "containerStatuses")},
     "HelmChart": {"metadata": META_KEEP}, "IngressClass": {"metadata": META_KEEP},
+    # managedFields date the node pause map (UPGRADE-STALLED); a few objects, cheap
+    "HarvesterUpgrade": {"metadata": META_KEEP + ("managedFields",), "spec": None, "status": None},
 }
 
 
