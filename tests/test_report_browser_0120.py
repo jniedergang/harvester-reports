@@ -119,3 +119,76 @@ def test_names_badges_and_side_panel_rules_get_tips(page):
     assert ", scope " in _tip(page).text_content()
     page.locator("[role=dialog] span.critical, [role=dialog] span.warning, [role=dialog] span.info").first.hover()
     assert _tip(page).is_visible()
+
+
+def test_a_vm_segment_shows_its_tooltip_and_opens_its_panel(page):
+    page.click("#tab-summary")
+    seg = page.locator("figure.mapfig[data-measure='mem'] rect.seg").first
+    seg.hover()
+    assert "Click for the VM panel" in _tip(page).text_content()
+    seg.focus()
+    assert _tip(page).is_visible() and seg.get_attribute("aria-describedby") == "hr-tip"
+    name = _tip(page).locator("b").text_content().split("/")[-1]
+    page.keyboard.press("Enter")
+    assert page.locator("[role=dialog] h2").text_content() == name and "vm=" in page.url
+    page.keyboard.press("Escape")
+    seg.click()
+    assert page.locator("[role=dialog]").is_visible()
+
+
+def test_the_measure_switch_shows_the_vcpu_map(page):
+    page.click("#tab-summary")
+    assert page.locator("figure.mapfig[data-measure='mem']").is_visible()
+    assert not page.locator("figure.mapfig[data-measure='vcpu']").is_visible()
+    page.click("label:text-is('vCPU')")
+    assert page.locator("figure.mapfig[data-measure='vcpu']").is_visible()
+    assert not page.locator("figure.mapfig[data-measure='mem']").is_visible()
+
+
+def _problem_rows(p):
+    return p.eval_on_selector_all("#problems tbody tr:not(.hide)", "rows => rows.map(r => [r.dataset.rule, r.dataset.node])")
+
+
+def test_a_heatmap_cell_filters_problems_on_its_rule_and_host(page, demo_url):
+    page.click("#tab-findings")
+    cell = page.locator("table.heat td[data-mark]").first
+    rule, host = cell.get_attribute("data-prule"), cell.get_attribute("data-phost")
+    cell.click()
+    assert page.get_attribute("#tab-problems", "aria-selected") == "true"
+    assert "rule=" in page.url and "on=" in page.url
+    rows = _problem_rows(page)
+    assert rows and all(r == [rule, host] for r in rows) and len(rows) == int(cell.text_content())
+    assert page.locator("#p-problems .pfilter").is_visible()
+    page.locator("#p-problems .pfilter button").click()
+    assert len(_problem_rows(page)) > len(rows) and "on=" not in page.url
+    page.goto(page.url.split("#")[0] + "#tab=problems&rule=%s&on=%s" % (rule, host))  # a shared link keeps the filter
+    assert len(_problem_rows(page)) == len(rows)
+    page.click("#tab-summary")
+    page.click("#tab-problems")  # the tab alone shows every finding again
+    assert len(_problem_rows(page)) > len(rows)
+
+
+def test_a_theme_bar_opens_problems_filtered_on_its_theme(page):
+    page.click("#tab-summary")
+    bar = page.locator(".ranked a.rb").first
+    theme = bar.get_attribute("data-theme")
+    bar.click()
+    assert page.input_value("#p-problems select[aria-label='Theme']") == theme and "theme=" in page.url
+    scopes = page.eval_on_selector_all("#problems tbody tr:not(.hide)", "rows => rows.map(r => r.dataset.scopeV)")
+    assert scopes and set(scopes) == {theme}
+
+
+def test_a_severity_segment_opens_problems_filtered(page):
+    page.click("#tab-summary")
+    page.locator(".segbar a.sb.s-warning").click()
+    sevs = page.eval_on_selector_all("#problems tbody tr:not(.hide)", "rows => rows.map(r => r.dataset.fsev)")
+    assert sevs and set(sevs) == {"warning"}
+
+
+def test_without_javascript_the_charts_are_present_as_svg(browser, demo_url):
+    ctx, p = _open(browser, demo_url, js=False)
+    assert p.locator("svg.map").count() == 2 and p.locator("svg.map").first.is_visible()
+    assert p.locator("table.heat").is_visible() and p.locator("table.meters").is_visible()
+    assert p.locator(".segbar a.sb").count() >= 2
+    assert p.locator("button, input, select, [role=tab]").count() == 0
+    ctx.close()

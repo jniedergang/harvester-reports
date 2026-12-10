@@ -143,7 +143,8 @@ COLUMN_HELP = {
     "load 15 min / thread": ("15-minute load average per host thread at the capture", "per thread",
                              "uptime of the supportconfig"),
     "longhorn storage used": ("Used share of the Longhorn disks of the host", "%", "LonghornNode status.diskStatus"),
-    "not running": ("VMs that are stopped or have no node, with a finding of this rule", "VMs", "rule results"),
+    "no host": ("VMs with a finding of this rule that are stopped, or run on a node without host data", "VMs",
+                "rule results"),
     "event kind": ("Kind of host journal event", "", "supportconfig messages.txt, kernel log, VMIMs"),
     "events": ("Events with a known time (the most recent 500 per host and kind are kept)", "count",
                "journal parsers"),
@@ -161,6 +162,10 @@ TABLE_HELP = {
     ("reasons", "vms"): ("VMs without data for this reason", "VMs", "collection"),
     ("nads", "mtu"): ("MTU set in the network attachment definition", "bytes", "NetworkAttachmentDefinition config"),
     ("hostsources", "host"): ("Host name", "", "Node or bundle"),
+    ("map", "vcpu"): ("vCPUs of the running VMs on the host", "vCPU", "VMIs"),
+    ("map", "crit"): ("Running VMs whose worst finding is critical", "VMs", "rule results"),
+    ("map", "warn"): ("Running VMs whose worst finding is a warning", "VMs", "rule results"),
+    ("map", "info"): ("Running VMs whose worst finding is information", "VMs", "rule results"),
 }
 SEVERITY_HELP = {
     "critical": "critical: a problem to act on now (data loss, an outage or a failed migration risk)",

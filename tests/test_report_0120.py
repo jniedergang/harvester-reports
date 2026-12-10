@@ -130,3 +130,131 @@ def test_a_long_first_sentence_is_cut_at_a_word():
     text = first_sentence("word " * 100)
     assert text.endswith(" ...") and len(text) <= 224 and "wor ..." not in text
     assert first_sentence("Short one. Then more.") == "Short one."
+
+
+# --- views ---------------------------------------------------------------------------------------
+
+def _audit(hosts, vms, findings=(), overcommit=None, rules=None):
+    from harvester_reports import AuditResult, ClusterAudit
+    from harvester_reports.model import ClusterFacts
+    facts = ClusterFacts(hosts=list(hosts), overcommit=overcommit or {})
+    counts = {}
+    for f in findings:
+        counts.setdefault(f.rule_id, {"pass": 0, "finding": 0, "na": 0})["finding"] += 1
+    rules = rules or [{"id": rid, "severity": "warning", "title": "t " + rid, "scope": "all VMs", "restart": False,
+                       "rationale": "Why.", "fix": "Fix.", "references": []} for rid in sorted(counts)]
+    c = ClusterAudit(name="c", source="bundle", harvester_version="v1", vms=list(vms), cluster=facts,
+                     findings=list(findings), counts=counts, errors=[])
+    return AuditResult("0.12.0", "2026-12-10T00:00:00Z", rules, [c])
+
+
+def _host(name, alloc=100.0, threads=10, **kw):
+    from harvester_reports.model import HostRecord
+    h = HostRecord(name=name, alloc_memory_gib=alloc, threads=threads, **kw)
+    h.sources = {"api": {"status": "ok", "detail": "", "captured_at": ""}}
+    return h
+
+
+def _vm(name, node="", mem=10.0, vcpu=2, running=True):
+    from harvester_reports.model import VMRecord
+    return VMRecord(namespace="ns", name=name, node=node, memory_gib=mem, vcpu=vcpu, sockets=1, cores=vcpu,
+                    running=running)
+
+
+def _svg(page, measure="mem"):
+    i = page.index("data-measure='%s'" % measure)
+    return page[page.index("<svg", i):page.index("</svg>", i)]
+
+
+def _map_result():
+    from harvester_reports.rules.base import Finding
+    hosts = [_host("h1", alloc=100.0), _host("h2", alloc=50.0)]
+    vms = [_vm("a", "h1", 60), _vm("b", "h1", 20), _vm("c", "h2", 40), _vm("d", "h2", 20), _vm("off", running=False),
+           _vm("lost", "gone", 8)]
+    findings = [Finding("R-CRIT", "critical", "ns/a", "x"), Finding("R-INFO", "info", "ns/c", "y"),
+                Finding("R-WARN", "warning", "h2", "host finding"), Finding("R-WARN", "warning", "ns/off", "z")]
+    return _audit(hosts, vms, findings)
+
+
+def test_cluster_map_draws_one_segment_per_running_vm_sized_by_memory_with_the_capacity_mark():
+    page = render_html(_map_result())
+    svg = _svg(page)
+    segs = re.findall(r"<rect class='seg s-(\w+)' x='([\d.]+)' y='(\d+)' width='([\d.]+)'[^>]*data-vm='(\d+)'", svg)
+    assert len(segs) == 4  # the stopped VM and the VM on an unknown node are listed, not drawn
+    widths = {int(vi): float(w) + 2 for _, _, _, w, vi in segs}  # 2px surface gap
+    # VM indexes follow the list given: a (60 GiB) is 0, b (20 GiB) is 1
+    assert abs(widths[0] / widths[1] - 3.0) < 0.01
+    assert [s for s, _, _, _, vi in segs if vi == "0"] == ["critical"]
+    assert [s for s, _, _, _, vi in segs if vi == "2"] == ["info"] and [s for s, _, _, _, vi in segs if vi == "1"] == ["ok"]
+    lines = re.findall(r"<line class='limit' x1='([\d.]+)'", svg)
+    assert len(lines) == 2
+    left = min(float(x) for _, x, _, _, _ in segs)
+    k = widths[0] / 60
+    assert abs(float(lines[0]) - (left + 100 * k)) < 0.2 and abs(float(lines[1]) - (left + 50 * k)) < 0.2
+    assert "120 % of capacity" in svg and svg.count("% of capacity") == 1  # h2: 60 GiB on 50 allocatable
+    assert "Stopped VMs (1)" in page and "Running VMs on a node without host data (1)" in page
+
+
+def test_cluster_map_by_vcpu_uses_threads_times_the_cpu_ratio():
+    page = render_html(_audit([_host("h1", threads=4)], [_vm("a", "h1", vcpu=8)], overcommit={"cpu": 150}))
+    svg = _svg(page, "vcpu")
+    assert "overcommit-config cpu ratio (1.5x)" in page
+    assert "133 % of capacity" in svg  # 8 vCPU on 4 threads x 1.5
+
+
+def test_cluster_map_handles_no_host_a_single_host_and_hostile_names(hostile):
+    assert "class='map'" not in render_html(_audit([], [_vm("a", "h1")]))
+    single = render_html(_audit([_host("only")], []))
+    assert _svg(single).count("no running VM") == 1
+    page = render_html(hostile)
+    assert "<img" not in page.replace("&lt;img", "")
+
+
+def test_problem_rows_carry_their_heatmap_column():
+    page = render_html(_map_result())
+    rows = re.findall(r"<tr data-c='0' data-fsev='\w+' data-rule='([^']*)' data-kind='(\w+)' data-scope-v='[^']*' "
+                      r"data-node='([^']*)'>", page)
+    assert sorted(rows) == [("R-CRIT", "VM", "h1"), ("R-INFO", "VM", "h2"), ("R-WARN", "VM", "~"), ("R-WARN", "host", "h2")]
+
+
+def test_heatmap_counts_vms_per_rule_and_host_and_a_host_rule_once():
+    page = render_html(_map_result())
+    heat = page[page.index("<table class='heat'>"):]
+    heat = heat[:heat.index("</table>")]
+    head = re.findall(r"<th[^>]*>([^<]*)</th>", heat[:heat.index("</thead>")])
+    assert head == ["Rule", "h1", "h2", "no host"]
+    rows = re.findall(r"<tr><th scope='row'[^>]*><a href='#rule-([^']+)'>[^<]*</a></th>(.*?)</tr>", heat, re.S)
+    cells = {rid: re.findall(r"<td class='h(\d)'[^>]*?(?:data-phost='([^']*)'[^>]*)?>(\d*)</td>", tds, re.S)
+             for rid, tds in rows}
+    assert [r for r, _ in rows][0] == "R-WARN"  # two targets: the host h2 and the stopped VM
+    assert [(p, n) for _, p, n in cells["R-WARN"]] == [("", ""), ("h2", "1"), ("~", "1")]
+    assert [(p, n) for _, p, n in cells["R-CRIT"]] == [("h1", "1"), ("", ""), ("", "")]
+    assert "data-prule='R-CRIT'" in heat
+
+
+def test_capacity_meters_flag_only_above_the_threshold():
+    hosts = [_host("busy", alloc=10.0, threads=2, vcpu_running=10, memory_running_gib=12.0, load_avg=[1, 1, 4.0]),
+             _host("calm", alloc=10.0, threads=8, vcpu_running=2, memory_running_gib=2.0)]
+    page = render_html(_audit(hosts, []))
+    meters = page[page.index("<table class='meters'>"):]
+    meters = meters[:meters.index("</table>")]
+    busy, calm = meters.split("<tr>")[2:4]
+    assert busy.count("&gt; threshold") == 3 and "5.0x" in busy and "120 %" in busy and "2.00" in busy
+    assert "&gt; threshold" not in calm and calm.count("unknown") == 2  # no load average, no Longhorn disks
+
+
+def test_visual_summary_links_each_severity_and_theme_to_problems():
+    page = render_html(_map_result())
+    seg = page[page.index("<div class='segbar'"):]
+    seg = seg[:seg.index("</div>")]
+    assert re.findall(r"class='sb s-(\w+)' href='#p-problems' data-sev='\w+' style='flex-grow:(\d+)'", seg) == [
+        ("critical", "1"), ("warning", "2"), ("info", "1")]
+    assert "data-theme='all VMs'" in page
+
+
+def test_the_tail_of_the_themes_folds_into_one_line():
+    from harvester_reports.rules.base import Finding
+    rules = [{"id": "R%d" % i, "severity": "info", "title": "t", "scope": "scope %d" % i, "restart": False,
+              "rationale": "", "fix": "", "references": []} for i in range(12)]
+    page = render_html(_audit([], [_vm("a")], [Finding("R%d" % i, "info", "ns/a", "") for i in range(12)], rules=rules))
+    assert page.count("class='rb' href='#p-problems'") == 7 and "5 other themes" in page

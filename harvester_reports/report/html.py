@@ -15,6 +15,7 @@ from harvester_reports.drivers import driver_family, is_vmdp, version_tuple
 from harvester_reports.report.assets import CSS, JS, THEME_BOOT
 from harvester_reports.report.help import KPI_HELP, SEVERITY_HELP, STATUS_HELP, column_help, host_tip, rule_tip, vm_tip
 from harvester_reports.guest_network import receive_buffers, transmit_buffers
+from harvester_reports.report.views import capacity_meters, cluster_map, heatmap, visual_summary
 from harvester_reports.report.tabular import (VM_COLUMNS, driver_rows, guest_nic_rows, host_row, iscsi_summary,
                                               load_per_thread, mtu_summary, vm_row)
 from harvester_reports.rules.host_rules import disk_roles
@@ -236,6 +237,7 @@ def _summary(index) -> str:
         out.append(_cluster_meta(r.clusters[0]))
     out.append(_kpis(index, None))
     out.append(_collection_badge(index, None))
+    out.append(visual_summary(index, None))
     if index.multi:
         rows = []
         for ci, c in enumerate(r.clusters):
@@ -252,9 +254,16 @@ def _summary(index) -> str:
     out.append("<p class='note'>Generated %s by harvester-reports %s.</p></div>" % (e(r.generated_at), e(r.tool_version)))
     if index.multi:
         for ci, c in enumerate(r.clusters):
-            out.append("<section class='cluster' data-scope='%d' data-only='1'><h3>Cluster %s</h3>%s%s%s%s</section>"
+            out.append("<section class='cluster' data-scope='%d' data-only='1'><h3>Cluster %s</h3>%s%s%s%s%s</section>"
                        % (ci, e(c.name), _cluster_meta(c), _kpis(index, ci), _collection_badge(index, ci),
-                          _top_rules(index, ci)))
+                          visual_summary(index, ci), _top_rules(index, ci)))
+    maps = [(ci, cluster_map(index, ci)) for ci in range(len(r.clusters))]
+    if any(m for _, m in maps):
+        out.append("<h3>Cluster map</h3><p class='note'>One bar per host, one segment per running VM sized by its memory "
+                   "(or vCPU), coloured by its worst finding; the dashed mark is the host capacity. Hover a segment for "
+                   "the VM, click it for its panel.</p>")
+        out.extend("<div class='scope' data-scope='%d'>%s%s</div>" % (
+            ci, "<h4>Cluster %s</h4>" % e(r.clusters[ci].name) if index.multi else "", m) for ci, m in maps if m)
     return "".join(out)
 
 
@@ -271,6 +280,15 @@ def _target_kind(index, ci, target):
     if (ci, target) in index.host_ids:
         return "host"
     return "fleet" if target == "fleet" or target.startswith("fleet/") else "cluster"
+
+
+def _problem_node(index, vi, hi, target) -> str:
+    """The heatmap column of a finding: the node of a running VM, "~" for a VM without one, the
+    host itself, "*" for a cluster or fleet line (never matched by a heatmap cell)."""
+    if vi is not None:
+        vm = index.vms[vi][2]
+        return vm.node if vm.running and vm.node else "~"
+    return target if hi is not None else "*"
 
 
 def _problems(index) -> str:
@@ -292,10 +310,11 @@ def _problems(index) -> str:
         vi = index.vm_ids.get((ci, f.target))
         hi = index.host_ids.get((ci, f.target)) if vi is None else None
         attr = " data-vm='%d'" % vi if vi is not None else (" data-host='%d'" % hi if hi is not None else "")
-        rows.append("<tr data-c='%d' data-fsev='%s' data-rule='%s' data-kind='%s' data-scope-v='%s'>%s<td><span class='%s'>"
+        rows.append("<tr data-c='%d' data-fsev='%s' data-rule='%s' data-kind='%s' data-scope-v='%s' data-node='%s'>%s<td><span class='%s'>"
                     "%s</span></td><td><a href='#rule-%s' data-tip='%s'><code>%s</code></a> %s</td><td>%s</td><td>%s</td><td%s>%s</td>"
                     "<td class='det'>%s</td><td>%s</td></tr>" % (
                         ci, e(f.severity), e(f.rule_id), _target_kind(index, ci, f.target), e(rule.get("scope", "")),
+                        e(_problem_node(index, vi, hi, f.target)),
                         "<td>%s</td>" % e(r.clusters[ci].name) if index.multi else "", e(f.severity),
                         e(f.severity.upper()), e(f.rule_id), e(rule_tip(rule or {"id": f.rule_id})), e(f.rule_id),
                         e(rule.get("title", "")),
@@ -349,6 +368,11 @@ def _findings(index) -> str:
                        % (head_cells, _th("Target"), _th("Detail"), "".join(rows)))
         out.append("</details></td></tr></tbody>")
     out.append("</table></div>")
+    for ci, c in enumerate(r.clusters):
+        heat = heatmap(index, ci)
+        if heat:
+            out.append("<div class='scope' data-scope='%d'>%s%s</div>" % (
+                ci, "<h4>Cluster %s</h4>" % e(c.name) if index.multi else "", heat))
     return "".join(out)
 
 
@@ -401,6 +425,11 @@ def _hosts_section(index) -> str:
                "Capacity after the loss of a node: <a href='#rule-CLUSTER-N1-HEADROOM'>CLUSTER-N1-HEADROOM</a>.</p>"
                % "; ".join("%s for %d of %s" % (label, sources[key], _plural(len(index.hosts), "host"))
                            for key, label in SOURCE_LABELS))
+    for ci, c in enumerate(index.result.clusters):
+        meters = capacity_meters(index, ci)
+        if meters:
+            out.append("<div class='scope' data-scope='%d'>%s%s</div>" % (
+                ci, "<h4>Cluster %s</h4>" % e(c.name) if index.multi else "", meters))
     head = _th("cluster") if index.multi else ""
     for key, label, typ in HOST_TABLE:
         head += _th(label, typ, "hosts", "hostname" if key == "name" else "")
