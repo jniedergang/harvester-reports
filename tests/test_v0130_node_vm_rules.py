@@ -111,11 +111,52 @@ def test_host_kernel_errors_cross_links_the_qemu_kills():
 
 # --- HOST-KERNEL-ERRORS: read-only filesystems ---------------------------------------------------
 
-def test_read_only_remount_of_a_data_partition_is_critical():
-    host = HostRecord("node-a", kernel_events={"fs_readonly": {"count": 1, "last": "2026-11-09T10:00:00Z",
-                                                               "devices": {"sda5": 1}}}, kernel_log_window=[])
-    findings, _ = run("HOST-KERNEL-ERRORS", [], facts(hosts=[host]))
+HOST_FS = [{"mount": "/run/initramfs/cos-state", "device": "/dev/sda4"}, {"mount": "/var/lib/harvester/defaultdisk",
+                                                                          "device": "/dev/nvme0n1"}]
+
+
+def ro_host(devices, filesystems=HOST_FS, **kw):
+    """A host whose kernel log turned the given devices read-only {device: time}."""
+    last = max(devices.values())
+    return HostRecord("node-a", kernel_events={"fs_readonly": {"count": len(devices), "last": last,
+                                                               "devices": {d: 1 for d in devices},
+                                                               "device_last": dict(devices)}},
+                      kernel_log_window=[], filesystems=filesystems, **kw)
+
+
+def test_recent_read_only_remount_of_a_host_partition_is_critical():
+    # sda5 is on sda, which holds the cos-state partition: a host disk, remounted 3 weeks ago (recent: 30 days)
+    findings, _ = run("HOST-KERNEL-ERRORS", [], facts(hosts=[ro_host({"sda5": "2026-11-09T10:00:00Z"})]))
     assert findings[0].severity == "critical" and "sda5" in findings[0].detail
+
+
+def test_old_read_only_remount_of_a_host_disk_is_a_warning():
+    findings, _ = run("HOST-KERNEL-ERRORS", [], facts(hosts=[ro_host({"nvme0n1": "2026-07-01T10:00:00Z"})]))
+    assert findings[0].severity == "warning" and "nvme0n1" in findings[0].detail
+    assert "2026-07-01" in findings[0].detail
+
+
+def test_read_only_remount_of_a_volume_device_is_context_at_most_a_warning():
+    # sdzz is no host filesystem: a Longhorn volume (iSCSI) of a pod; even recent, never critical
+    findings, _ = run("HOST-KERNEL-ERRORS", [], facts(hosts=[ro_host({"sdzz": "2026-11-29T10:00:00Z"})]))
+    assert findings[0].severity == "warning"
+    assert "sdzz" in findings[0].detail and "not a host filesystem" in findings[0].detail
+    findings, _ = run("HOST-KERNEL-ERRORS", [], facts(hosts=[ro_host({"sdzz": "2026-07-15T10:00:00Z"})]))
+    assert findings[0].severity == "warning"
+
+
+def test_read_only_remount_with_unknown_host_filesystems_is_a_warning():
+    findings, _ = run("HOST-KERNEL-ERRORS", [], facts(hosts=[ro_host({"sdq": "2026-11-29T10:00:00Z"},
+                                                                     filesystems=None)]))
+    assert findings[0].severity == "warning" and "host filesystems unknown" in findings[0].detail
+
+
+def test_read_only_remount_without_device_times_falls_back_to_the_last_event():
+    host = HostRecord("node-a", kernel_events={"fs_readonly": {"count": 1, "last": "2026-11-29T10:00:00Z",
+                                                               "devices": {"sda4": 1}}},
+                      kernel_log_window=[], filesystems=HOST_FS)
+    findings, _ = run("HOST-KERNEL-ERRORS", [], facts(hosts=[host]))
+    assert findings[0].severity == "critical"
 
 
 def test_read_only_root_image_alone_is_never_flagged():

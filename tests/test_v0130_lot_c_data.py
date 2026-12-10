@@ -62,9 +62,12 @@ def test_read_only_remounts_keep_the_partition_name():
              "Nov 09 10:00:01.000001 node-a kernel: XFS (dm-3): Corruption of in-memory data detected.  Shutting down "
              "filesystem",
              "Nov 09 10:00:02.000001 node-a kernel: BTRFS: error (device sdb2) in btrfs_commit: forced readonly"]
-    ev = parse_kernel_log(_blocks(kernel_log(lines)))["kernel_events"]["fs_readonly"]
+    ev = parse_kernel_log(_blocks(kernel_log(lines)), "2026-11-26T07:07:50Z")["kernel_events"]["fs_readonly"]
     assert ev["count"] == 3
     assert ev["devices"] == {"sda5": 1, "dm-3": 1, "sdb2": 1}
+    # the last time per device, to grade each remount by its age
+    assert ev["device_last"] == {"sda5": "2026-11-09T10:00:00Z", "dm-3": "2026-11-09T10:00:01Z",
+                                 "sdb2": "2026-11-09T10:00:02Z"}
 
 
 def test_runtime_logs_count_erofs_on_host_paths_only_and_map_launcher_sandboxes():

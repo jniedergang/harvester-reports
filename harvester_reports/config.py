@@ -85,6 +85,7 @@ DEFAULTS = {
     "cert_expiry_warn_days": 30,  # CERT-EXPIRY: a certificate expiring within this many days is a warning
     "upgrade_cleanup_grace_hours": 24,  # UPGRADE-CLEANUP-PENDING: cleanup still Pending this long after the end
     # 0.13.0 host and VM rules (lot C)
+    "host_fs_readonly_recent_days": 30,  # HOST-KERNEL-ERRORS: a host disk turned read-only this recently is critical
     "vm_qemu_oom_repeat": 2,  # VM-QEMU-OOM: OOM kills of one VM's qemu from which the finding is critical
     "host_pid1_rss_warn_mib": 2048,  # HOST-SYSTEMD-LEAK: PID 1 resident memory, with the mount table below
     "host_pid1_rss_critical_percent": 20,  # PID 1 resident memory as a share of the host memory: critical

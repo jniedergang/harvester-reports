@@ -102,8 +102,9 @@ audit is unchanged.
   `VMI-STATE-DESYNC`. New thresholds: `vm_qemu_oom_repeat`, `host_pid1_rss_warn_mib`,
   `host_pid1_rss_critical_percent`, `host_mountinfo_lines_warn`, `host_systemd_units_critical_percent`,
   `vmi_desync_minutes`.
-- `HOST-KERNEL-ERRORS` reports read-only filesystems (kernel remounts and runtime EROFS errors, critical; the
-  read-only root image is never reported) and cross-links the OOM kills that chose a VM's qemu.
+- `HOST-KERNEL-ERRORS` reports read-only filesystems: runtime EROFS errors and recent kernel remounts of a host
+  disk are critical (`host_fs_readonly_recent_days`, 30), older remounts and those of Longhorn volume devices a
+  warning; the read-only root image is never reported. It also cross-links the OOM kills that chose a VM's qemu.
 - `MIGRATION-FAILURE-HISTORY` explains a failure whose migration ran without auto-converge and post-copy.
 - Known issues: eleven entries added to the built-in table (`KI-CVE-2026-53359-JANUSCAPE`, `KI-CVE-2026-98432`,
   `KI-CVE-2026-99999-PWNESCAPE`, `KI-PCIDEVICE-HOTPLUG-LIBVIRT55`, `KI-ARM-CPU-PINNING`,

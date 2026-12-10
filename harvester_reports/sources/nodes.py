@@ -875,7 +875,8 @@ DEVICE_EVENT_RE = {
     "fs_readonly": re.compile(rb"(?:EXT4-fs|XFS|BTRFS)[^(\n]{0,40}\((?:device )?([A-Za-z][\w.:-]*)\)[^\n]*"
                               rb"(?:Remounting filesystem read-only|forced readonly|Shutting down filesystem)"),
 }
-RAW_DEVICE_KINDS = ("fs_readonly",)  # devices kept as named, not reduced to their disk
+RAW_DEVICE_KINDS = ("fs_readonly",)  # devices kept as named, not reduced to their disk, with their last
+                                     # time ("device_last")
 # 0.13.0: the OOM killer's summary line of each kill ("oom-kill:constraint=CONSTRAINT_MEMCG,...,
 # task_memcg=/kubepods.slice/.../kubepods-burstable-pod<uid>.slice/...,task=qemu-system-x86,pid=..."):
 # the constraint (memcg: a cgroup hit its own limit; none: the host ran out of memory), the pod uid
@@ -1068,11 +1069,17 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
                 device_re = DEVICE_EVENT_RE.get(kind)
                 if device_re is not None and kind in events:
                     devices = events[kind].setdefault("devices", {})
+                    raw = kind in RAW_DEVICE_KINDS
+                    last = events[kind].setdefault("device_last", {}) if raw else None
                     for match in device_re.finditer(block, 0, end):
                         name = match.group(1).decode("ascii", "replace")
-                        name = name if kind in RAW_DEVICE_KINDS else _base_disk(name)
+                        name = name if raw else _base_disk(name)
                         if name in devices or len(devices) < MAX_KERNEL_DEVICES:
                             devices[name] = devices.get(name, 0) + 1
+                            if raw:  # rare lines: the time of each is read, to grade by age
+                                ts = stamp(_line_at(block, match.start()))
+                                if ts and ts > last.get(name, ""):
+                                    last[name] = ts
             i = block.rfind(SWITCHED, 0, end)
             if i >= 0:
                 cm = CLOCKSOURCE_RE.search(_line_at(block, i))

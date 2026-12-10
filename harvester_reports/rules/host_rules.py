@@ -8,7 +8,7 @@ import datetime
 from collections import Counter, defaultdict
 
 from harvester_reports.rules.base import Finding, Rule
-from harvester_reports.rules.common import counts
+from harvester_reports.rules.common import counts, reference_time
 from harvester_reports.hosts import package_priority
 from harvester_reports.sources.nodes import PSTATE_DRIVERS, TAINT_FLAGS, _base_disk
 
@@ -802,24 +802,65 @@ def _swap(vms, cluster, cfg):
     return _run("HOST-SWAP", "warning", hosts, check)
 
 
-def _fs_readonly(h):
+def _host_disks(h):
+    """Base disk names of the host's own filesystems (OS, state, data partitions and Longhorn disk paths),
+    None when the filesystems were not read. True in the set means a device-mapper device holds one."""
+    if h.filesystems is None:
+        return None
+    out = set()
+    for fs in h.filesystems:
+        dev = str(fs.get("device") or "")
+        if not dev.startswith("/dev/"):
+            continue
+        name = dev[len("/dev/"):]
+        if name.startswith(("mapper/", "dm-")):
+            out.add(True)
+        out.add(_base_disk(name))
+    return out
+
+
+def _fs_readonly(h, cfg, now):
     """0.13.0: filesystems the kernel turned read-only, and EROFS errors of the containerd and kubelet
     logs on host paths. The root image of a Harvester host is read-only by design and is never a mount
-    error: loop devices (the active image) and optical media (sr*) are left out."""
-    issues = []
+    error: loop devices (the active image) and optical media (sr*) are left out. Returns (issues,
+    critical): only a host disk (one holding a host filesystem) turned read-only within
+    host_fs_readonly_recent_days, or an EROFS error, is critical; an older remount of a host disk, a device
+    that holds no host filesystem (a Longhorn volume mounted for a pod) or a device that cannot be matched
+    (host filesystems not read) is a warning."""
+    issues, critical = [], False
     ev = (h.kernel_events or {}).get("fs_readonly") or {}
     if ev.get("count"):
         devices = ev.get("devices")
         kept = sorted(d for d in (devices or {}) if not d.startswith(("loop", "sr")))
-        if devices is None or kept:
-            issues.append("filesystem turned read-only after an error%s, last %s" % (
-                " on %s" % ", ".join(kept[:5]) if kept else "", _day(ev.get("last"))))
+        if devices is None:
+            issues.append("filesystem turned read-only after an error, last %s" % _day(ev.get("last")))
+        elif kept:
+            disks = _host_disks(h)
+            times = ev.get("device_last") or {}
+            recent = datetime.timedelta(days=cfg["host_fs_readonly_recent_days"])
+            host, other = [], []
+            for d in kept:
+                when = times.get(d) or ev.get("last") or ""
+                on_host = disks is not None and (_base_disk(d) in disks or (d.startswith("dm-") and True in disks))
+                (host if on_host else other).append((d, when))
+                t = _utc_time(when)
+                if on_host and t is not None and now - t.replace(tzinfo=datetime.timezone.utc) <= recent:
+                    critical = True
+            if host:
+                issues.append("host filesystem turned read-only after an error on %s" % ", ".join(
+                    "%s (%s)" % (d, _day(w)) for d, w in host[:5]))
+            if other:
+                why = "host filesystems unknown" if disks is None else \
+                    "not a host filesystem: a Longhorn volume or another pod mount"
+                issues.append("filesystem turned read-only after an error on %s (%s)" % (", ".join(
+                    "%s (%s)" % (d, _day(w)) for d, w in other[:5]), why))
     erofs = h.runtime_erofs or {}
     if erofs.get("count"):
+        critical = True
         issues.append("%s read-only file system error(s) of containerd or the kubelet on host paths%s: %s" % (
             _n(erofs["count"]), ", last %s" % _day(erofs["last"]) if erofs.get("last") else "",
             erofs.get("sample", "")[:160]))
-    return issues
+    return issues, critical
 
 
 def _kernel_errors(vms, cluster, cfg):
@@ -827,8 +868,10 @@ def _kernel_errors(vms, cluster, cfg):
     if not hosts:
         return _no_hosts(cluster)
 
+    now = reference_time(cluster)
+
     def check(h):
-        readonly = _fs_readonly(h)
+        readonly, readonly_critical = _fs_readonly(h, cfg, now)
         if h.kernel_events is None and not readonly:
             return ("na", _missing(h, "bundle", "kernel log"))
         issues = list(readonly)
@@ -849,7 +892,7 @@ def _kernel_errors(vms, cluster, cfg):
             if len(h.kernel_log_window) == 2 and h.kernel_log_window[0] else ""
         if h.kernel_log_incomplete:
             window += "; %s" % h.kernel_log_incomplete
-        severity = "critical" if (readonly or ((h.kernel_events or {}).get("mce_uncorrected") or {}).get("count")) \
+        severity = "critical" if (readonly_critical or ((h.kernel_events or {}).get("mce_uncorrected") or {}).get("count")) \
             else "warning"
         return ("finding", "; ".join(issues) + window, severity)
     return _run("HOST-KERNEL-ERRORS", "warning", hosts, check)
@@ -1544,9 +1587,12 @@ HOST_RULES = [
     _rule("HOST-KERNEL-ERRORS", "Hardware errors, lockups or OOM kills in the kernel log", "warning",
           "Machine check errors, soft or hard lockups, hung tasks, RCU stalls and OOM kills in the collected kernel "
           "log precede host freezes and VM crashes; an uncorrected hardware error is critical. A filesystem the "
-          "kernel turned read-only after an error (ext4 remount, btrfs forced read-only, XFS shutdown), or "
+          "kernel turned read-only after an error (ext4 remount, btrfs forced read-only, XFS shutdown) on a host disk "
+          "(one holding an OS, state or data filesystem of the host) within host_fs_readonly_recent_days (30), or "
           "read-only file system errors of containerd or the kubelet on the host's writable paths (/var/lib/kubelet, "
-          "/var/lib/rancher, /var/lib/longhorn, /usr/local...), is critical: pods and volumes on it fail. The root "
+          "/var/lib/rancher, /var/lib/longhorn, /usr/local...), is critical: pods and volumes on it fail. An older "
+          "remount of a host disk, or one of a device holding no host filesystem (a Longhorn volume mounted for a "
+          "pod), is a warning. The root "
           "image is read-only by design and is never reported (loop devices are left out). This is the host view of "
           "OOM kills; VM-QEMU-OOM names the VMs whose qemu was killed.",
           "Check the hardware (BMC event log, memory, firmware) for MCEs, the memory pressure and reservations "

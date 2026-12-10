@@ -463,10 +463,13 @@ was not read.
   kept in a list of their own (the 200 most recent per host), so the frequent kills of another process cannot
   push them out; when even that cap dropped qemu kills on a host, the rule is not evaluable there besides its
   findings. A kill whose pod uid matches no current launcher pod nor sandbox is reported on `pod-uid/<uid>`.
-- `HOST-KERNEL-ERRORS` also reports, as critical, a filesystem the kernel turned read-only (ext4 remount,
-  btrfs forced read-only, XFS shutdown, the device kept as named; loop devices, which hold the read-only
-  root image, are left out) and read-only file system errors of containerd or the kubelet on the host's
-  writable paths. `MIGRATION-FAILURE-HISTORY` explains a failure when the VMI's last migration ran without
+- `HOST-KERNEL-ERRORS` also reports a filesystem the kernel turned read-only (ext4 remount, btrfs forced
+  read-only, XFS shutdown, the device kept as named with the time of its last remount; loop devices, which
+  hold the read-only root image, are left out) and read-only file system errors of containerd or the
+  kubelet on the host's writable paths. Critical for an EROFS error, or for a host disk (one that holds a
+  filesystem of the host's `df`) turned read-only within `host_fs_readonly_recent_days` (30) of the capture;
+  an older remount, or one of a device holding no host filesystem (a Longhorn volume mounted for a pod), is a
+  warning. `MIGRATION-FAILURE-HISTORY` explains a failure when the VMI's last migration ran without
   auto-converge and without post-copy.
 - `HOST-MULTIPATH-RISK` runs explicit checks (multipathd enabled with nothing to multipath, `multipath=off`
   with dm-multipath maps, `nompath` with SAN paths); the unit count against systemd's 131072 makes it

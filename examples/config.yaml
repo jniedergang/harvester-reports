@@ -63,3 +63,5 @@ upgrade_stall_hours: 6              # UPGRADE-STALLED: an upgrade in progress wi
 upgrade_stall_hours_per_node: 2     # while the nodes are upgraded: this many hours per node, if more
 cert_expiry_warn_days: 30           # CERT-EXPIRY: a certificate expiring within this many days is a warning
 upgrade_cleanup_grace_hours: 24     # UPGRADE-CLEANUP-PENDING: cleanup still Pending this long after the upgrade ended
+# 0.13.0 host and VM rules
+host_fs_readonly_recent_days: 30    # HOST-KERNEL-ERRORS: a host disk turned read-only this recently is critical
