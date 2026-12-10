@@ -15,7 +15,9 @@ from harvester_reports.rules.base import Finding, Rule, all_rules
 from harvester_reports.snapshot import Snapshot, slim_items
 
 BLOCKERS = {"VM-NOT-MIGRATABLE", "PDB-BLOCKS-DRAIN", "EVICTION-STRATEGY-NONE", "VM-MIGRATION-TARGETS",
-            "CLUSTER-N1-HEADROOM", "LONGHORN-REDUNDANCY", "MIGRATION-FAILURE-HISTORY"}
+            "CLUSTER-N1-HEADROOM", "LONGHORN-REDUNDANCY", "MIGRATION-FAILURE-HISTORY",
+            # lot C
+            "QUOTA-BLOCKS-MIGRATION"}
 
 
 def _panel(html, tab):

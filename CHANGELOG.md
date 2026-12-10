@@ -53,6 +53,21 @@ audit is unchanged.
   `warning_events_dropped`; the rules still see every event during an audit. A cold-boot bundle wrote
   2.7 MB of events before.
 
+### Lot C: host and VM rules, known issues
+
+- New rules: `VM-QEMU-OOM`, `PCIDEVICE-CLAIM-ORPHANED`, `QUOTA-BLOCKS-MIGRATION` (upgrade blocker),
+  `HOST-MULTIPATH-RISK`, `HOST-MGMT-BRIDGE-MAC-DRIFT`, `HOST-SYSTEMD-LEAK`, `HOST-SLOW-DISK-ETCD`,
+  `VMI-STATE-DESYNC`. New thresholds: `vm_qemu_oom_repeat`, `host_pid1_rss_warn_mib`,
+  `host_pid1_rss_critical_percent`, `host_mountinfo_lines_warn`, `host_systemd_units_critical_percent`,
+  `vmi_desync_minutes`.
+- `HOST-KERNEL-ERRORS` reports read-only filesystems (kernel remounts and runtime EROFS errors, critical; the
+  read-only root image is never reported) and cross-links the OOM kills that chose a VM's qemu.
+- `MIGRATION-FAILURE-HISTORY` explains a failure whose migration ran without auto-converge and post-copy.
+- Host data (additive `HostRecord` fields): `kernel_oom_kills`, `runtime_erofs`, `launcher_sandboxes`,
+  `multipathd_enabled`, `multipath_maps`, `systemd_units`; VM data: `vmi_uid`, `launcher_pod_uids`,
+  `vmi_deletion_timestamp`, `vmi_finalizers`, `migration_config`; `cluster.orphan_launcher_pods`. The kernel
+  log `kernel_events` gain the `fs_readonly` kind.
+
 ## [0.12.0] - 2026-12-10
 
 **Upgrading: re-apply the read-only role** (`kubectl apply -f examples/rbac-readonly.yaml`, or

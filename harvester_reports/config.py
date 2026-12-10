@@ -76,6 +76,13 @@ DEFAULTS = {
     "host_disk_io_snapshot_util_percent": 90,  # a device above this %util and above the await below
     "host_disk_io_snapshot_await_ms": 20,
     "events_repeat_warn": 10,  # EVENTS-WARNINGS: an event repeated this many times makes its reason a warning
+    # 0.13.0 host and VM rules (lot C)
+    "vm_qemu_oom_repeat": 2,  # VM-QEMU-OOM: OOM kills of one VM's qemu from which the finding is critical
+    "host_pid1_rss_warn_mib": 2048,  # HOST-SYSTEMD-LEAK: PID 1 resident memory, with the mount table below
+    "host_pid1_rss_critical_percent": 20,  # PID 1 resident memory as a share of the host memory: critical
+    "host_mountinfo_lines_warn": 5000,  # HOST-SYSTEMD-LEAK: lines of the host mount table
+    "host_systemd_units_critical_percent": 80,  # HOST-MULTIPATH-RISK: loaded units against systemd's 131072
+    "vmi_desync_minutes": 10,  # VMI-STATE-DESYNC: age of a stuck deletion or an orphan launcher pod
 }
 
 
