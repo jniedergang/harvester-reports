@@ -802,19 +802,43 @@ def _swap(vms, cluster, cfg):
     return _run("HOST-SWAP", "warning", hosts, check)
 
 
+def _fs_readonly(h):
+    """0.13.0: filesystems the kernel turned read-only, and EROFS errors of the containerd and kubelet
+    logs on host paths. The root image of a Harvester host is read-only by design and is never a mount
+    error: loop devices (the active image) and optical media (sr*) are left out."""
+    issues = []
+    ev = (h.kernel_events or {}).get("fs_readonly") or {}
+    if ev.get("count"):
+        devices = ev.get("devices")
+        kept = sorted(d for d in (devices or {}) if not d.startswith(("loop", "sr")))
+        if devices is None or kept:
+            issues.append("filesystem turned read-only after an error%s, last %s" % (
+                " on %s" % ", ".join(kept[:5]) if kept else "", _day(ev.get("last"))))
+    erofs = h.runtime_erofs or {}
+    if erofs.get("count"):
+        issues.append("%s read-only file system error(s) of containerd or the kubelet on host paths%s: %s" % (
+            _n(erofs["count"]), ", last %s" % _day(erofs["last"]) if erofs.get("last") else "",
+            erofs.get("sample", "")[:160]))
+    return issues
+
+
 def _kernel_errors(vms, cluster, cfg):
     hosts = cluster.hosts
     if not hosts:
         return _no_hosts(cluster)
 
     def check(h):
-        if h.kernel_events is None:
+        readonly = _fs_readonly(h)
+        if h.kernel_events is None and not readonly:
             return ("na", _missing(h, "bundle", "kernel log"))
-        issues = []
+        issues = list(readonly)
         for kind, label in KERNEL_ERROR_KINDS:
-            ev = h.kernel_events.get(kind)
+            ev = (h.kernel_events or {}).get(kind)
             if ev and ev.get("count"):
                 issues.append("%s %s line(s), last %s" % (_n(ev["count"]), label, _day(ev.get("last"))))
+        qemu = sum(1 for k in h.kernel_oom_kills or [] if str(k.get("task") or "").startswith("qemu-system"))
+        if qemu:
+            issues.append("%d OOM kill(s) chose a VM's qemu (the VMs are named by VM-QEMU-OOM)" % qemu)
         if not issues:
             if h.kernel_log_incomplete:
                 return ("na", "kernel log incomplete: %s" % h.kernel_log_incomplete)
@@ -824,7 +848,8 @@ def _kernel_errors(vms, cluster, cfg):
             if len(h.kernel_log_window) == 2 and h.kernel_log_window[0] else ""
         if h.kernel_log_incomplete:
             window += "; %s" % h.kernel_log_incomplete
-        severity = "critical" if (h.kernel_events.get("mce_uncorrected") or {}).get("count") else "warning"
+        severity = "critical" if (readonly or ((h.kernel_events or {}).get("mce_uncorrected") or {}).get("count")) \
+            else "warning"
         return ("finding", "; ".join(issues) + window, severity)
     return _run("HOST-KERNEL-ERRORS", "warning", hosts, check)
 
@@ -1517,9 +1542,15 @@ HOST_RULES = [
           [K8S_SWAP], _swap, restart=True),
     _rule("HOST-KERNEL-ERRORS", "Hardware errors, lockups or OOM kills in the kernel log", "warning",
           "Machine check errors, soft or hard lockups, hung tasks, RCU stalls and OOM kills in the collected kernel "
-          "log precede host freezes and VM crashes; an uncorrected hardware error is critical.",
+          "log precede host freezes and VM crashes; an uncorrected hardware error is critical. A filesystem the "
+          "kernel turned read-only after an error (ext4 remount, btrfs forced read-only, XFS shutdown), or "
+          "read-only file system errors of containerd or the kubelet on the host's writable paths (/var/lib/kubelet, "
+          "/var/lib/rancher, /var/lib/longhorn, /usr/local...), is critical: pods and volumes on it fail. The root "
+          "image is read-only by design and is never reported (loop devices are left out). This is the host view of "
+          "OOM kills; VM-QEMU-OOM names the VMs whose qemu was killed.",
           "Check the hardware (BMC event log, memory, firmware) for MCEs, the memory pressure and reservations "
-          "for OOM kills, the storage paths for hung tasks.",
+          "for OOM kills, the storage paths for hung tasks; for a read-only filesystem, the disk behind it "
+          "(HOST-DISK-ERRORS, SMART), then repair it and reboot the host.",
           [HV_TROUBLESHOOT], _kernel_errors),
     _rule("HOST-NTP", "Host clock not synchronised", "warning",
           "An unsynchronised host clock drifts, and a VM's clock is set from its host after every live migration; "

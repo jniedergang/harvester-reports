@@ -448,6 +448,35 @@ lane whose source was not read for the host says so instead of staying empty. To
 keep `report.json` bounded, each host keeps at most the 500 most recent times per kind
 (`event_times`), in addition to the counts used by the rules.
 
+### Host and VM rules (0.13.0)
+
+These rules read the kernel log, the containerd and kubelet logs and the supportconfig of a bundle, and the
+0.13.0 kinds (PCI device claims, resource quotas, block devices). Each one is not evaluable when its data
+was not read.
+
+- `VM-QEMU-OOM` names the VM whose qemu the OOM killer chose: each `oom-kill:` summary line of the kernel log
+  gives the pod of the killed task, traced to its VM through the current virt-launcher pods, else through
+  the pod sandboxes of the containerd log (only the sandboxes of killed pods are kept). A memory cgroup kill
+  means the VM outgrew its pod limit; a host-wide kill means the host ran out of memory, which
+  `HOST-KERNEL-ERRORS` reports from the host side and now cross-links. Critical from `vm_qemu_oom_repeat`
+  kills (2). A node frozen by memory exhaustion without any OOM killer line gives no finding.
+- `HOST-KERNEL-ERRORS` also reports, as critical, a filesystem the kernel turned read-only (ext4 remount,
+  btrfs forced read-only, XFS shutdown, the device kept as named; loop devices, which hold the read-only
+  root image, are left out) and read-only file system errors of containerd or the kubelet on the host's
+  writable paths. `MIGRATION-FAILURE-HISTORY` explains a failure when the VMI's last migration ran without
+  auto-converge and without post-copy.
+- `HOST-MULTIPATH-RISK` runs explicit checks (multipathd enabled with nothing to multipath, `multipath=off`
+  with dm-multipath maps, `nompath` with SAN paths); the unit count against systemd's 131072 makes it
+  critical from `host_systemd_units_critical_percent` (80) when the unit list was collected, which a
+  support bundle cannot do (no system bus).
+- `HOST-SYSTEMD-LEAK` needs both PID 1 above `host_pid1_rss_warn_mib` (2048) and a mount table of
+  `host_mountinfo_lines_warn` lines (5000); critical above `host_pid1_rss_critical_percent` (20) of the host
+  memory.
+- `VMI-STATE-DESYNC` waits `vmi_desync_minutes` (10) before reporting a stuck VMI deletion or an orphan
+  virt-launcher pod, so a VM stopping at capture time is not reported.
+- `HOST-MGMT-BRIDGE-MAC-DRIFT` needs the host links with their MACs, which the supportconfig of a Harvester
+  support bundle does not hold (no `network.txt`): on such a bundle it is not evaluable.
+
 ## Events and PodDisruptionBudgets
 
 Since 0.9.0 the audit reads the Kubernetes Warning events (core `events`, listed live with the
@@ -781,18 +810,22 @@ needs a guest or VM restart.
 | `HOST-LINK-FLAPS` | Network interface link going down repeatedly | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
 | `HOST-LOAD-HIGH` | Host load average above its thread count | warning | [link](https://docs.kernel.org/filesystems/proc.html) |
 | `HOST-MEM-OVERCOMMIT` | Guest memory of running VMs above the host allocatable memory | warning | [link](https://kubevirt.io/user-guide/compute/node_overcommit/) |
+| `HOST-MGMT-BRIDGE-MAC-DRIFT` | Management bridge MAC differs from its uplink | critical | [link](https://github.com/harvester/harvester/issues/11260) |
 | `HOST-MODULES-THIRD-PARTY` | Kernel modules that are not SUSE in-tree | info | [link](https://docs.kernel.org/admin-guide/module-signing.html) |
 | `HOST-MTU` | Interface MTU differs between hosts or below the cluster network | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
 | `HOST-MULTIPATH-PROFILE` | Multipath settings differ from the storage vendor values | warning | [link](https://support.everpuredata.com/r/linux/recommended-dmmultipath-settings) |
+| `HOST-MULTIPATH-RISK` | Multipath set-up that can break a host | warning | [link](https://docs.harvesterhci.io/v1.8/advanced/csidriver) |
 | `HOST-NIC-ERRORS` | Interface errors or drops above the threshold | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
 | `HOST-NIC-FIRMWARE-SKEW` | NIC firmware differs between hosts | info | [link](https://docs.harvesterhci.io/v1.8/host/) |
 | `HOST-NTP` | Host clock not synchronised | warning | [link](https://chrony-project.org/doc/4.6/chrony.conf.html) |
 | `HOST-NUMA-FIT` | Running VM larger than one NUMA node of its host | warning | [link](https://kubevirt.io/user-guide/compute/numa/) |
 | `HOST-POWER-PROFILE` | CPU power saving favours energy over latency | info | [link](https://docs.kernel.org/admin-guide/pm/cpufreq.html) |
 | `HOST-RESERVED-LOW` | Too little memory reserved for the host system | warning | [link](https://github.com/harvester/harvester/issues/12523) |
+| `HOST-SLOW-DISK-ETCD` | Longhorn disk on rotational media | warning | [link](https://docs.harvesterhci.io/v1.8/install/requirements) |
 | `HOST-STORAGE-PATH-EVENTS` | Storage path failures or node pressure in the system journal | warning | [link](https://documentation.suse.com/sles/15-SP7/html/SLES-all/cha-multipath.html) |
 | `HOST-STUCK-PROCESSES` | Processes stuck in D state or zombies on a host | warning | [link](https://docs.kernel.org/filesystems/proc.html) |
 | `HOST-SWAP` | Swap enabled on a host | warning | [link](https://kubernetes.io/docs/concepts/cluster-administration/swap-memory-management/) |
+| `HOST-SYSTEMD-LEAK` | systemd memory grown with a piled-up mount table | warning | [link](https://github.com/systemd/systemd/issues/37939) |
 | `HOST-THP-HUGEPAGES` | Huge pages reserved but unused | info | [link](https://docs.kernel.org/admin-guide/mm/transhuge.html) |
 | `HOST-VENDOR-RULES-MISSING` | Storage or kernel OEM files present on some hosts only | warning | [link](https://docs.harvesterhci.io/v1.8/host/) |
 | `HOST-VERSION-SKEW` | Kernel, OS, kubelet or Harvester version differs between hosts | info | [link](https://docs.harvesterhci.io/v1.8/host/) |
@@ -800,9 +833,20 @@ needs a guest or VM restart.
 | `HW-EMULATED-NIC` | Emulated network card | critical | [link](https://kubevirt.io/user-guide/network/interfaces_and_networks/) |
 | `INGRESS-NGINX-LEFTOVER` | ingress-nginx left next to Traefik | critical | [link](https://github.com/harvester/harvester/issues/10067) |
 | `INVTSC-WINDOWS` | Invariant TSC required on a Windows VM | warning | [link](https://bugzilla.redhat.com/show_bug.cgi?id=2100054) |
+| `KI-ADDON-VCLUSTER-DEPRECATED` | rancher-vcluster add-on deprecated | info | [link](https://github.com/harvester/harvester/issues/10650) |
+| `KI-ARM-CPU-PINNING` | CPU pinning breaks VMs on arm64 nodes before Harvester 1.7.1 | info | [link](https://github.com/harvester/harvester/issues/9783) |
+| `KI-CPU-HT-TOPOLOGY-1-9-0` | Live migrations fail with an ht CPU feature mismatch after the upgrade to 1.9.0 | warning | [link](https://github.com/harvester/harvester/issues/11615) |
 | `KI-CVE-2025-1974-INGRESS-NGINX` | ingress-nginx admission controller vulnerable to CVE-2025-1974 | critical | [link](https://github.com/harvester/harvester/issues/7941) |
+| `KI-CVE-2026-53359-JANUSCAPE` | KVM shadow paging use-after-free (CVE-2026-53359) in the host kernel | critical | [link](https://github.com/harvester/harvester/issues/11209) |
+| `KI-CVE-2026-98432` | IPv4 options use-after-free (CVE-2026-98432) in the host kernel | critical | [link](https://github.com/harvester/harvester/issues/12110) |
+| `KI-CVE-2026-99999-PWNESCAPE` | IPv4 checksum guest-to-host escape (CVE-2026-99999) in the host kernel | critical | [link](https://github.com/harvester/harvester/issues/11998) |
+| `KI-KUBECONFIG-ENDPOINT-REGRESSION` | Harvester kubeconfig endpoint refuses non-admin users on 1.7.2 and 1.8.1 | warning | [link](https://github.com/harvester/harvester/issues/11129) |
 | `KI-KVM-NESTED-ENABLED` | Nested virtualization enabled in the KVM module | info | [link](https://github.com/harvester/harvesterhci.io/pull/113) |
 | `KI-LH-PROXY-BACKING-IMAGE` | Backing image downloads fail with an HTTP proxy on Harvester 1.7 | critical | [link](https://github.com/longhorn/longhorn/issues/12779) |
+| `KI-NIC-RENAME-1-7-0` | Upgrade from 1.6 to 1.7.0 can rename network interfaces | critical | [link](https://github.com/harvester/harvester/issues/9802) |
+| `KI-NTP-SYNC-STATUS` | node-manager NTP sync status floods on 1.4.0 to 1.4.2 and 1.5.0 | info | [link](https://github.com/harvester/harvester/issues/7696) |
+| `KI-PCIDEVICE-HOTPLUG-LIBVIRT55` | PCI passthrough VMs fail with a hotplugged volume on Harvester 1.7.0 and 1.7.1 | warning | [link](https://github.com/harvester/harvester/issues/10505) |
+| `KI-VM-DHCP-CONTROLLER-1-6` | vm-dhcp-controller 1.6 gives no address to new VMs | warning | [link](https://github.com/harvester/harvester/issues/9212) |
 | `LARGE-VM-PLACEMENT` | Large VM without dedicated CPU placement | info | [link](https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/) |
 | `LONGHORN-BACKING-IMAGE-UNHEALTHY` | Longhorn backing image without a ready copy | warning | [link](https://github.com/harvester/harvester/issues/10453) |
 | `LONGHORN-DISK-PRESSURE` | Longhorn disk short of free space or not schedulable | warning | [link](https://longhorn.io/docs/1.9.0/references/settings/) |
@@ -832,7 +876,9 @@ needs a guest or VM restart.
 | `NODE-HYGIENE` | Node state differences | info | [link](https://docs.harvesterhci.io/v1.8/host/) |
 | `NODE-OVERCOMMIT` | Host overcommit above thresholds | info | |
 | `PANIC-DEVICE` | Hyper-V panic device on a Windows VM | warning | [link](https://www.qemu.org/docs/master/system/i386/hyperv.html) |
+| `PCIDEVICE-CLAIM-ORPHANED` | PCI device claim left over or without a user | info | [link](https://github.com/harvester/harvester/issues/4796) |
 | `PDB-BLOCKS-DRAIN` | PodDisruptionBudget that blocks node drains | warning | [link](https://kubernetes.io/docs/tasks/run-application/configure-pdb/) |
+| `QUOTA-BLOCKS-MIGRATION` | Namespace quota that blocks live migration | warning | [link](https://github.com/harvester/harvester/issues/3124) |
 | `RUNSTRATEGY-HA-GAP` | VM not restarted automatically after a failure | info | [link](https://kubevirt.io/user-guide/compute/run_strategies/) |
 | `SNAPSHOT-ACCUMULATION` | Old or numerous VM snapshots | info | [link](https://docs.harvesterhci.io/v1.8/vm/backup-restore) |
 | `SYSTEM-PODS-UNHEALTHY` | System pods not Ready | warning | [link](https://github.com/harvester/upgrade-helpers/blob/main/pre-check/v1.x/check.sh) |
@@ -842,9 +888,11 @@ needs a guest or VM restart.
 | `VM-MIGRATION-TARGETS` | Running VM with fewer than two migration targets | critical | [link](https://kubevirt.io/user-guide/compute/node_assignment/) |
 | `VM-NOT-MIGRATABLE` | Running VM that cannot live migrate | critical | [link](https://kubevirt.io/user-guide/compute/live_migration/) |
 | `VM-OVERCOMMIT-STALE` | VM requests computed from an older overcommit-config | info | [link](https://docs.harvesterhci.io/v1.8/advanced/index#overcommit-config) |
+| `VM-QEMU-OOM` | VM killed by the out-of-memory killer | warning | [link](https://github.com/harvester/harvester/issues/2419) |
 | `VM-RESTART-REQUIRED` | VM spec changes waiting for a restart | info | [link](https://kubevirt.io/user-guide/user_workloads/vm_rollout_strategies/) |
 | `VMI-OUTDATED-LAUNCHER` | VM still running an outdated virt-launcher image | warning | [link](https://kubevirt.io/user-guide/cluster_admin/updating_and_deletion/) |
 | `VMI-PAUSED-OR-ERROR` | VM paused on I/O error or in an error state | critical | [link](https://kubevirt.io/user-guide/user_workloads/lifecycle/) |
+| `VMI-STATE-DESYNC` | VM instance out of sync with KubeVirt | warning | [link](https://github.com/kubevirt/kubevirt/issues/16891) |
 | `WIN-CLOCK-UTC` | Windows VM clock presented in UTC | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/#clock) |
 | `WIN-HYPERV` | Windows without the recommended Hyper-V enlightenments | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
 | `WIN-LEFTOVER-DEVICES` | Windows VM with leftover installation devices | info | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |

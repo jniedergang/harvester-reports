@@ -95,6 +95,26 @@ audit is unchanged.
 - Longhorn volumes are now kept (slim: migration fields, access mode, robustness) for the rules, and the status of
   the Harvester and Longhorn settings (`status.applied`, `status.conditions`); instance managers keep their image
   and instance names, backing images their source type. None of it is written to `report.json`.
+### Lot C: host and VM rules, known issues
+
+- New rules: `VM-QEMU-OOM`, `PCIDEVICE-CLAIM-ORPHANED`, `QUOTA-BLOCKS-MIGRATION` (upgrade blocker),
+  `HOST-MULTIPATH-RISK`, `HOST-MGMT-BRIDGE-MAC-DRIFT`, `HOST-SYSTEMD-LEAK`, `HOST-SLOW-DISK-ETCD`,
+  `VMI-STATE-DESYNC`. New thresholds: `vm_qemu_oom_repeat`, `host_pid1_rss_warn_mib`,
+  `host_pid1_rss_critical_percent`, `host_mountinfo_lines_warn`, `host_systemd_units_critical_percent`,
+  `vmi_desync_minutes`.
+- `HOST-KERNEL-ERRORS` reports read-only filesystems (kernel remounts and runtime EROFS errors, critical; the
+  read-only root image is never reported) and cross-links the OOM kills that chose a VM's qemu.
+- `MIGRATION-FAILURE-HISTORY` explains a failure whose migration ran without auto-converge and post-copy.
+- Known issues: eleven entries added to the built-in table (`KI-CVE-2026-53359-JANUSCAPE`, `KI-CVE-2026-98432`,
+  `KI-CVE-2026-99999-PWNESCAPE`, `KI-PCIDEVICE-HOTPLUG-LIBVIRT55`, `KI-ARM-CPU-PINNING`,
+  `KI-VM-DHCP-CONTROLLER-1-6`, `KI-ADDON-VCLUSTER-DEPRECATED`, `KI-KUBECONFIG-ENDPOINT-REGRESSION`,
+  `KI-NIC-RENAME-1-7-0` and `KI-CPU-HT-TOPOLOGY-1-9-0`, both upgrade blockers, `KI-NTP-SYNC-STATUS`).
+  `KI-KVM-NESTED-ENABLED` no longer assumes the kernel default: it is not evaluable unless nested is set
+  explicitly on the kernel command line or in /etc/modprobe.d (it was a finding on every bundle).
+- Host data (additive `HostRecord` fields): `kernel_oom_kills`, `runtime_erofs`, `launcher_sandboxes`,
+  `multipathd_enabled`, `multipath_maps`, `systemd_units`; VM data: `vmi_uid`, `launcher_pod_uids`,
+  `vmi_deletion_timestamp`, `vmi_finalizers`, `migration_config`; `cluster.orphan_launcher_pods`. The kernel
+  log `kernel_events` gain the `fs_readonly` kind.
 
 ## [0.12.0] - 2026-12-10
 

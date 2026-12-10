@@ -167,12 +167,12 @@ def test_validation_names_the_problem():
 def test_builtin_table_seeds():
     table = load_table()
     assert table.source == "built-in" and table.version and not table.errors
-    assert [e["id"] for e in table.entries] == ["KI-CVE-2025-1974-INGRESS-NGINX", "KI-LH-PROXY-BACKING-IMAGE",
-                                                 "KI-KVM-NESTED-ENABLED"]
+    assert [e["id"] for e in table.entries][:3] == ["KI-CVE-2025-1974-INGRESS-NGINX", "KI-LH-PROXY-BACKING-IMAGE",
+                                                     "KI-KVM-NESTED-ENABLED"]
     rules = {r.id: r for r in table.rules()}
     assert rules["KI-CVE-2025-1974-INGRESS-NGINX"].scope == "known issue"
     assert rules["KI-LH-PROXY-BACKING-IMAGE"].upgrade_blocker is False
-    ingress, proxy, nested = table.entries
+    ingress, proxy, nested = table.entries[:3]
     assert state(ingress, facts("v1.4.2", HelmChart=[obj("HelmChart")]))[0] == "na"  # IngressClass not read
     assert state(ingress, facts("v1.4.2", HelmChart=[obj("HelmChart")], IngressClass=[]))[0] == "pass"
     hc = obj("HelmChart")
@@ -183,7 +183,12 @@ def test_builtin_table_seeds():
     st, found = state(proxy, facts("v1.7.2", settings=proxied))
     assert st == "finding" and "Fixed in v1.8.0" in found[0].detail and found[0].severity == "critical"
     assert state(proxy, facts("v1.7.2", settings={}))[0] == "pass"
-    assert state(nested, facts(hosts=[HostRecord(name="a", kernel_modules=["kvm_amd"])]))[0] == "finding"
+    # 0.13.0 lot C: the kernel default is never in a bundle, so a parameter not set explicitly is unknown
+    assert state(nested, facts(hosts=[HostRecord(name="a", kernel_modules=["kvm_amd"])]))[0] == "na"
+    on = HostRecord(name="a", kernel_modules=["kvm_amd"], module_params={"kvm_amd": {"nested": "Y"}})
+    assert state(nested, facts(hosts=[on]))[0] == "finding"
+    off = HostRecord(name="a", kernel_modules=["kvm_intel"], module_params={"kvm_intel": {"nested": "N"}})
+    assert state(nested, facts(hosts=[off]))[0] == "pass"
 
 
 def test_a_file_replaces_the_table_and_invalid_entries_are_skipped(tmp_path):
@@ -273,7 +278,7 @@ def test_the_zipapp_ships_the_builtin_table(tmp_path):
             "t = load_table(); print(len(t.entries), t.version)" % str(pyz))
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, cwd=str(tmp_path))
     assert out.returncode == 0, out.stderr
-    assert out.stdout.split()[0] == "3"
+    assert out.stdout.split()[0] == str(len(load_table().entries))
 
 
 def test_the_package_data_is_declared_for_the_wheel():

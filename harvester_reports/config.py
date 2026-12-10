@@ -84,6 +84,13 @@ DEFAULTS = {
     "upgrade_stall_hours_per_node": 2,  # while the nodes are upgraded: this many hours per node, if more
     "cert_expiry_warn_days": 30,  # CERT-EXPIRY: a certificate expiring within this many days is a warning
     "upgrade_cleanup_grace_hours": 24,  # UPGRADE-CLEANUP-PENDING: cleanup still Pending this long after the end
+    # 0.13.0 host and VM rules (lot C)
+    "vm_qemu_oom_repeat": 2,  # VM-QEMU-OOM: OOM kills of one VM's qemu from which the finding is critical
+    "host_pid1_rss_warn_mib": 2048,  # HOST-SYSTEMD-LEAK: PID 1 resident memory, with the mount table below
+    "host_pid1_rss_critical_percent": 20,  # PID 1 resident memory as a share of the host memory: critical
+    "host_mountinfo_lines_warn": 5000,  # HOST-SYSTEMD-LEAK: lines of the host mount table
+    "host_systemd_units_critical_percent": 80,  # HOST-MULTIPATH-RISK: loaded units against systemd's 131072
+    "vmi_desync_minutes": 10,  # VMI-STATE-DESYNC: age of a stuck deletion or an orphan launcher pod
 }
 
 

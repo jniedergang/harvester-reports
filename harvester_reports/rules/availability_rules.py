@@ -228,6 +228,15 @@ def _paused_or_error(vms, cluster, cfg):
     return evaluate("VMI-PAUSED-OR-ERROR", "critical", vms, check)
 
 
+def _convergence_hint(vm) -> str:
+    """0.13.0: why a busy VM may not converge, from the effective options of its last migration."""
+    conf = vm.migration_config or {}
+    if conf.get("allowAutoConverge") is False and conf.get("allowPostCopy") is False:
+        return ("; its last migration ran without auto-converge and without post-copy: a guest that dirties "
+                "memory faster than the migration bandwidth never converges")
+    return ""
+
+
 def _failure_history(vms, cluster, cfg):
     now = reference_time(cluster)
     max_age = datetime.timedelta(days=cfg["migration_failure_max_age_days"])
@@ -256,7 +265,7 @@ def _failure_history(vms, cluster, cfg):
         if last_recent:
             parts.append("last failure: %s" % vm.last_migration_failure)
         if parts:
-            return ("finding", "; ".join(parts))
+            return ("finding", "; ".join(parts) + _convergence_hint(vm))
         if unknown:
             return ("na", "failed migration timestamp(s) missing: cannot tell if they are recent")
         return ("pass", "")
@@ -349,9 +358,13 @@ AVAILABILITY_RULES = [
          "KubeVirt keeps the last migration objects of each VM; failed ones show a VM that does not converge or "
          "hits a blocker, and will fail again during maintenance or an upgrade. A failure older than "
          "migration_failure_max_age_days (default 7) is no longer counted, so a problem fixed since then does not "
-         "keep showing up; not evaluable when a failed migration's timestamp cannot be read at all.",
+         "keep showing up; not evaluable when a failed migration's timestamp cannot be read at all. When the VMI "
+         "shows that its last migration ran with neither auto-converge nor post-copy allowed (status.migrationState."
+         "migrationConfiguration), the finding says so: a busy guest that dirties memory faster than the bandwidth "
+         "cannot converge without them.",
          "Read the failure reason; for large busy VMs apply a MigrationPolicy (auto-converge, bandwidth, "
-         "completion timeout) and cross-check with the MIGRATION-* rules.",
+         "completion timeout) and cross-check with the MIGRATION-* rules. Post-copy needs userfaultfd allowed on "
+         "the hosts and loses the VM if the migration fails midway: prefer auto-converge first.",
          False, [KV_MIG_POLICY, KV_MIG], check_fleet=_failure_history, upgrade_blocker=True),
     Rule("UPGRADE-MIGRATION-FAILURE-POLICY", "Upgrade policy for VMs that cannot be migrated", "info", "cluster",
          "During an upgrade Harvester stops VMs that cannot be live migrated or whose evacuation migration fails; "

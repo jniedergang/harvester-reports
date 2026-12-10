@@ -42,9 +42,12 @@ def slim_launcher_pod(pod: dict) -> dict:
     labels = meta.get("labels") or {}
     required = (((spec.get("affinity") or {}).get("nodeAffinity") or {})
                 .get("requiredDuringSchedulingIgnoredDuringExecution") or {})
+    out_meta = {"name": meta.get("name", ""), "namespace": meta.get("namespace", ""),
+                "labels": {k: str(labels[k]) for k in LAUNCHER_LABELS if k in labels}}
+    # 0.13.0: uid (VM-QEMU-OOM), creation and deletion times (VMI-STATE-DESYNC), when present
+    out_meta.update({k: str(meta[k]) for k in ("uid", "creationTimestamp", "deletionTimestamp") if meta.get(k)})
     return {
-        "metadata": {"name": meta.get("name", ""), "namespace": meta.get("namespace", ""),
-                     "labels": {k: str(labels[k]) for k in LAUNCHER_LABELS if k in labels}},
+        "metadata": out_meta,
         "spec": {"nodeName": spec.get("nodeName", ""),
                  "nodeSelector": {str(k): str(v) for k, v in (spec.get("nodeSelector") or {}).items()},
                  "nodeSelectorTerms": required.get("nodeSelectorTerms") or []},
