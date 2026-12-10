@@ -55,3 +55,6 @@ host_cpu_snapshot_irq_percent: 100    # one CPU at this %soft or %irq (rounded t
 host_disk_io_snapshot_util_percent: 90  # HOST-DISK-IO-SNAPSHOT: a device above this %util...
 host_disk_io_snapshot_await_ms: 20      # ...and above this await
 events_repeat_warn: 10              # EVENTS-WARNINGS: repeats of one event from which its reason is a warning
+# 0.13.0 Longhorn integrity rules
+longhorn_detail_max_volumes: 10     # volumes (images, exports) named in one Longhorn finding, the rest counted
+longhorn_im_restart_recent_days: 7  # LONGHORN-IM-RESTARTS: instance manager restarts that ended this recently

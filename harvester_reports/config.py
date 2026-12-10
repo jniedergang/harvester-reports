@@ -76,6 +76,9 @@ DEFAULTS = {
     "host_disk_io_snapshot_util_percent": 90,  # a device above this %util and above the await below
     "host_disk_io_snapshot_await_ms": 20,
     "events_repeat_warn": 10,  # EVENTS-WARNINGS: an event repeated this many times makes its reason a warning
+    # 0.13.0 Longhorn integrity rules
+    "longhorn_detail_max_volumes": 10,  # volumes (or images, exports) named in one finding, the rest counted
+    "longhorn_im_restart_recent_days": 7,  # LONGHORN-IM-RESTARTS: container restarts that ended this recently
 }
 
 
