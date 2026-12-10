@@ -195,7 +195,8 @@ entries:
     The upgrade from Harvester 1.6 to 1.7.0 moves the hosts to NetworkManager and a newer kernel whose drivers
     can rename interfaces (ens1f0 becomes ens1f0np0 with i40e or ice): the management network and VLAN uplinks
     are lost after the reboot. 1.7.1 pins the names at upgrade time (bond members from 1.7.2). The finding means
-    an upgrade to v1.7.0 is recorded on a 1.6 cluster; HOST-NIC-NAME-UNPINNED checks the pins of each host.
+    an upgrade to v1.7.0 is recorded on a 1.6 cluster: check that each host's interface names are pinned, or
+    upgrade to 1.7.1 or later instead.
   versions:
     harvester: [">=1.6.0 <1.7.0"]
   condition:

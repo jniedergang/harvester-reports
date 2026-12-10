@@ -24,44 +24,88 @@ audit is unchanged.
 ### Added
 
 - Upgrade tab, after Summary: a go / no-go verdict per cluster, then one row per rule flagged as an upgrade
-  blocker (blocker, to check, OK, not evaluable) with its counts, a link to the rule and to the Problems tab
-  filtered on it; at the top, the current Harvester version and the latest upgrade (state, versions, node
-  states). Readable without JavaScript. Rules gain an `upgrade_blocker` attribute (also in `report.json`
-  rules); it is set on `VM-NOT-MIGRATABLE`, `VM-MIGRATION-TARGETS`, `EVICTION-STRATEGY-NONE`,
+  blocker with its state (blocker, to check, OK, partly evaluated, not evaluable), its counts, a link to the
+  rule and to the Problems tab filtered on it; at the top, the current Harvester version and the latest
+  upgrade (state, versions, node states). A rule with passes next to not evaluable targets or parts is
+  "partly evaluated", never OK, and counts with the not evaluable ones in the verdict. Readable without
+  JavaScript. Rules gain an `upgrade_blocker` attribute (also in `report.json` rules); among the existing
+  rules it is set on `VM-NOT-MIGRATABLE`, `VM-MIGRATION-TARGETS`, `EVICTION-STRATEGY-NONE`,
   `PDB-BLOCKS-DRAIN`, `CLUSTER-N1-HEADROOM`, `LONGHORN-REDUNDANCY` and `MIGRATION-FAILURE-HISTORY`.
 - Known issues as data: a YAML table of upstream issues, each tied to version ranges (Harvester, Longhorn,
   RKE2, kernel) and a condition from a closed vocabulary, evaluated like a rule (`KI-*` ids, in Findings,
   Problems and the heatmap). The built-in table ships in the package; `--known-issues FILE` (and
   `audit(known_issues=...)`) replaces it, an invalid entry is skipped and reported (error code
   `known_issues_invalid`). The table used is shown in the Collection tab and recorded in `report.json`
-  (`cluster.known_issues`). Schema: `docs/known-issues.md`. Three seed entries:
-  `KI-CVE-2025-1974-INGRESS-NGINX`, `KI-LH-PROXY-BACKING-IMAGE`, `KI-KVM-NESTED-ENABLED`.
+  (`cluster.known_issues`). Schema: `docs/known-issues.md`. 14 entries: `KI-CVE-2025-1974-INGRESS-NGINX`,
+  `KI-LH-PROXY-BACKING-IMAGE`, `KI-KVM-NESTED-ENABLED`, `KI-CVE-2026-53359-JANUSCAPE`, `KI-CVE-2026-98432`,
+  `KI-CVE-2026-99999-PWNESCAPE`, `KI-PCIDEVICE-HOTPLUG-LIBVIRT55`, `KI-ARM-CPU-PINNING`,
+  `KI-VM-DHCP-CONTROLLER-1-6`, `KI-ADDON-VCLUSTER-DEPRECATED`, `KI-KUBECONFIG-ENDPOINT-REGRESSION`,
+  `KI-NIC-RENAME-1-7-0` and `KI-CPU-HT-TOPOLOGY-1-9-0` (both upgrade blockers), `KI-NTP-SYNC-STATUS`.
+  `KI-KVM-NESTED-ENABLED` does not assume the kernel default: it is not evaluable unless nested is set
+  explicitly on the kernel command line or in /etc/modprobe.d.
+- Upgrade readiness rules, all cluster rules and upgrade blockers (README "Upgrade readiness rules"):
+  `UPGRADE-STALLED`, `CLUSTER-RECONCILE-PAUSED`, `CERT-EXPIRY`, `MANAGEDCHART-NOT-READY`,
+  `LONGHORN-EXPANSION-ERROR`, `CRD-ORPHANED-KNOWN`, `HARVESTER-DEV-BUILD`, `SYSTEM-PODS-UNHEALTHY`,
+  `INGRESS-NGINX-LEFTOVER` and `UPGRADE-CLEANUP-PENDING`. `UPGRADE-STALLED` gives the upgrade plans the same
+  per-node allowance as the upgrade, judges a plan without a `Complete` condition by its `applying` list, and
+  is critical when an upgrade in progress is held by nodes paused by the administrator, whatever the pause
+  age, naming how long they have been paused at least. `MANAGEDCHART-NOT-READY` leaves out Helm bundles that
+  target no cluster.
+- Longhorn integrity rules (README "Longhorn integrity"):
+  - `LONGHORN-MULTIPLE-ACTIVE-ENGINES` (critical): more than one engine with `spec.active` for a volume.
+  - `LONGHORN-ORPHAN-INSTANCE` (warning, critical on a cordoned node or during an upgrade): engine or replica
+    processes without their object (instance manager process names against Engine and Replica objects, and
+    the Orphan objects of type `engine-instance` and `replica-instance`); critical variant, the
+    PodDisruptionBudget of an instance manager on a cordoned node that holds only orphans, a manual
+    attachment, or an instance manager of a previous Longhorn version.
+  - `LONGHORN-STUCK-MIGRATION` (critical): `status.currentMigrationNodeID` set while no migration is requested.
+  - `LONGHORN-STALE-ATTACHMENT-TICKET` (warning, critical when the CSI ticket is unsatisfied): a `longhorn-api`
+    ticket on another node than the VM's CSI ticket.
+  - `LONGHORN-BACKING-IMAGE-UNHEALTHY` (critical when a VM disk uses the image, warning otherwise): no ready
+    copy on any disk; uploaded images flagged as not fetchable again.
+  - `LONGHORN-STORAGE-NETWORK-NOT-APPLIED` (warning): Longhorn `status.applied` false on `storage-network` or
+    either name of the RWX network setting, or the Harvester `storage-network` / `rwx-network` `configured`
+    condition not True, with its age.
+  - `BACKUP-TARGET-UNAVAILABLE` (warning): a configured backup target reported unavailable (message without
+    URL).
+  - `LONGHORN-REBUILD-STALLED` (warning, critical during an upgrade): a replica in ERR or a running replica
+    outside the engine replica map while the replacement is stopped, or a rebuild in error. An ERR rebuild
+    whose replacement is younger than `longhorn_rebuild_stalled_hours`, or any ERR rebuild while deadlocked
+    rebuilds hold the rebuild slots, is listed apart as queued, one severity lower.
+  - `LONGHORN-SHAREMANAGER-UNHEALTHY` (warning): a NetworkFilesystem wanted Enabled but Disabled, Disabling,
+    Unknown or without an endpoint.
+  - `LONGHORN-IM-RESTARTS` (warning, critical on several nodes): recent instance manager restarts (reboots
+    left out) and liveness probe failures; not evaluable when no instance-manager pod was read.
+  - The first six are upgrade blockers. Each finding names the first `longhorn_detail_max_volumes` (10)
+    volumes and counts the rest.
+- Host and VM rules (README "Host and VM rules"): `VM-QEMU-OOM`, `PCIDEVICE-CLAIM-ORPHANED`,
+  `QUOTA-BLOCKS-MIGRATION` (upgrade blocker), `HOST-MULTIPATH-RISK`, `HOST-MGMT-BRIDGE-MAC-DRIFT`,
+  `HOST-SYSTEMD-LEAK`, `HOST-SLOW-DISK-ETCD`, `VMI-STATE-DESYNC`. `VM-QEMU-OOM` keeps qemu kills apart from
+  the kills of other processes, and is not evaluable on a host that logged more qemu kills than it keeps.
+- Thresholds: `upgrade_stall_hours`, `upgrade_stall_hours_per_node`, `cert_expiry_warn_days`,
+  `upgrade_cleanup_grace_hours`, `longhorn_detail_max_volumes`, `longhorn_im_restart_recent_days`,
+  `longhorn_rebuild_stalled_hours`, `vm_qemu_oom_repeat`, `host_fs_readonly_recent_days`,
+  `host_pid1_rss_warn_mib`, `host_pid1_rss_critical_percent`, `host_mountinfo_lines_warn`,
+  `host_systemd_units_critical_percent`, `vmi_desync_minutes` (all in `examples/config.yaml`).
 - The new kinds above, read in bundle and live modes as optional kinds and trimmed when read to the fields
   the rules use; `report.json` keeps their counts only (`cluster.kinds_count`), shown in the Collection tab.
+  The upgrades and upgrade plans keep the `lastUpdateTime` of their conditions and the plans their
+  `harvesterhci.io/upgrade` labels; the upgrades keep the node pause map annotation and the time it was last
+  written (from the bundle's managed fields); replicas keep their creation time. Longhorn volumes are kept
+  (slim: migration fields, access mode, robustness) for the rules, and the status of the Harvester and
+  Longhorn settings (`status.applied`, `status.conditions`); instance managers keep their image and instance
+  names, backing images their source type. None of it is written to `report.json`.
 - `cluster.upgrade` in `report.json`: the latest Harvester upgrade (name, version, previous version, state,
   in progress, node states counted), `null` when the upgrades were not read.
 - `cluster.ssl_certificate`: whether the `ssl-certificates` setting holds a certificate and its expiry date
   (read by a small standard library DER reader; never the certificate or its key).
 - Host data from the bundle (additive `HostRecord` fields): OEM kernel arguments and interface name pins,
   management interfaces and links (MAC, master), PID 1 resident memory, mount count, loaded kernel modules
-  and module parameters.
-
-### Added (lot A, upgrade readiness)
-
-- Ten cluster rules, all upgrade blockers in the Upgrade tab: `UPGRADE-STALLED`, `CLUSTER-RECONCILE-PAUSED`,
-  `CERT-EXPIRY`, `MANAGEDCHART-NOT-READY`, `LONGHORN-EXPANSION-ERROR`, `CRD-ORPHANED-KNOWN`,
-  `HARVESTER-DEV-BUILD`, `SYSTEM-PODS-UNHEALTHY`, `INGRESS-NGINX-LEFTOVER` and `UPGRADE-CLEANUP-PENDING`
-  (README "Upgrade readiness rules").
-- Thresholds `upgrade_stall_hours`, `upgrade_stall_hours_per_node`, `cert_expiry_warn_days` and
-  `upgrade_cleanup_grace_hours`.
-- `UPGRADE-STALLED` is critical when an upgrade in progress is held by nodes paused by the administrator,
-  whatever the pause age, and names how long they have been paused at least.
-- The trimmed upgrades and upgrade plans keep the `lastUpdateTime` of their conditions, and the plans their
-  `harvesterhci.io/upgrade` labels; the upgrades keep the node pause map annotation and the time it was last
-  written (from the bundle's managed fields).
-- Not in 0.13.0: `HOST-NIC-NAME-UNPINNED` (bundles carry no NIC inventory, and the install-time management
-  interfaces do not match the interface pins on real clusters; the 1.7.0 rename belongs in the known issues
-  table).
+  and module parameters, `kernel_oom_kills`, `kernel_qemu_oom_dropped`, `runtime_erofs`,
+  `launcher_sandboxes`, `multipathd_enabled`, `multipath_maps`, `systemd_units`; VM data: `vmi_uid`,
+  `launcher_pod_uids`, `vmi_deletion_timestamp`, `vmi_finalizers`, `migration_config`;
+  `cluster.orphan_launcher_pods`. The kernel log `kernel_events` gain the `fs_readonly` kind, with the time
+  of the last remount per device (`device_last`).
 
 ### Changed
 
@@ -69,56 +113,22 @@ audit is unchanged.
   last times), capped to the 1000 most recent entries, with `warning_events_total` and
   `warning_events_dropped`; the rules still see every event during an audit. A cold-boot bundle wrote
   2.7 MB of events before.
-
-### Added: Longhorn integrity rules (lot B)
-
-- `LONGHORN-MULTIPLE-ACTIVE-ENGINES` (critical): more than one engine with `spec.active` for a volume.
-- `LONGHORN-ORPHAN-INSTANCE` (warning, critical on a cordoned node or during an upgrade): engine or replica
-  processes without their object (instance manager process names against Engine and Replica objects, and the
-  Orphan objects of type `engine-instance` and `replica-instance`); critical variant, the PodDisruptionBudget of an
-  instance manager on a cordoned node that holds only orphans, a manual attachment, or an instance manager of a
-  previous Longhorn version.
-- `LONGHORN-STUCK-MIGRATION` (critical): `status.currentMigrationNodeID` set while no migration is requested.
-- `LONGHORN-STALE-ATTACHMENT-TICKET` (warning, critical when the CSI ticket is unsatisfied): a `longhorn-api`
-  ticket on another node than the VM's CSI ticket.
-- `LONGHORN-BACKING-IMAGE-UNHEALTHY` (critical when a VM disk uses the image, warning otherwise): no ready copy on
-  any disk; uploaded images flagged as not fetchable again.
-- `LONGHORN-STORAGE-NETWORK-NOT-APPLIED` (warning): Longhorn `status.applied` false on `storage-network` or either
-  name of the RWX network setting, or the Harvester `storage-network` / `rwx-network` `configured` condition not
-  True, with its age.
-- `BACKUP-TARGET-UNAVAILABLE` (warning): a configured backup target reported unavailable (message without URL).
-- `LONGHORN-REBUILD-STALLED` (warning, critical during an upgrade): a replica in ERR or a running replica outside
-  the engine replica map while the replacement is stopped, or a rebuild in error.
-- `LONGHORN-SHAREMANAGER-UNHEALTHY` (warning): a NetworkFilesystem wanted Enabled but Disabled, Disabling, Unknown
-  or without an endpoint.
-- `LONGHORN-IM-RESTARTS` (warning, critical on several nodes): recent instance manager restarts (reboots left out)
-  and liveness probe failures.
-- The first six are upgrade blockers. Each finding names the first `longhorn_detail_max_volumes` (10) volumes and
-  counts the rest; new thresholds `longhorn_detail_max_volumes` and `longhorn_im_restart_recent_days` (7).
-- Longhorn volumes are now kept (slim: migration fields, access mode, robustness) for the rules, and the status of
-  the Harvester and Longhorn settings (`status.applied`, `status.conditions`); instance managers keep their image
-  and instance names, backing images their source type. None of it is written to `report.json`.
-### Lot C: host and VM rules, known issues
-
-- New rules: `VM-QEMU-OOM`, `PCIDEVICE-CLAIM-ORPHANED`, `QUOTA-BLOCKS-MIGRATION` (upgrade blocker),
-  `HOST-MULTIPATH-RISK`, `HOST-MGMT-BRIDGE-MAC-DRIFT`, `HOST-SYSTEMD-LEAK`, `HOST-SLOW-DISK-ETCD`,
-  `VMI-STATE-DESYNC`. New thresholds: `vm_qemu_oom_repeat`, `host_pid1_rss_warn_mib`,
-  `host_pid1_rss_critical_percent`, `host_mountinfo_lines_warn`, `host_systemd_units_critical_percent`,
-  `vmi_desync_minutes`.
-- `HOST-KERNEL-ERRORS` reports read-only filesystems: runtime EROFS errors and recent kernel remounts of a host
-  disk are critical (`host_fs_readonly_recent_days`, 30), older remounts and those of Longhorn volume devices a
-  warning; the read-only root image is never reported. It also cross-links the OOM kills that chose a VM's qemu.
+- `HOST-KERNEL-ERRORS` reports read-only filesystems: runtime EROFS errors and recent kernel remounts of a
+  host disk are critical (`host_fs_readonly_recent_days`, 30), older remounts and those of devices holding no
+  host filesystem (Longhorn volumes mounted for pods) a warning; the read-only root image is never reported.
+  It also cross-links the OOM kills that chose a VM's qemu.
 - `MIGRATION-FAILURE-HISTORY` explains a failure whose migration ran without auto-converge and post-copy.
-- Known issues: eleven entries added to the built-in table (`KI-CVE-2026-53359-JANUSCAPE`, `KI-CVE-2026-98432`,
-  `KI-CVE-2026-99999-PWNESCAPE`, `KI-PCIDEVICE-HOTPLUG-LIBVIRT55`, `KI-ARM-CPU-PINNING`,
-  `KI-VM-DHCP-CONTROLLER-1-6`, `KI-ADDON-VCLUSTER-DEPRECATED`, `KI-KUBECONFIG-ENDPOINT-REGRESSION`,
-  `KI-NIC-RENAME-1-7-0` and `KI-CPU-HT-TOPOLOGY-1-9-0`, both upgrade blockers, `KI-NTP-SYNC-STATUS`).
-  `KI-KVM-NESTED-ENABLED` no longer assumes the kernel default: it is not evaluable unless nested is set
-  explicitly on the kernel command line or in /etc/modprobe.d (it was a finding on every bundle).
-- Host data (additive `HostRecord` fields): `kernel_oom_kills`, `runtime_erofs`, `launcher_sandboxes`,
-  `multipathd_enabled`, `multipath_maps`, `systemd_units`; VM data: `vmi_uid`, `launcher_pod_uids`,
-  `vmi_deletion_timestamp`, `vmi_finalizers`, `migration_config`; `cluster.orphan_launcher_pods`. The kernel
-  log `kernel_events` gain the `fs_readonly` kind.
+
+### Not in this release
+
+- `HOST-NIC-NAME-UNPINNED`: bundles carry no NIC inventory, and the install-time management interfaces do not
+  match the interface pins on real clusters; the 1.7.0 rename is covered by `KI-NIC-RENAME-1-7-0`.
+- `LONGHORN-DISK-MISSING`: the host record keeps a Longhorn disk's Ready flag but not its condition reason nor
+  its time, so a disk not yet mounted after a boot cannot be told from a removed one.
+- `LONGHORN-HOTPLUG-ORPHAN`: the hotplug pods live in VM namespaces, which are not collected.
+- Known issue candidates left out: those without a public fixed version or still open upstream, those whose
+  condition is not expressible in the closed vocabulary (per-VM fields, setting status, disk size), and those
+  that would duplicate a rule (`HOST-MGMT-BRIDGE-MAC-DRIFT`, `PCIDEVICE-CLAIM-ORPHANED`).
 
 ## [0.12.0] - 2026-12-10
 

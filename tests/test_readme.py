@@ -89,3 +89,24 @@ def test_readme_documents_the_drivers_csv_cluster_column_behaviour():
     section = text[text.index("## Optional inputs"):text.index("## Multi-cluster report")]
     assert "cluster" in section and "--cluster-name" in section
 
+
+
+def test_example_config_lists_every_threshold_with_its_default():
+    import yaml
+    from harvester_reports.config import DEFAULTS
+    with open(os.path.join(os.path.dirname(README), "examples", "config.yaml"), encoding="utf-8") as fh:
+        example = yaml.safe_load(fh)
+    assert sorted(set(DEFAULTS) - set(example)) == [], "keys missing from examples/config.yaml"
+    assert sorted(set(example) - set(DEFAULTS)) == [], "unknown keys in examples/config.yaml"
+
+
+def test_known_issue_texts_name_only_shipped_rules():
+    import re
+    from harvester_reports.known_issues import builtin_rules
+    ids = {r.id for r in all_rules() + builtin_rules()}
+    for r in builtin_rules():
+        for token in re.findall(r"\b[A-Z][A-Z0-9]+(?:-[A-Z0-9]+){1,}\b", r.rationale + " " + r.fix):
+            if token.startswith(("CVE-", "KI-")) or not re.search(r"[A-Z]{3,}-[A-Z]", token):
+                continue
+            assert token in ids or not any(token.startswith(p) for p in ("HOST-", "VM-", "LONGHORN-", "UPGRADE-",
+                                                                         "CLUSTER-", "MIGRATION-")), (r.id, token)

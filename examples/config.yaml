@@ -2,6 +2,9 @@
 dc_name_patterns: ['(^|[-_.])dc\d*([-_.]|$)']
 dc_min_vcpu: 4
 dc_min_memory_gib: 8
+multiqueue_min_vcpu: 4
+large_vm_vcpu: 16
+large_vm_memory_gib: 128
 vmdp_latest:
   SUSE Network Driver: 2.6.1.51
   SUSE Block Driver: 2.6.0.24
@@ -12,11 +15,16 @@ launcher_images_without_tzdata:
   - registry.suse.com/suse/sles/16.0/virt-launcher:
 large_vm_migration_memory_gib: 32
 windows_min_grace_seconds: 3600
+node_vcpu_ratio_warn: 2.0
+node_memory_ratio_warn: 0.9
 backup_max_age_days: 7
 migration_failure_max_age_days: 7
 snapshot_max_age_days: 30
 snapshot_max_count: 10
 longhorn_min_available_percentage: 10
+metrics_throttle_warn: 0.05         # Prometheus metric rules (--prometheus)
+metrics_vcpu_delay_warn: 0.1
+metrics_rx_drops_warn: 1000
 # 0.8.0 host analysis (scope "host")
 host_cpu_overcommit_warn: 16.0     # vCPU per host thread, used when overcommit-config cpu is not readable
 host_cpu_overcommit_info: 4.0
@@ -66,3 +74,9 @@ cert_expiry_warn_days: 30           # CERT-EXPIRY: a certificate expiring within
 upgrade_cleanup_grace_hours: 24     # UPGRADE-CLEANUP-PENDING: cleanup still Pending this long after the upgrade ended
 # 0.13.0 host and VM rules
 host_fs_readonly_recent_days: 30    # HOST-KERNEL-ERRORS: a host disk turned read-only this recently is critical
+vm_qemu_oom_repeat: 2               # VM-QEMU-OOM: OOM kills of one VM's qemu from which the finding is critical
+host_pid1_rss_warn_mib: 2048        # HOST-SYSTEMD-LEAK: PID 1 resident memory, with the mount table below
+host_pid1_rss_critical_percent: 20  # PID 1 resident memory as a share of the host memory: critical
+host_mountinfo_lines_warn: 5000     # HOST-SYSTEMD-LEAK: lines of the host mount table
+host_systemd_units_critical_percent: 80  # HOST-MULTIPATH-RISK: loaded units against systemd's 131072
+vmi_desync_minutes: 10              # VMI-STATE-DESYNC: age of a stuck deletion or an orphan launcher pod

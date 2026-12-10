@@ -448,7 +448,7 @@ lane whose source was not read for the host says so instead of staying empty. To
 keep `report.json` bounded, each host keeps at most the 500 most recent times per kind
 (`event_times`), in addition to the counts used by the rules.
 
-### Host and VM rules (0.13.0)
+## Host and VM rules
 
 These rules read the kernel log, the containerd and kubelet logs and the supportconfig of a bundle, and the
 0.13.0 kinds (PCI device claims, resource quotas, block devices). Each one is not evaluable when its data
