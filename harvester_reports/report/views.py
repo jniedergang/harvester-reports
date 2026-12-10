@@ -280,6 +280,19 @@ def capacity_meters(index, ci) -> str:
 NO_HOST = "no host"
 
 
+def vm_column(index, vi) -> str:
+    """The heatmap column of a VM, shared with the Problems rows (data-node) so a cell's filter finds
+    its findings: the node of a running VM when it is a host of that cluster with host data, else
+    NO_HOST (a stopped VM, or a node without host data)."""
+    ci, _, vm = index.vms[vi]
+    known = getattr(index, "_heat_hosts", None)
+    if known is None:
+        known = index._heat_hosts = {}
+    if ci not in known:
+        known[ci] = {h.name for _, h in _cluster_hosts(index, ci)}
+    return vm.node if vm.running and vm.node in known[ci] else NO_HOST
+
+
 def heatmap(index, ci) -> str:
     """VMs affected per rule and host (a host rule counts once), rows by total; a cell opens the
     Problems tab filtered on the rule and the host."""
@@ -293,9 +306,7 @@ def heatmap(index, ci) -> str:
     for f in c.findings:
         vi = index.vm_ids.get((ci, f.target))
         if vi is not None:
-            vm = index.vms[vi][2]
-            col = vm.node if vm.running and vm.node in known else NO_HOST
-            cells[f.rule_id][col].add(f.target)
+            cells[f.rule_id][vm_column(index, vi)].add(f.target)
         elif f.target in known:
             cells[f.rule_id][f.target].add(f.target)
     if not cells:

@@ -329,3 +329,13 @@ def test_timeline_escapes_host_names(hostile):
 
 def test_demo_report_shows_the_timeline(demo_html):
     assert "<svg class='timeline'" in demo_html
+
+
+def test_a_vm_on_a_node_without_host_data_is_in_the_no_host_column_on_both_sides():
+    """The heatmap cell and the Problems rows use the same host key, so the cell's filter finds them."""
+    from harvester_reports.rules.base import Finding
+    page = render_html(_audit([_host("h1")], [_vm("lost", "gone", 8), _vm("ok", "h1", 8)],
+                              [Finding("R-X", "warning", "ns/lost", "d"), Finding("R-X", "warning", "ns/ok", "d")]))
+    cells = sorted(re.findall(r"data-prule='R-X' data-phost='([^']*)'", page))
+    nodes = sorted(re.findall(r"data-rule='R-X'[^>]*data-node='([^']*)'", page))
+    assert cells == nodes == ["h1", "~"]

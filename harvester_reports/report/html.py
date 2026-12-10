@@ -15,7 +15,8 @@ from harvester_reports.drivers import driver_family, is_vmdp, version_tuple
 from harvester_reports.report.assets import CSS, JS, THEME_BOOT
 from harvester_reports.report.help import KPI_HELP, SEVERITY_HELP, STATUS_HELP, column_help, host_tip, rule_tip, vm_tip
 from harvester_reports.guest_network import receive_buffers, transmit_buffers
-from harvester_reports.report.views import capacity_meters, cluster_map, event_timeline, heatmap, visual_summary
+from harvester_reports.report.views import (NO_HOST, capacity_meters, cluster_map, event_timeline, heatmap, visual_summary,
+                                            vm_column)
 from harvester_reports.report.tabular import (VM_COLUMNS, driver_rows, guest_nic_rows, host_row, iscsi_summary,
                                               ksm_saved_mib, ksm_state, load_per_thread, mtu_summary, vm_row)
 from harvester_reports.rules.host_rules import disk_roles
@@ -287,8 +288,8 @@ def _problem_node(index, vi, hi, target) -> str:
     """The heatmap column of a finding: the node of a running VM, "~" for a VM without one, the
     host itself, "*" for a cluster or fleet line (never matched by a heatmap cell)."""
     if vi is not None:
-        vm = index.vms[vi][2]
-        return vm.node if vm.running and vm.node else "~"
+        col = vm_column(index, vi)
+        return "~" if col == NO_HOST else col
     return target if hi is not None else "*"
 
 
