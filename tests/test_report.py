@@ -69,7 +69,7 @@ def test_html_header_and_kpis(single, multi):
 
 
 def test_html_multi_cluster_sections_and_cluster_columns(multi):
-    html = render_html(multi)
+    html = re.sub(r" data-tip='[^']*'", "", render_html(multi))  # 0.12.0: header help
     assert "alpha" in html and "beta" in html
     assert html.count("<section class='cluster'") == 2
     vm_table = html[html.index("id='vms'"):]

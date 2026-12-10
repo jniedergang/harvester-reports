@@ -27,7 +27,7 @@ def _data(html):
 
 def test_hosts_tab_lists_every_node_with_its_findings(demo):
     html = render_html(demo)
-    hosts = _panel(html, "hosts")
+    hosts = re.sub(r" data-tip='[^']*'", "", _panel(html, "hosts"))  # 0.12.0: header help
     assert hosts.count("<tr data-c='0' data-host=") == 4
     assert "<th class='hostname'>host</th>" in hosts and "rule-CLUSTER-N1-HEADROOM" in hosts
     assert "support bundle for 3 of 4 hosts" in hosts and "Prometheus for 4 of 4 hosts" in hosts

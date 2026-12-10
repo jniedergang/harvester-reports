@@ -29,7 +29,7 @@ def _rows(html, host):
 
 
 def test_hosts_table_has_the_load_per_thread_column(demo):
-    hosts = _panel(render_html(demo), "hosts")
+    hosts = re.sub(r" data-tip='[^']*'", "", _panel(render_html(demo), "hosts"))  # 0.12.0: header help
     assert "<th data-type='num'>load 15 min / threads</th>" in hosts
 
 

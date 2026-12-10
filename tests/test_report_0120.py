@@ -67,3 +67,66 @@ def test_the_stored_theme_is_applied_before_the_page_paints(demo_html):
     head = page[:page.index("</head>")]
     assert "localStorage.getItem('hr-theme')" in head and "innerHTML" not in head
     assert "hr-theme" in JS and "innerHTML" not in JS
+
+
+# --- help layer ----------------------------------------------------------------------------------
+
+def _headers(page):
+    return re.findall(r"<th\b([^>]*)>(.*?)</th>", page)
+
+
+def test_every_rendered_column_header_has_help(demo, synthetic, hostile):
+    from conftest import hostile_result  # noqa: F401 (fixture module)
+    for result in (demo, demo_result(forbidden=True), synthetic, hostile):
+        page = render_html(result)
+        missing = [re.sub("<[^>]+>", "", label) for attrs, label in _headers(page) if "data-tip=" not in attrs]
+        assert missing == [], "add these labels to report/help.py COLUMN_HELP: %s" % sorted(set(missing))
+
+
+def test_column_help_gives_meaning_unit_and_source_and_depends_on_the_table():
+    from harvester_reports.report.help import column_help
+    text = column_help("memory GiB", "vms")
+    assert text.startswith("memory GiB\n") and "Unit: GiB" in text and "Source: VirtualMachine" in text
+    assert "Physical memory" in column_help("memory GiB", "hosts")
+    assert column_help("no such column") == ""
+
+
+def test_rule_tip_has_title_severity_scope_and_the_first_sentence():
+    from harvester_reports.api import rules_catalog
+    from harvester_reports.report.help import rule_tip
+    rule = next(r for r in rules_catalog() if r["id"] == "HOST-LOAD-HIGH")
+    lines = rule_tip(rule).split("\n")
+    assert lines[0] == "HOST-LOAD-HIGH" and lines[1] == rule["title"] and lines[2] == "warning, scope host"
+    assert lines[3] == "The 15-minute load average of uptime per host thread."
+
+
+def test_rule_ids_carry_their_tip_wherever_the_markup_shows_them(demo, demo_html):
+    from harvester_reports.report.help import rule_tip
+    rule = next(r for r in demo.rules if r["id"] == "HW-EMULATED-NIC")
+    tip = "data-tip='%s'" % rule_tip(rule).replace("'", "&#x27;")
+    problems = demo_html[demo_html.index("id='p-problems'"):demo_html.index("<!--/p-problems-->")]
+    findings = demo_html[demo_html.index("id='p-findings'"):demo_html.index("<!--/p-findings-->")]
+    assert "<a href='#rule-HW-EMULATED-NIC' %s>" % tip in problems
+    assert "<td %s><code>HW-EMULATED-NIC</code>" % tip in findings
+
+
+def test_help_texts_are_escaped(hostile):
+    page = render_html(hostile)
+    assert "<img" not in page.replace("&lt;img", "")
+    assert re.search(r"data-tip='[^']*&lt;img src=x onerror=alert\(1\)&gt;&quot;&#x27;;", page)
+
+
+def test_stat_tiles_and_the_data_block_carry_help(demo_html):
+    import json
+    assert "data-tip='Checks that could not be evaluated" in demo_html
+    data = json.loads(re.search(r"id='hr-data'>(.*?)</script>", demo_html, re.S).group(1))
+    assert data["vms"][0]["tip"].startswith("%s/%s\n" % (data["vms"][0]["ns"], data["vms"][0]["n"]))
+    assert "Findings: " in data["hosts"][0]["tip"]
+    assert set(data["help"]["sev"]) >= {"critical", "warning", "info"}
+
+
+def test_a_long_first_sentence_is_cut_at_a_word():
+    from harvester_reports.report.help import first_sentence
+    text = first_sentence("word " * 100)
+    assert text.endswith(" ...") and len(text) <= 224 and "wor ..." not in text
+    assert first_sentence("Short one. Then more.") == "Short one."

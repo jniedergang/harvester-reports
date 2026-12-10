@@ -110,6 +110,9 @@ dl.hw dt{color:var(--muted)} dl.hw dd{margin:0;word-break:break-word;white-space
 .js .rules tr.more{display:table-row!important} .scroll{max-height:none!important;overflow:visible}
 th{position:static} header,th,.kpi,.critical,.warning,.info,svg,.seg,.meter,.heat td{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 th button.sort::after{content:none}}
+.hr-tip{position:fixed;z-index:30;max-width:24rem;background:var(--tip);color:var(--tip-ink);font-size:.8rem;line-height:1.35;
+padding:.45rem .65rem;border-radius:4px;pointer-events:none;box-shadow:0 4px 14px var(--shadow)}
+.hr-tip b,.hr-tip span{display:block} .hr-tip b{font-weight:600;margin-bottom:.1rem}
 """
 
 # Applied in <head> so a stored choice of the theme switch shows from the first paint.
@@ -164,11 +167,11 @@ q.addEventListener('input',function(){tbl.filter();counts();});textPred(tbl,q);b
 tbl.count=el('span',{cls:'count','aria-live':'polite'});var wrap=tbl.t.parentNode;wrap.parentNode.insertBefore(box,wrap);return box;}
 function vmKey(i){var v=DATA.vms[i];return (MULTI?DATA.clusters[v.c]+'/':'')+v.ns+'/'+v.n;}
 var VMS={};DATA.vms.forEach(function(v,i){VMS[vmKey(i)]=i;});
-function vmButton(cell,i){var b=el('button',{type:'button',cls:'vm'});while(cell.firstChild)b.appendChild(cell.firstChild);
+function vmButton(cell,i){if(!cell.hasAttribute('data-tip')&&DATA.vms[i].tip)cell.setAttribute('data-tip',DATA.vms[i].tip);var b=el('button',{type:'button',cls:'vm'});while(cell.firstChild)b.appendChild(cell.firstChild);
 b.addEventListener('click',function(ev){ev.stopPropagation();go({vm:vmKey(i),host:null});});cell.appendChild(b);}
 var HOSTS_DATA=DATA.hosts||[];function hostKey(i){var h=HOSTS_DATA[i];return (MULTI?DATA.clusters[h.c]+'/':'')+h.n;}
 var HOSTS={};HOSTS_DATA.forEach(function(h,i){HOSTS[hostKey(i)]=i;});
-function hostButton(cell,i){var b=el('button',{type:'button',cls:'vm'});while(cell.firstChild)b.appendChild(cell.firstChild);
+function hostButton(cell,i){if(!cell.hasAttribute('data-tip')&&HOSTS_DATA[i].tip)cell.setAttribute('data-tip',HOSTS_DATA[i].tip);var b=el('button',{type:'button',cls:'vm'});while(cell.firstChild)b.appendChild(cell.firstChild);
 b.addEventListener('click',function(ev){ev.stopPropagation();go({host:hostKey(i),vm:null});});cell.appendChild(b);}
 function ruleCounts(tb){var all=tb.getAttribute('data-counts').split(';').map(function(x){return x.split(',').map(Number);});
 if(state.ci!=='*')return all[+state.ci]||[0,0,0,0];return all.reduce(function(a,b){return a.map(function(x,i){return x+b[i];});},[0,0,0,0]);}
@@ -219,6 +222,24 @@ c.textContent=n;c.classList.toggle('hide',!n);c.classList.add('warn');}}
 function applyCluster(){$$('[data-scope]').forEach(function(n){var s=n.getAttribute('data-scope'),only=n.hasAttribute('data-only');
 n.classList.toggle('hide',!(s==='*'?state.ci==='*':(only?state.ci===s:(state.ci==='*'||state.ci===s))));});
 updateRules();tables.forEach(function(t){t.filter();});counts();}
+// help layer: one tooltip for every element with data-tip (hover, keyboard focus, touch; Escape closes)
+var HELP=DATA.help||{sev:{},st:{}};
+function ruleTip(n,rid){var c=d.getElementById('rule-'+rid);c=c&&c.rows[0].cells[0];if(c&&c.getAttribute('data-tip'))n.setAttribute('data-tip',c.getAttribute('data-tip'));return n;}
+function sevBadge(s){return el('span',{cls:s,text:s.toUpperCase(),'data-tip':HELP.sev[s]||s});}
+var tip=el('div',{cls:'hr-tip hide',role:'tooltip',id:'hr-tip'}),tipFor=null;d.body.appendChild(tip);
+function showTip(t){var text=t.getAttribute('data-tip');if(!text)return;if(tipFor&&tipFor!==t)tipFor.removeAttribute('aria-describedby');
+while(tip.firstChild)tip.removeChild(tip.firstChild);var lines=text.split('\n');tip.appendChild(el('b',{text:lines[0]}));
+lines.slice(1).forEach(function(l){tip.appendChild(el('span',{text:l}));});tip.classList.remove('hide');tipFor=t;t.setAttribute('aria-describedby','hr-tip');
+var r=t.getBoundingClientRect(),w=tip.offsetWidth,h=tip.offsetHeight,vw=root.clientWidth,vh=root.clientHeight;
+var x=Math.min(Math.max(4,r.left),vw-w-4),y=r.bottom+6;if(y+h>vh-4)y=Math.max(4,r.top-h-6);tip.style.left=Math.max(4,x)+'px';tip.style.top=y+'px';}
+function hideTip(){if(tipFor)tipFor.removeAttribute('aria-describedby');tipFor=null;tip.classList.add('hide');}
+function tipOf(n){return n&&n.closest?n.closest('[data-tip]'):null;}
+d.addEventListener('pointerover',function(ev){var t=tipOf(ev.target);if(t)showTip(t);else if(ev.pointerType!=='touch')hideTip();});
+d.addEventListener('pointerout',function(ev){if(tipFor&&ev.pointerType!=='touch'&&!(ev.relatedTarget&&tipFor.contains(ev.relatedTarget)))hideTip();});
+d.addEventListener('pointerdown',function(ev){if(ev.pointerType==='touch'){var t=tipOf(ev.target);if(t)showTip(t);else hideTip();}});
+d.addEventListener('focusin',function(ev){var t=tipOf(ev.target);if(t)showTip(t);else hideTip();});
+d.addEventListener('focusout',hideTip);window.addEventListener('scroll',function(){if(tipFor)showTip(tipFor);},true);
+d.addEventListener('keydown',function(ev){if(ev.key==='Escape'&&tipFor)hideTip();},true);
 // tabs
 var bar=el('div',{cls:'tabbar'}),list=el('div',{role:'tablist','aria-label':'Report sections'}),order=[];bar.appendChild(list);
 $$('section.panel').forEach(function(p){var t=p.getAttribute('data-tab'),cnt=el('span',{cls:'cnt hide'});
@@ -274,7 +295,7 @@ panel.appendChild(el('h3',{text:'Findings ('+found.length+')'}));if(!found.lengt
 ['critical','warning','info'].forEach(function(s){var fs=found.filter(function(f){return f.sev===s;});if(!fs.length)return;
 var ul=el('ul');fs.forEach(function(f){var rid=f.tb.id.slice(5),link=el('button',{type:'button',cls:'link',text:rid}),fx=f.tb.querySelector('p.fx');
 link.addEventListener('click',function(){go({tab:'findings',vm:null,rule:rid});});
-var li=el('li',{},[el('span',{cls:s,text:s.toUpperCase()}),' ',link,' '+f.tb.rows[0].cells[1].textContent]);
+var li=el('li',{},[sevBadge(s),' ',ruleTip(link,rid),' '+f.tb.rows[0].cells[1].textContent]);
 if(f.detail)li.appendChild(el('div',{cls:'det',text:f.detail}));if(fx){var p=fx.cloneNode(true);p.className='fix';li.appendChild(p);}ul.appendChild(li);});panel.appendChild(ul);});
 panel.appendChild(el('h3',{text:'Recent warnings'+(v.ev?' ('+v.ev.length+')':'')}));
 if(!v.ev||!v.ev.length)panel.appendChild(el('p',{cls:'note',text:v.ev?'No Warning event.':'Events not read for this namespace.'}));
@@ -290,7 +311,7 @@ panel.appendChild(el('h3',{text:'Findings ('+found.length+')'}));if(!found.lengt
 ['critical','warning','info'].forEach(function(s){var fs=found.filter(function(f){return f.sev===s;});if(!fs.length)return;
 var ul=el('ul');fs.forEach(function(f){var rid=f.tb.id.slice(5),link=el('button',{type:'button',cls:'link',text:rid}),fx=f.tb.querySelector('p.fx');
 link.addEventListener('click',function(){go({tab:'findings',vm:null,host:null,rule:rid});});
-var li=el('li',{},[el('span',{cls:s,text:s.toUpperCase()}),' ',link,' '+f.tb.rows[0].cells[1].textContent]);
+var li=el('li',{},[sevBadge(s),' ',ruleTip(link,rid),' '+f.tb.rows[0].cells[1].textContent]);
 if(f.detail)li.appendChild(el('div',{cls:'det',text:f.detail}));if(fx){var p=fx.cloneNode(true);p.className='fix';li.appendChild(p);}ul.appendChild(li);});panel.appendChild(ul);});}
 function openHost(i){var h=HOSTS_DATA[i];if(!opener)opener=d.activeElement;while(panel.firstChild)panel.removeChild(panel.firstChild);
 var close=el('button',{type:'button',cls:'close',text:'Close'});close.addEventListener('click',function(){go({vm:null,host:null});});
@@ -325,6 +346,9 @@ window.addEventListener('popstate',function(){apply(parseHash());});window.addEv
 // print: everything expanded, then back to the previous state
 var wasOpen=[];window.addEventListener('beforeprint',function(){wasOpen=$$('details').filter(function(x){return !x.open;});wasOpen.forEach(function(x){x.open=true;});});
 window.addEventListener('afterprint',function(){wasOpen.forEach(function(x){x.open=false;});wasOpen=[];});
+$$('a[href^="#rule-"]:not([data-tip])').forEach(function(a){ruleTip(a,a.getAttribute('href').slice(6));});
+$$('span.critical,span.warning,span.info').forEach(function(b){if(!b.hasAttribute('data-tip'))b.setAttribute('data-tip',HELP.sev[b.className]||b.className);});
+$$('span.st').forEach(function(b){var k=b.className.split(' ')[1];if(HELP.st[k])b.setAttribute('data-tip',HELP.st[k]);});
 applyCluster();apply(parseHash());
 })();
 """

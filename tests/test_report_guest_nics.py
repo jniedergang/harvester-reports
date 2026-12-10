@@ -156,7 +156,7 @@ def test_adapter_without_properties_round_trips_through_the_csv(tmp_path):
 
 
 def test_per_vm_table_headers_are_title_case():
-    sec = _section(render_html(_result(_fleet())))
+    sec = re.sub(r" data-tip='[^']*'", "", _section(render_html(_result(_fleet()))))  # 0.12.0: header help
     head = re.search(r"<table id='guestnics'><thead><tr>(.*?)</tr>", sec).group(1)
     assert re.findall(r"<th[^>]*>([^<]*)</th>", head) == [
         "Cluster", "Namespace", "VM", "Adapter", "Model", "Driver version", "Receive buffers", "Transmit buffers",

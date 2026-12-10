@@ -85,3 +85,37 @@ def test_print_is_always_light(browser, demo_url):
     assert _bg(p) == LIGHT_BG
     assert not p.locator("header button.theme").is_visible()
     ctx.close()
+
+
+def _tip(p):
+    return p.locator("#hr-tip")
+
+
+def test_a_rule_id_shows_its_tooltip_on_hover_and_escape_closes_it(page):
+    link = page.locator("#problems a[href='#rule-HW-EMULATED-NIC']").first
+    link.hover()
+    assert _tip(page).is_visible() and _tip(page).get_attribute("role") == "tooltip"
+    assert _tip(page).locator("b").text_content() == "HW-EMULATED-NIC"
+    assert "critical, scope" in _tip(page).text_content()
+    assert link.get_attribute("aria-describedby") == "hr-tip"
+    page.keyboard.press("Escape")
+    assert not _tip(page).is_visible() and link.get_attribute("aria-describedby") is None
+
+
+def test_a_column_header_shows_its_help_on_keyboard_focus(page):
+    page.click("#tab-vms")
+    page.locator("#vms th", has_text="vCPU").locator("button").focus()
+    assert _tip(page).is_visible() and "Unit: vCPU" in _tip(page).text_content()
+    box, vw = _tip(page).bounding_box(), page.viewport_size["width"]
+    assert box["x"] >= 0 and box["x"] + box["width"] <= vw  # kept inside the viewport
+
+
+def test_names_badges_and_side_panel_rules_get_tips(page):
+    page.click("#tab-vms")
+    page.locator("#vms button.vm").first.hover()
+    assert "Findings:" in _tip(page).text_content()
+    page.locator("#vms button.vm").first.click()
+    page.locator("[role=dialog] button.link").first.hover()
+    assert ", scope " in _tip(page).text_content()
+    page.locator("[role=dialog] span.critical, [role=dialog] span.warning, [role=dialog] span.info").first.hover()
+    assert _tip(page).is_visible()

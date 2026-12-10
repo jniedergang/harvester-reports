@@ -13,6 +13,7 @@ from collections import defaultdict
 from harvester_reports.config import DEFAULTS
 from harvester_reports.drivers import driver_family, is_vmdp, version_tuple
 from harvester_reports.report.assets import CSS, JS, THEME_BOOT
+from harvester_reports.report.help import KPI_HELP, SEVERITY_HELP, STATUS_HELP, column_help, host_tip, rule_tip, vm_tip
 from harvester_reports.guest_network import receive_buffers, transmit_buffers
 from harvester_reports.report.tabular import (VM_COLUMNS, driver_rows, guest_nic_rows, host_row, iscsi_summary,
                                               load_per_thread, mtu_summary, vm_row)
@@ -101,12 +102,19 @@ def _json_for_html(obj) -> str:
     return text
 
 
-def _table(head, rows, cls="", tid="") -> str:
-    """head: [(label, sort type)]; rows: already-rendered <tr> strings."""
+def _th(label, typ="", table="", cls="") -> str:
+    """A column header with its help (help.py) in data-tip, shown by the report's tooltip."""
+    tip = column_help(label, table)
+    return "<th%s%s%s>%s</th>" % (" data-type='%s'" % typ if typ else "", " class='%s'" % cls if cls else "",
+                                  " data-tip='%s'" % e(tip) if tip else "", e(label))
+
+
+def _table(head, rows, cls="", tid="", ctx="") -> str:
+    """head: [(label, sort type)]; rows: already-rendered <tr> strings; ctx: the table name for the
+    column help of labels that mean something else in that table."""
     return "<div class='scroll%s'><table%s%s><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>" % (
         " fit" if "compact" in cls else "", " id='%s'" % tid if tid else "", " class='%s'" % cls if cls else "",
-        "".join("<th data-type='%s'>%s</th>" % (t, e(h)) if t else "<th>%s</th>" % e(h) for h, t in head),
-        "".join(rows))
+        "".join(_th(h, t, ctx or tid) for h, t in head), "".join(rows))
 
 
 class _Index:
@@ -184,16 +192,17 @@ def _kpis(index, ci) -> str:
 
     def tile(n, label, cls):
         if cls in SEVERITIES:  # a link to the Problems tab, pre-filtered on this severity by the script
-            return ("<a class='kpi k-%s' href='#p-problems' data-sev='%s' title='Show the %s findings'><b>%d</b><i></i>%s</a>"
-                    % (cls, cls, cls, n, e(label)))
-        return "<div class='kpi%s'><b>%d</b>%s%s</div>" % (" k-" + cls if cls else "", n, "<i></i>" if cls else "", e(label))
+            return ("<a class='kpi k-%s' href='#p-problems' data-sev='%s' data-tip='%s'><b>%d</b><i></i>%s</a>"
+                    % (cls, cls, e(KPI_HELP.get(label, "")), n, e(label)))
+        return "<div class='kpi%s' tabindex='0' data-tip='%s'><b>%d</b>%s%s</div>" % (
+            " k-" + cls if cls else "", e(KPI_HELP.get(label, label)), n, "<i></i>" if cls else "", e(label))
     return "<div class='kpis'>%s</div>" % "".join(tile(*item) for item in items)
 
 
 def _collection_badge(index, ci) -> str:
     errors = sum(len(c.errors) for _, c in _clusters(index, ci))
     if not errors:
-        return "<p class='badge ok'>Collection complete</p>"
+        return "<p class='badge ok' data-tip='Every kind was read without a partial error'>Collection complete</p>"
     return ("<p class='badge partial'><a href='#p-collection'>Partial collection: %s not collected</a></p>"
             % _plural(errors, "item"))
 
@@ -207,8 +216,9 @@ def _top_rules(index, ci) -> str:
     if not ranked:
         return "<p class='note'>No rule found an affected VM.</p>"
     return "<h3>Top rules by affected VMs</h3><ol class='top'>%s</ol>" % "".join(
-        "<li><span class='%s'>%s</span> <a href='#rule-%s'>%s</a> %s <span class='n'>%s</span></li>"
-        % (e(r["severity"]), e(r["severity"].upper()), e(r["id"]), e(r["id"]), e(r["title"]), _plural(-a, "VM"))
+        "<li><span class='%s'>%s</span> <a href='#rule-%s' data-tip='%s'>%s</a> %s <span class='n'>%s</span></li>"
+        % (e(r["severity"]), e(r["severity"].upper()), e(r["id"]), e(rule_tip(r)), e(r["id"]), e(r["title"]),
+           _plural(-a, "VM"))
         for a, _, _, r in sorted(ranked)[:5])
 
 
@@ -237,7 +247,7 @@ def _summary(index) -> str:
                                               len(c.vms), sev["critical"], sev["warning"], sev["info"],
                                               "complete" if not c.errors else "partial (%d)" % len(c.errors)))
         out.append(_table([("cluster", ""), ("source", ""), ("Harvester", "ver"), ("VMs", "num"), ("critical", "num"),
-                           ("warning", "num"), ("info", "num"), ("collection", "")], rows, cls="compact"))
+                           ("warning", "num"), ("info", "num"), ("collection", "")], rows, cls="compact", ctx="clusters"))
     out.append(_top_rules(index, None))
     out.append("<p class='note'>Generated %s by harvester-reports %s.</p></div>" % (e(r.generated_at), e(r.tool_version)))
     if index.multi:
@@ -283,11 +293,12 @@ def _problems(index) -> str:
         hi = index.host_ids.get((ci, f.target)) if vi is None else None
         attr = " data-vm='%d'" % vi if vi is not None else (" data-host='%d'" % hi if hi is not None else "")
         rows.append("<tr data-c='%d' data-fsev='%s' data-rule='%s' data-kind='%s' data-scope-v='%s'>%s<td><span class='%s'>"
-                    "%s</span></td><td><a href='#rule-%s'><code>%s</code></a> %s</td><td>%s</td><td>%s</td><td%s>%s</td>"
+                    "%s</span></td><td><a href='#rule-%s' data-tip='%s'><code>%s</code></a> %s</td><td>%s</td><td>%s</td><td%s>%s</td>"
                     "<td class='det'>%s</td><td>%s</td></tr>" % (
                         ci, e(f.severity), e(f.rule_id), _target_kind(index, ci, f.target), e(rule.get("scope", "")),
                         "<td>%s</td>" % e(r.clusters[ci].name) if index.multi else "", e(f.severity),
-                        e(f.severity.upper()), e(f.rule_id), e(f.rule_id), e(rule.get("title", "")),
+                        e(f.severity.upper()), e(f.rule_id), e(rule_tip(rule or {"id": f.rule_id})), e(f.rule_id),
+                        e(rule.get("title", "")),
                         e(rule.get("scope", "")), _target_kind(index, ci, f.target), attr, e(f.target), e(f.detail),
                         "yes" if rule.get("restart") else "no"))
     out.append(_table(head, rows, tid="problems"))
@@ -307,15 +318,15 @@ def _findings(index) -> str:
     head = [("Rule", ""), ("Title", ""), ("Severity", "sev"), ("Scope", ""), ("Affected VMs", "num"),
             ("Findings", "num"), ("Pass", "num"), ("Not evaluable", "num")]
     out = ["<h2>Findings by rule</h2><div class='scroll'><table id='rules' class='rules'><thead><tr>%s</tr></thead>"
-           % "".join("<th data-type='%s'>%s</th>" % (t, h) if t else "<th>%s</th>" % h for h, t in head)]
+           % "".join(_th(h, t, "rules") for h, t in head)]
     for rule in sorted(r.rules, key=lambda x: (ORDER.get(x["severity"], 9), bucket(x), x["id"])):
         rid, sev, items = rule["id"], rule["severity"], index.by_rule.get(rule["id"], [])
         f, p, n, a = index.counts(rid)
         per_cluster = ";".join("%d,%d,%d,%d" % index.counts(rid, ci) for ci in range(n_clusters))
         out.append("<tbody class='rule' id='rule-%s' data-sev='%s' data-scope-v='%s' data-counts='%s'>"
-                   "<tr class='main'><td><code>%s</code></td><td>%s</td><td><span class='%s'>%s</span></td><td>%s</td>"
+                   "<tr class='main'><td data-tip='%s'><code>%s</code></td><td>%s</td><td><span class='%s'>%s</span></td><td>%s</td>"
                    "<td>%d</td><td>%d</td><td>%d</td><td>%d</td></tr>"
-                   % (e(rid), e(sev), e(rule.get("scope", "")), per_cluster, e(rid), e(rule["title"]), e(sev),
+                   % (e(rid), e(sev), e(rule.get("scope", "")), per_cluster, e(rule_tip(rule)), e(rid), e(rule["title"]), e(sev),
                       e(sev.upper()), e(rule.get("scope", "")), a, f, p, n))
         out.append("<tr class='more'><td colspan='8'><details%s><summary>Why, fix and affected targets</summary>"
                    % (" open" if items and sev == "critical" else ""))
@@ -325,7 +336,7 @@ def _findings(index) -> str:
         if rule.get("references"):
             out.append("<p><b>References.</b> %s</p>" % ", ".join(reference_link(u) for u in rule["references"]))
         if items:
-            head_cells = "<th>Cluster</th>" if index.multi else ""
+            head_cells = _th("Cluster") if index.multi else ""
             rows = []
             for ci, x in items:
                 vi = index.vm_ids.get((ci, x.target))
@@ -334,8 +345,8 @@ def _findings(index) -> str:
                 rows.append("<tr data-c='%d' data-fsev='%s'>%s<td%s>%s</td><td>%s</td></tr>" % (
                     ci, e(x.severity), "<td>%s</td>" % e(r.clusters[ci].name) if index.multi else "", attr,
                     e(x.target), e(x.detail)))
-            out.append("<table class='targets'><thead><tr>%s<th>Target</th><th>Detail</th></tr></thead><tbody>%s"
-                       "</tbody></table>" % (head_cells, "".join(rows)))
+            out.append("<table class='targets'><thead><tr>%s%s%s</tr></thead><tbody>%s</tbody></table>"
+                       % (head_cells, _th("Target"), _th("Detail"), "".join(rows)))
         out.append("</details></td></tr></tbody>")
     out.append("</table></div>")
     return "".join(out)
@@ -344,12 +355,11 @@ def _findings(index) -> str:
 # --- Virtual machines ------------------------------------------------------------------------
 
 def _vm_table(index) -> str:
-    head = "<th>cluster</th>" if index.multi else ""
+    head = _th("cluster") if index.multi else ""
     for k in VM_COLUMNS:
         label, typ = VM_HEADERS.get(k, (k, ""))
-        attrs = (" data-type='%s'" % typ if typ else "") + (" class='vmname'" if k == "name" else "")
-        head += "<th%s title='%s'>%s</th>" % (attrs, e(k), e(label))
-    head += "".join("<th data-type='num' title='%s findings'>%s</th>" % (s, s[:4]) for s in SEVERITIES)
+        head += _th(label, typ, "vms", "vmname" if k == "name" else "")
+    head += "".join(_th(s[:4], "num", "vms") for s in SEVERITIES)
     out = ["<h2>Virtual machines</h2><div class='scroll'><table id='vms'><thead><tr>%s</tr></thead><tbody>" % head]
     for vi, (ci, c, vm) in enumerate(index.vms):
         row = vm_row(vm)
@@ -391,11 +401,10 @@ def _hosts_section(index) -> str:
                "Capacity after the loss of a node: <a href='#rule-CLUSTER-N1-HEADROOM'>CLUSTER-N1-HEADROOM</a>.</p>"
                % "; ".join("%s for %d of %s" % (label, sources[key], _plural(len(index.hosts), "host"))
                            for key, label in SOURCE_LABELS))
-    head = "<th>cluster</th>" if index.multi else ""
+    head = _th("cluster") if index.multi else ""
     for key, label, typ in HOST_TABLE:
-        head += "<th%s%s>%s</th>" % (" data-type='%s'" % typ if typ else "", " class='hostname'" if key == "name" else "",
-                                     e(label))
-    head += "".join("<th data-type='num' title='%s findings'>%s</th>" % (x, x[:4]) for x in SEVERITIES)
+        head += _th(label, typ, "hosts", "hostname" if key == "name" else "")
+    head += "".join(_th(x[:4], "num", "hosts") for x in SEVERITIES)
     out.append("<div class='scroll'><table id='hosts'><thead><tr>%s</tr></thead><tbody>" % head)
     for hi, (ci, c, h) in enumerate(index.hosts):
         row = host_row(h)
@@ -659,10 +668,10 @@ def _host_topics(h):
     return [(t, [r for r in rows if r[1]]) for t, rows in topics]
 
 
-def _host_data(ci, h):
+def _host_data(ci, h, findings=()):
     def src(field):
         return list(h.data_sources.get(field) or [])
-    return {"c": ci, "n": h.name,
+    return {"c": ci, "n": h.name, "tip": host_tip(h, findings),
             "t": [[topic, [[label, text, src(field)] for label, text, field in rows]] for topic, rows in _host_topics(h)],
             "s": [[label, (h.sources.get(key) or {}).get("status", "missing"), (h.sources.get(key) or {}).get("detail", ""),
                    (h.sources.get(key) or {}).get("captured_at", "")] for key, label in SOURCE_LABELS]}
@@ -699,8 +708,8 @@ def _drivers_synthesis(vms, reference) -> str:
            % (len(with_data), _plural(len(vms), "VM"), by_source["agent"], by_source["csv"])]
     missing = sum(reasons.values())
     if missing:
-        out.append("<details><summary>VMs without driver data: %d</summary><table class='compact'><tr><th>Reason</th>"
-                   "<th>VMs</th></tr>%s</table></details>" % (missing, _reasons_rows(reasons)))
+        out.append("<details><summary>VMs without driver data: %d</summary><table class='compact'><tr>%s%s</tr>%s</table>"
+                   "</details>" % (missing, _th("Reason", "", "reasons"), _th("VMs", "", "reasons"), _reasons_rows(reasons)))
     families = defaultdict(lambda: defaultdict(set))
     signatures = defaultdict(lambda: defaultdict(set))  # (family, version) -> signature -> VMs
     for ci, vm in with_data:
@@ -727,7 +736,7 @@ def _drivers_synthesis(vms, reference) -> str:
                     % (e(fam), " <span class='warning'>mixed</span>" if len(versions) > 1 else "", "<br>".join(cells),
                        total, e(latest or "")))
     out.append(_table([("Driver", ""), ("Versions (VMs)", "ver"), ("VMs", "num"), ("Latest known", "ver")], rows,
-                      cls="synthesis"))
+                      cls="synthesis", ctx="synthesis"))
     if signatures:
         out.append(SIGNATURE_LEGEND)
     return "".join(out)
@@ -752,9 +761,10 @@ def _drivers_section(index) -> str:
         return "".join(out) + _nics_section(index)
     cluster_index = {id(c): ci for ci, c in enumerate(result.clusters)}
     out.append("<details><summary>Drivers per VM (%s)</summary><div class='scroll'><table id='drivers'><thead><tr>"
-               "<th>cluster</th><th>namespace</th><th class='vmname'>VM</th><th>driver</th><th data-type='ver'>version"
-               "</th><th>date</th><th>source</th><th>signature</th></tr></thead><tbody>"
-               % ("1 entry" if len(rows) == 1 else "%d entries" % len(rows)))
+               "%s</tr></thead><tbody>" % ("1 entry" if len(rows) == 1 else "%d entries" % len(rows), "".join(
+                   _th(label, typ, "drivers", cls) for label, typ, cls in (
+                       ("cluster", "", ""), ("namespace", "", ""), ("VM", "", "vmname"), ("driver", "", ""),
+                       ("version", "ver", ""), ("date", "", ""), ("source", "", ""), ("signature", "", "")))))
     for c, vm, d in rows:
         ci = cluster_index[id(c)]
         out.append("<tr data-c='%d' data-vm='%d'>%s</tr>" % (
@@ -839,12 +849,13 @@ def _nics_synthesis(vms) -> str:
     missing = sum(reasons.values())
     if missing:
         out.append("<details><summary>VMs without guest network adapter data: %d</summary><table class='compact'>"
-                   "<tr><th>Reason</th><th>VMs</th></tr>%s</table></details>" % (missing, _reasons_rows(reasons)))
+                   "<tr>%s%s</tr>%s</table></details>" % (missing, _th("Reason", "", "reasons"), _th("VMs", "", "reasons"),
+                                                         _reasons_rows(reasons)))
     out.append(_table([("Model", ""), ("Driver", ""), ("Version", "ver"), ("Adapters", "num"), ("VMs", "num")], [
         "<tr><td>%s</td><td>%s</td><td>%s</td><td>%d</td><td>%d</td></tr>" % (e(m), e(n), e(v), x[0], len(x[1]))
         for (m, n, v), x in sorted(drivers.items(), key=lambda i: (i[0][0], i[0][1].lower(),
                                                                     [-p for p in version_tuple(i[0][2])]))],
-        cls="synthesis"))
+        cls="synthesis", ctx="synthesis"))
     if buffers:
         out.append("<p>Receive buffers: %s.</p>" % "; ".join(
             "%s: %s, %d at the default, %d at the maximum" % (e(kw), _plural(t[0], "adapter"), t[1], t[2])
@@ -869,10 +880,12 @@ def _nics_section(index) -> str:
         return "".join(out)
     cluster_index = {id(c): ci for ci, c in enumerate(result.clusters)}
     out.append("<details><summary>Adapters per VM (%s)</summary><div class='scroll'><table id='guestnics'><thead>"
-               "<tr><th>Cluster</th><th>Namespace</th><th class='vmname'>VM</th><th>Adapter</th><th>Model</th>"
-               "<th data-type='ver'>Driver version</th><th data-type='num'>Receive buffers</th>"
-               "<th data-type='num'>Transmit buffers</th><th>RSS</th><th data-type='num'>RSS queues</th>"
-               "<th>VM multiqueue</th></tr></thead><tbody>" % _plural(len(rows), "adapter"))
+               "<tr>%s</tr></thead><tbody>" % (_plural(len(rows), "adapter"), "".join(
+                   _th(label, typ, "guestnics", cls) for label, typ, cls in (
+                       ("Cluster", "", ""), ("Namespace", "", ""), ("VM", "", "vmname"), ("Adapter", "", ""),
+                       ("Model", "", ""), ("Driver version", "ver", ""), ("Receive buffers", "num", ""),
+                       ("Transmit buffers", "num", ""), ("RSS", "", ""), ("RSS queues", "num", ""),
+                       ("VM multiqueue", "", "")))))
     for c, vm, a in rows:
         ci = cluster_index[id(c)]
         props = a.get("properties") or {}
@@ -932,7 +945,7 @@ def _cluster_block(c) -> str:
     out.append("<h3>Nodes (%d)</h3>" % len(f.nodes))
     out.append(_table([("node", ""), ("state", ""), ("CPU", "num"), ("memory GiB", "num"), ("allocatable CPU", "num"),
                        ("allocatable GiB", "num"), ("OS image", "ver"), ("kernel", "ver"), ("labels of interest", "")],
-                      rows) if rows else "<p class='note'>No node read.</p>")
+                      rows, ctx="nodes") if rows else "<p class='note'>No node read.</p>")
     settings = [("Harvester version", f.version), ("Overcommit (%)", ", ".join(
         "%s %s" % (k, v) for k, v in sorted(f.overcommit.items(), key=lambda x: str(x[0]))) if f.overcommit else None),
         ("Migration bandwidth", f.migration_bandwidth), ("Migration network", f.migration_network),
@@ -949,7 +962,7 @@ def _cluster_block(c) -> str:
     out.append("<h3>Networks</h3>")
     if f.nads:
         out.append(_table([("namespace", ""), ("network", ""), ("type", ""), ("cluster network", ""), ("MTU", "num"),
-                           ("disableContainerInterface", "")],
+                           ("disableContainerInterface", "")], ctx="nads", rows=
                           ["<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
                               e(n.get("namespace", "")), e(n.get("name", "")), e(n.get("type", "")),
                               e(n.get("cluster_network", "")), _num(n.get("mtu"), "%d"),
@@ -1076,7 +1089,7 @@ def _collection_block(c, vm_items) -> str:
     hosts = c.cluster.hosts
     if hosts:
         out.append("<h3>Host data sources</h3>")
-        out.append(_table([("host", "")] + [(label, "") for _, label in SOURCE_LABELS], [
+        out.append(_table([("host", "")] + [(label, "") for _, label in SOURCE_LABELS], ctx="hostsources", rows=[
             "<tr><td>%s</td>%s</tr>" % (e(h.name), "".join(
                 "<td><span class='st %s'>%s</span> %s%s</td>" % (
                     {"ok": "read", "partial": "error", "missing": "absent"}.get((h.sources.get(k) or {}).get("status"),
@@ -1116,11 +1129,12 @@ def _collection_section(index) -> str:
 
 # --- Data block for the side panel -----------------------------------------------------------
 
-def _vm_data(ci, vm):
+def _vm_data(ci, vm, findings=()):
     """What the side panel needs beyond the VM table; its findings are read from the Findings
     table (target cells carry data-vm), so the large detail strings are not written twice."""
     return {
-        "c": ci, "ns": vm.namespace, "n": vm.name, "os": vm.os_name or vm.os_family, "st": vm.printable_status
+        "tip": vm_tip(vm, findings), "c": ci, "ns": vm.namespace, "n": vm.name, "os": vm.os_name or vm.os_family,
+        "st": vm.printable_status
         or ("running" if vm.running else "stopped"), "node": vm.node, "cpu": [vm.vcpu, vm.sockets, vm.cores, vm.threads],
         "mem": round(vm.memory_gib or 0, 2), "model": vm.cpu_model, "ded": vm.dedicated_cpu,
         "mt": vm.machine_type, "fw": vm.firmware, "qos": vm.qos_class, "agent": vm.agent_connected,
@@ -1144,8 +1158,9 @@ def _data(index) -> dict:
     return {
         "clusters": [c.name for c in index.result.clusters],
         "errs": [len(c.errors) for c in index.result.clusters],
-        "vms": [_vm_data(ci, vm) for ci, _, vm in index.vms],
-        "hosts": [_host_data(ci, h) for ci, _, h in index.hosts],
+        "vms": [_vm_data(ci, vm, index.by_vm.get(vi, [])) for vi, (ci, _, vm) in enumerate(index.vms)],
+        "hosts": [_host_data(ci, h, index.by_host.get(hi, [])) for hi, (ci, _, h) in enumerate(index.hosts)],
+        "help": {"sev": SEVERITY_HELP, "st": STATUS_HELP},
         "nf": sum(len(c.findings) for c in index.result.clusters),  # the default tab is Problems when > 0
     }
 

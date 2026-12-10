@@ -49,10 +49,10 @@ def test_one_executable_script_and_one_data_block(single):
 
 
 def test_sortable_columns_declare_their_type(single):
-    html = render_html(single)
+    html = re.sub(r" data-tip='[^']*'", "", render_html(single))  # 0.12.0: the help replaces the key title
     vms = _panel(html, "vms")
-    assert "<th data-type='num' title='vcpu'>vCPU</th>" in vms
-    assert "<th data-type='num' title='memory_gib'>memory GiB</th>" in vms
+    assert "<th data-type='num'>vCPU</th>" in vms
+    assert "<th data-type='num'>memory GiB</th>" in vms
     findings = _panel(html, "findings")
     assert "<th data-type='sev'>Severity</th>" in findings
     assert "<th data-type='num'>Affected VMs</th>" in findings
