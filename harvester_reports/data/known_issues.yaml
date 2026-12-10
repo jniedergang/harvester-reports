@@ -49,13 +49,199 @@ entries:
   severity: info
   title: Nested virtualization enabled in the KVM module
   description: >-
-    The kvm_intel or kvm_amd module runs with nested=Y (the kernel default): a guest can run its own hypervisor.
-    This is context for the kernel CVEs that only a guest using nested virtualization can exploit; Harvester keeps
-    the default.
+    The kvm_intel or kvm_amd module is explicitly set to nested=Y (kernel command line or /etc/modprobe.d): a
+    guest can run its own hypervisor. This is context for the kernel CVEs that only a guest using nested
+    virtualization can exploit. The kernel default (nested on) is not shown in a support bundle, so the entry
+    is not evaluable when the parameter is not set explicitly; the CVE entries carry the version window.
   condition:
-    host_module_param: {module: [kvm_intel, kvm_amd], param: nested, equals: "Y", default: "Y"}
+    host_module_param: {module: [kvm_intel, kvm_amd], param: nested, equals: "Y"}
   refs:
   - https://github.com/harvester/harvesterhci.io/pull/113
   fix: >-
     If no VM needs nested virtualization, disable it with the kernel argument kvm_intel.nested=0 (or
     kvm_amd.nested=0) through the OEM kernel arguments, then reboot the node; otherwise keep the kernel up to date.
+- id: KI-CVE-2026-53359-JANUSCAPE
+  severity: critical
+  title: KVM shadow paging use-after-free (CVE-2026-53359) in the host kernel
+  description: >-
+    The host kernel shipped before Harvester 1.7.3 and 1.8.2 has a KVM shadow paging use-after-free that a guest
+    using nested virtualization can exploit to escape to the host. Nested virtualization is on by default in the
+    kernel and the bundle does not show the module value: disabling it is the mitigation, which the tool cannot
+    see (see KI-KVM-NESTED-ENABLED). The same base OS update fixes CVE-2026-43499 and CVE-2026-46242.
+  versions:
+    harvester: ["<1.7.3", ">=1.8.0 <1.8.2"]
+  refs:
+  - https://github.com/harvester/harvester/issues/11209
+  - https://github.com/harvester/harvester/issues/11210
+  - https://github.com/harvester/harvesterhci.io/pull/113
+  fixed_in: v1.7.3 or v1.8.2
+  fix: >-
+    Until the upgrade, disable KVM nested virtualization on every host (kvm_intel.nested=0 or kvm_amd.nested=0 in
+    the OEM kernel arguments; the VMs of the host must be moved and the host rebooted), as the Harvester
+    knowledge base describes.
+- id: KI-CVE-2026-98432
+  severity: critical
+  title: IPv4 options use-after-free (CVE-2026-98432) in the host kernel
+  description: >-
+    The host kernel of Harvester 1.7, 1.8 before 1.8.3 and 1.9.0 frees IPv4 socket options before an RCU grace
+    period (CVE-2026-98432), reachable from the network. No complete mitigation is published.
+  versions:
+    harvester: [">=1.7.0 <1.8.3", ">=1.9.0 <1.9.1"]
+  refs:
+  - https://github.com/harvester/harvester/issues/12110
+  - https://github.com/harvester/harvester/issues/12238
+  fixed_in: v1.8.3 or v1.9.1
+  fix: >-
+    Upgrade the cluster; the 1.7 line has no release carrying the fix.
+- id: KI-CVE-2026-99999-PWNESCAPE
+  severity: critical
+  title: IPv4 checksum guest-to-host escape (CVE-2026-99999) in the host kernel
+  description: >-
+    The host kernel of Harvester 1.7, 1.8 before 1.8.3 and 1.9.0 does not validate checksum_start before
+    completing an IPv4 checksum (CVE-2026-99999): a KVM guest can escape to its host. No workaround is published.
+  versions:
+    harvester: [">=1.7.0 <1.8.3", ">=1.9.0 <1.9.1"]
+  refs:
+  - https://github.com/harvester/harvester/issues/11998
+  - https://github.com/harvester/harvester/issues/12237
+  fixed_in: v1.8.3 or v1.9.1
+  fix: >-
+    Upgrade the cluster; the 1.7 line has no release carrying the fix.
+- id: KI-PCIDEVICE-HOTPLUG-LIBVIRT55
+  severity: warning
+  title: PCI passthrough VMs fail with a hotplugged volume on Harvester 1.7.0 and 1.7.1
+  description: >-
+    On Harvester 1.7.0 and 1.7.1 a VM with a PCI passthrough device fails to sync when a volume is hotplugged
+    into it (libvirt error code 55, "transient domains do not have any persistent config"), which guest clusters
+    with CSI volumes on GPU nodes do. The finding means PCI passthrough is enabled on a device of the cluster;
+    whether a passthrough VM also has a hotplugged volume is not checked.
+  versions:
+    harvester: [">=1.7.0 <1.7.2"]
+  condition:
+    field_equals: {kind: PciDeviceClaim, field: status.passthroughEnabled, equals: true}
+  refs:
+  - https://github.com/harvester/harvester/issues/10505
+  - https://github.com/harvester/harvester/issues/10029
+  fixed_in: v1.7.2
+  fix: >-
+    Until the upgrade, do not hotplug volumes into VMs that use PCI passthrough.
+- id: KI-ARM-CPU-PINNING
+  severity: info
+  title: CPU pinning breaks VMs on arm64 nodes before Harvester 1.7.1
+  description: >-
+    Before Harvester 1.7.1 a VM with dedicated CPU placement (CPU pinning) on an arm64 node crash-loops in its
+    virt-launcher pod. The finding means the cluster has an arm64 node on an affected version; whether a VM uses
+    CPU pinning is not checked.
+  versions:
+    harvester: ["<1.7.1"]
+  condition:
+    node_arch: arm64
+  refs:
+  - https://github.com/harvester/harvester/issues/9783
+  fixed_in: v1.7.1
+  fix: >-
+    Until the upgrade, do not enable CPU pinning on VMs that run on arm64 nodes.
+- id: KI-VM-DHCP-CONTROLLER-1-6
+  severity: warning
+  title: vm-dhcp-controller 1.6 gives no address to new VMs
+  description: >-
+    The vm-dhcp-controller add-on shipped with Harvester 1.6.0 and 1.6.1 can stop finding the network
+    configuration of new VMs ("no effective network configs found for vm"): they start without an IP address.
+    A controller image pinned to another version in the add-on values is not seen by the tool.
+  versions:
+    harvester: [">=1.6.0 <1.6.2"]
+  condition:
+    addon_enabled: harvester-vm-dhcp-controller
+  refs:
+  - https://github.com/harvester/harvester/issues/9212
+  fixed_in: v1.6.2
+  fix: >-
+    Upgrade the cluster (1.6.2 or 1.7.0 carry the fixed controller).
+- id: KI-ADDON-VCLUSTER-DEPRECATED
+  severity: info
+  title: rancher-vcluster add-on deprecated
+  description: >-
+    The rancher-vcluster add-on is deprecated since Harvester 1.9.1, where the rancher-k3k add-on replaces it,
+    and is removed in 1.10: an upgrade to 1.10 needs the migration first.
+  versions:
+    harvester: [">=1.9.1"]
+  condition:
+    addon_enabled: rancher-vcluster
+  refs:
+  - https://github.com/harvester/harvester/issues/10650
+  - https://github.com/harvester/harvester/issues/11511
+  fix: >-
+    Move the embedded Rancher to the rancher-k3k add-on before upgrading to 1.10, then disable rancher-vcluster.
+- id: KI-KUBECONFIG-ENDPOINT-REGRESSION
+  severity: warning
+  title: Harvester kubeconfig endpoint refuses non-admin users on 1.7.2 and 1.8.1
+  description: >-
+    On Harvester 1.7.2 and 1.8.1 the kubeconfig endpoint answers 401 to any Rancher user not named admin, so
+    creating or upgrading a guest cluster from Rancher fails for them. It matters only for a cluster managed by
+    Rancher, which the tool does not check; a published hotfix is not seen either.
+  versions:
+    harvester: ["==1.7.2", "==1.8.1"]
+  refs:
+  - https://github.com/harvester/harvester/issues/11129
+  - https://github.com/harvester/harvester/issues/11161
+  - https://github.com/harvester/harvester/issues/11152
+  fixed_in: v1.7.3 or v1.8.2
+  fix: >-
+    Upgrade the cluster, or apply the hotfix referenced in the issues.
+- id: KI-NIC-RENAME-1-7-0
+  severity: critical
+  title: Upgrade from 1.6 to 1.7.0 can rename network interfaces
+  description: >-
+    The upgrade from Harvester 1.6 to 1.7.0 moves the hosts to NetworkManager and a newer kernel whose drivers
+    can rename interfaces (ens1f0 becomes ens1f0np0 with i40e or ice): the management network and VLAN uplinks
+    are lost after the reboot. 1.7.1 pins the names at upgrade time (bond members from 1.7.2). The finding means
+    an upgrade to v1.7.0 is recorded on a 1.6 cluster; HOST-NIC-NAME-UNPINNED checks the pins of each host.
+  versions:
+    harvester: [">=1.6.0 <1.7.0"]
+  condition:
+    field_equals: {kind: HarvesterUpgrade, field: spec.version, in: [v1.7.0, 1.7.0]}
+  refs:
+  - https://github.com/harvester/harvester/issues/9802
+  - https://github.com/harvester/harvester/pull/9877
+  - https://github.com/harvester/harvester/issues/10397
+  - https://github.com/harvester/harvester/issues/10446
+  fixed_in: v1.7.1
+  fix: >-
+    Upgrade to 1.7.2 or later instead, or pin every uplink and bond member name with ifname=<name>:<MAC> in the
+    OEM kernel arguments before the upgrade.
+  upgrade_blocker: true
+- id: KI-CPU-HT-TOPOLOGY-1-9-0
+  severity: warning
+  title: Live migrations fail with an ht CPU feature mismatch after the upgrade to 1.9.0
+  description: >-
+    During the upgrade from Harvester 1.8 to 1.9.0, QEMU 10 reports the ht feature for VMs with more than one
+    vCPU per socket using host-model or a named CPU model, and their live migrations fail ("guest CPU doesn't
+    match specification: extra features: ht"), which stalls node drains. host-passthrough VMs are not affected.
+    The finding means an upgrade to v1.9.0 is recorded on a 1.8 cluster; the VMs are not checked.
+  versions:
+    harvester: [">=1.8.0 <1.9.0"]
+  condition:
+    field_equals: {kind: HarvesterUpgrade, field: spec.version, in: [v1.9.0, 1.9.0]}
+  refs:
+  - https://github.com/harvester/harvester/issues/11615
+  - https://github.com/harvester/upgrade-helpers/pull/61
+  fixed_in: v1.9.1
+  fix: >-
+    Target 1.9.1 instead of 1.9.0.
+  upgrade_blocker: true
+- id: KI-NTP-SYNC-STATUS
+  severity: info
+  title: node-manager NTP sync status floods on 1.4.0 to 1.4.2 and 1.5.0
+  description: >-
+    On Harvester 1.4.0 to 1.4.2 and 1.5.0, node-manager compares the NTP synchronisation status wrongly and
+    rewrites it in a loop ("Prepare update the NTPSync Status"), loading the API server.
+  versions:
+    harvester: [">=1.4.0 <1.4.3", "==1.5.0"]
+  condition:
+    setting: {name: ntp-servers, non_empty: true}
+  refs:
+  - https://github.com/harvester/harvester/issues/7696
+  - https://github.com/harvester/node-manager/pull/73
+  fixed_in: v1.4.3 or v1.5.1
+  fix: >-
+    Upgrade the cluster.

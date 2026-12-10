@@ -62,6 +62,10 @@ versions compare every number of the release string (`6.4.0-150600.23.53-default
 | `all`, `any` | list of conditions | every one / at least one holds |
 | `not` | one condition | the condition is false |
 
+`default` turns an unread module parameter into a value: since a support bundle never shows the running
+value of a parameter left at its default, a `default` makes the entry decide on an assumption. The built-in
+table uses none (`KI-KVM-NESTED-ENABLED` is not evaluable unless nested is set explicitly).
+
 `kind` is one of the kinds the tool collects for these rules (`harvester_reports.snapshot.SLIM_KINDS`), on their
 trimmed form: metadata, plus the spec and status fields the trimmers keep.
 

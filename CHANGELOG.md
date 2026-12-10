@@ -63,6 +63,12 @@ audit is unchanged.
 - `HOST-KERNEL-ERRORS` reports read-only filesystems (kernel remounts and runtime EROFS errors, critical; the
   read-only root image is never reported) and cross-links the OOM kills that chose a VM's qemu.
 - `MIGRATION-FAILURE-HISTORY` explains a failure whose migration ran without auto-converge and post-copy.
+- Known issues: eleven entries added to the built-in table (`KI-CVE-2026-53359-JANUSCAPE`, `KI-CVE-2026-98432`,
+  `KI-CVE-2026-99999-PWNESCAPE`, `KI-PCIDEVICE-HOTPLUG-LIBVIRT55`, `KI-ARM-CPU-PINNING`,
+  `KI-VM-DHCP-CONTROLLER-1-6`, `KI-ADDON-VCLUSTER-DEPRECATED`, `KI-KUBECONFIG-ENDPOINT-REGRESSION`,
+  `KI-NIC-RENAME-1-7-0` and `KI-CPU-HT-TOPOLOGY-1-9-0`, both upgrade blockers, `KI-NTP-SYNC-STATUS`).
+  `KI-KVM-NESTED-ENABLED` no longer assumes the kernel default: it is not evaluable unless nested is set
+  explicitly on the kernel command line or in /etc/modprobe.d (it was a finding on every bundle).
 - Host data (additive `HostRecord` fields): `kernel_oom_kills`, `runtime_erofs`, `launcher_sandboxes`,
   `multipathd_enabled`, `multipath_maps`, `systemd_units`; VM data: `vmi_uid`, `launcher_pod_uids`,
   `vmi_deletion_timestamp`, `vmi_finalizers`, `migration_config`; `cluster.orphan_launcher_pods`. The kernel

@@ -754,9 +754,20 @@ needs a guest or VM restart.
 | `HW-EMULATED-DISK` | Emulated disk bus | critical | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `HW-EMULATED-NIC` | Emulated network card | critical | [link](https://kubevirt.io/user-guide/network/interfaces_and_networks/) |
 | `INVTSC-WINDOWS` | Invariant TSC required on a Windows VM | warning | [link](https://bugzilla.redhat.com/show_bug.cgi?id=2100054) |
+| `KI-ADDON-VCLUSTER-DEPRECATED` | rancher-vcluster add-on deprecated | info | [link](https://github.com/harvester/harvester/issues/10650) |
+| `KI-ARM-CPU-PINNING` | CPU pinning breaks VMs on arm64 nodes before Harvester 1.7.1 | info | [link](https://github.com/harvester/harvester/issues/9783) |
+| `KI-CPU-HT-TOPOLOGY-1-9-0` | Live migrations fail with an ht CPU feature mismatch after the upgrade to 1.9.0 | warning | [link](https://github.com/harvester/harvester/issues/11615) |
 | `KI-CVE-2025-1974-INGRESS-NGINX` | ingress-nginx admission controller vulnerable to CVE-2025-1974 | critical | [link](https://github.com/harvester/harvester/issues/7941) |
+| `KI-CVE-2026-53359-JANUSCAPE` | KVM shadow paging use-after-free (CVE-2026-53359) in the host kernel | critical | [link](https://github.com/harvester/harvester/issues/11209) |
+| `KI-CVE-2026-98432` | IPv4 options use-after-free (CVE-2026-98432) in the host kernel | critical | [link](https://github.com/harvester/harvester/issues/12110) |
+| `KI-CVE-2026-99999-PWNESCAPE` | IPv4 checksum guest-to-host escape (CVE-2026-99999) in the host kernel | critical | [link](https://github.com/harvester/harvester/issues/11998) |
+| `KI-KUBECONFIG-ENDPOINT-REGRESSION` | Harvester kubeconfig endpoint refuses non-admin users on 1.7.2 and 1.8.1 | warning | [link](https://github.com/harvester/harvester/issues/11129) |
 | `KI-KVM-NESTED-ENABLED` | Nested virtualization enabled in the KVM module | info | [link](https://github.com/harvester/harvesterhci.io/pull/113) |
 | `KI-LH-PROXY-BACKING-IMAGE` | Backing image downloads fail with an HTTP proxy on Harvester 1.7 | critical | [link](https://github.com/longhorn/longhorn/issues/12779) |
+| `KI-NIC-RENAME-1-7-0` | Upgrade from 1.6 to 1.7.0 can rename network interfaces | critical | [link](https://github.com/harvester/harvester/issues/9802) |
+| `KI-NTP-SYNC-STATUS` | node-manager NTP sync status floods on 1.4.0 to 1.4.2 and 1.5.0 | info | [link](https://github.com/harvester/harvester/issues/7696) |
+| `KI-PCIDEVICE-HOTPLUG-LIBVIRT55` | PCI passthrough VMs fail with a hotplugged volume on Harvester 1.7.0 and 1.7.1 | warning | [link](https://github.com/harvester/harvester/issues/10505) |
+| `KI-VM-DHCP-CONTROLLER-1-6` | vm-dhcp-controller 1.6 gives no address to new VMs | warning | [link](https://github.com/harvester/harvester/issues/9212) |
 | `LARGE-VM-PLACEMENT` | Large VM without dedicated CPU placement | info | [link](https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/) |
 | `LONGHORN-DISK-PRESSURE` | Longhorn disk short of free space or not schedulable | warning | [link](https://longhorn.io/docs/1.9.0/references/settings/) |
 | `LONGHORN-REDUNDANCY` | Longhorn volume or setting with weak redundancy | warning | [link](https://longhorn.io/docs/latest/references/settings/) |
