@@ -76,6 +76,11 @@ DEFAULTS = {
     "host_disk_io_snapshot_util_percent": 90,  # a device above this %util and above the await below
     "host_disk_io_snapshot_await_ms": 20,
     "events_repeat_warn": 10,  # EVENTS-WARNINGS: an event repeated this many times makes its reason a warning
+    # 0.13.0 upgrade readiness
+    "upgrade_stall_hours": 6,  # UPGRADE-STALLED: an upgrade in progress with no change for longer
+    "upgrade_stall_hours_per_node": 2,  # while the nodes are upgraded: this many hours per node, if more
+    "cert_expiry_warn_days": 30,  # CERT-EXPIRY: a certificate expiring within this many days is a warning
+    "upgrade_cleanup_grace_hours": 24,  # UPGRADE-CLEANUP-PENDING: cleanup still Pending this long after the end
 }
 
 

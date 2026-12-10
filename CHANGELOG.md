@@ -46,6 +46,20 @@ audit is unchanged.
   management interfaces and links (MAC, master), PID 1 resident memory, mount count, loaded kernel modules
   and module parameters.
 
+### Added (lot A, upgrade readiness)
+
+- Ten cluster rules, all upgrade blockers in the Upgrade tab: `UPGRADE-STALLED`, `CLUSTER-RECONCILE-PAUSED`,
+  `CERT-EXPIRY`, `MANAGEDCHART-NOT-READY`, `LONGHORN-EXPANSION-ERROR`, `CRD-ORPHANED-KNOWN`,
+  `HARVESTER-DEV-BUILD`, `SYSTEM-PODS-UNHEALTHY`, `INGRESS-NGINX-LEFTOVER` and `UPGRADE-CLEANUP-PENDING`
+  (README "Upgrade readiness rules").
+- Thresholds `upgrade_stall_hours`, `upgrade_stall_hours_per_node`, `cert_expiry_warn_days` and
+  `upgrade_cleanup_grace_hours`.
+- The trimmed upgrades and upgrade plans keep the `lastUpdateTime` of their conditions, and the plans their
+  `harvesterhci.io/upgrade` labels.
+- Not in 0.13.0: `HOST-NIC-NAME-UNPINNED` (bundles carry no NIC inventory, and the install-time management
+  interfaces do not match the interface pins on real clusters; the 1.7.0 rename belongs in the known issues
+  table).
+
 ### Changed
 
 - Warning events in `report.json` are aggregated per namespace, kind, reason and object (count, first and

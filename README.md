@@ -483,6 +483,48 @@ Both kinds are read-only additions to the role of `access create` and to
 re-apply the example) to grant them; `access check` tests them; without them both rules are not
 evaluable.
 
+## Upgrade readiness rules
+
+Since 0.13.0, ten cluster rules read the upgrade, Rancher, fleet and Longhorn objects to say whether
+an upgrade can start, or why one in progress does not move. All are flagged `upgrade_blocker`, so
+they are rows of the Upgrade tab, and all are not evaluable when the kind they read was not
+collected (an older read-only role, or a report read back from JSON). Ages are measured from the
+capture time of the data.
+
+- `UPGRADE-STALLED`: the latest `upgrades.harvesterhci.io` is neither Succeeded nor Failed and no
+  condition of it or of its upgrade plans changed for `upgrade_stall_hours` (6); while the nodes are
+  upgraded one by one, `upgrade_stall_hours_per_node` (2) per node if that is longer. The finding
+  names the phase, the nodes not done and the plans not complete. Nodes paused by the administrator
+  (`Node-upgrade paused`) are not counted as stalled: when only they are left, the finding is a
+  warning.
+- `CLUSTER-RECONCILE-PAUSED`: `spec.paused` on `clusters.cluster.x-k8s.io/local` or
+  `clusters.fleet.cattle.io/local` in `fleet-local` (the official CAPI-Cluster-Pause pre-check);
+  critical during an upgrade.
+- `CERT-EXPIRY`: the expiry dates in the RKE2 `CertificateExpirationWarning` and
+  `CACertificateExpirationWarning` node events (namespace `default`), and the certificate of the
+  `ssl-certificates` setting; expired is critical, within `cert_expiry_warn_days` (30) a warning.
+  Events live about an hour, so none seen is not evaluable rather than a pass.
+- `MANAGEDCHART-NOT-READY`: the fleet bundle `mcc-harvester` not exactly ready 1 of 1, or a Helm
+  bundle with `ready: 0` (the Harvester-Bundles and Helm-Bundles pre-checks); critical during an
+  upgrade.
+- `LONGHORN-EXPANSION-ERROR`: an engine with `status.lastExpansionError`, one finding per volume;
+  critical when the requested size is below the current size or during an upgrade.
+- `CRD-ORPHANED-KNOWN`: a CRD of a small built-in list (`volumeremotebackups` and
+  `volumeremoterestores`, shipped from v1.8.0) present on an older version or without the
+  `harvester-crd` Helm ownership; an upgrade in progress to that version is expected to create them.
+- `HARVESTER-DEV-BUILD`: a `server-version` that is not a strict semantic version (a development
+  build): Harvester refuses an upgrade from it to a release. A pre-release (`-rc`) is not one.
+- `SYSTEM-PODS-UNHEALTHY`: pods of the system namespaces with Ready False for a reason other than
+  PodCompleted (the Pod-Status pre-check), one finding per namespace with the first five pods;
+  critical when a core component is among them (Longhorn instance manager or manager, Harvester,
+  KubeVirt `virt-*`).
+- `INGRESS-NGINX-LEFTOVER`: on Harvester 1.9.0 or later, the `rke2-ingress-nginx` HelmChart or the
+  `nginx` ingress class still present next to Traefik; a warning while an upgrade is in progress.
+  nginx alone (an upgrade-toolkit upgrade does not switch) is not reported.
+- `UPGRADE-CLEANUP-PENDING`: the latest upgrade ended more than `upgrade_cleanup_grace_hours` (24)
+  ago and its `harvesterhci.io/upgradeCleanup` label is still `Pending`; not evaluable when the label
+  is absent (versions that predate it).
+
 ## Optional inputs
 
 - `--drivers-csv FILE`: a CSV with columns `namespace,vm,driver_name,driver_version` and an
@@ -522,7 +564,8 @@ evaluable.
   sizing, large VM thresholds, the host checks thresholds, the memory above which single-stream migration is reported, the
   minimum Windows shutdown grace period, latest known VMDP driver versions, the maximum backup
   age, snapshot age and count, the maximum age of a failed migration still counted, the lowest
-  acceptable Longhorn minimal available storage percentage, metric warning thresholds); see
+  acceptable Longhorn minimal available storage percentage, metric warning thresholds, the upgrade
+  readiness thresholds); see
   `examples/config.yaml` and the `DEFAULTS` dictionary in `harvester_reports/config.py` for every
   key.
 
@@ -667,12 +710,15 @@ needs a guest or VM restart.
 |----|-------|----------|-----------|
 | `AGENT-MISSING` | Guest agent not connected | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `BACKUP-COVERAGE` | VM disks without a recent backup | warning | [link](https://docs.harvesterhci.io/v1.8/vm/backup-restore) |
+| `CERT-EXPIRY` | Certificate expired or about to expire | critical | [link](https://github.com/harvester/harvester/issues/3863) |
 | `CLUSTER-MITIGATION-SKEW` | CPU vulnerability status differs between hosts of the same CPU model | info | [link](https://docs.kernel.org/admin-guide/hw-vuln/index.html) |
 | `CLUSTER-N1-HEADROOM` | Not enough room to absorb the loss of the busiest node | warning | [link](https://docs.harvesterhci.io/v1.8/host/) |
 | `CLUSTER-OS-IMAGE-SKEW` | OS image differs between nodes | warning | [link](https://docs.harvesterhci.io/v1.8/upgrade/index) |
+| `CLUSTER-RECONCILE-PAUSED` | Local cluster reconciliation paused | warning | [link](https://github.com/harvester/harvester/issues/10713) |
 | `CLUSTER-RESILIENCE-SETTINGS` | Cluster settings that weaken recovery | info | [link](https://docs.harvesterhci.io/v1.8/advanced/index) |
 | `CPU-LIMIT-EQ-VCPU` | CPU limit equal to the vCPU count | info | [link](https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/) |
 | `CPU-MODEL-NOT-PORTABLE` | CPU model that limits live migration | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
+| `CRD-ORPHANED-KNOWN` | Known CRD present too early or without its Helm owner | warning | [link](https://github.com/harvester/harvester/pull/9925) |
 | `DC-ANTIAFFINITY` | Domain controller pair without anti-affinity | warning | [link](https://kubevirt.io/user-guide/compute/node_assignment/) |
 | `DC-RESTORE-ROLLBACK` | Domain controller restored from a VM snapshot or backup rolls back AD | info | [link](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/get-started/virtual-dc/virtualized-domain-controllers-hyper-v) |
 | `DC-SIZING` | Undersized domain controller | warning | [link](https://documentation.suse.com/en-us/cloudnative/virtualization/v1.8/en/virtual-machines/create-windows-vm.html) |
@@ -683,6 +729,7 @@ needs a guest or VM restart.
 | `DRIVER-OUTDATED` | Guest driver older than the latest known release | info | [link](https://github.com/SUSE/vmdp/releases) |
 | `EVENTS-WARNINGS` | Kubernetes Warning events | info | [link](https://kubernetes.io/docs/reference/kubernetes-api/cluster-resources/event-v1/) |
 | `EVICTION-STRATEGY-NONE` | VM shut down instead of migrated during node maintenance | warning | [link](https://kubevirt.io/user-guide/cluster_admin/node_maintenance/) |
+| `HARVESTER-DEV-BUILD` | Harvester development build | warning | [link](https://github.com/harvester/go-common/blob/main/version/version.go) |
 | `HOST-BOND-DEGRADED` | Bond with inactive members | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
 | `HOST-CLOCKSOURCE` | Host clocksource is not tsc | warning | [link](https://docs.kernel.org/timers/timekeeping.html) |
 | `HOST-CPU-MISMATCH` | CPU model or features differ between hosts | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
@@ -720,13 +767,16 @@ needs a guest or VM restart.
 | `HOST-VERSION-SKEW` | Kernel, OS, kubelet or Harvester version differs between hosts | info | [link](https://docs.harvesterhci.io/v1.8/host/) |
 | `HW-EMULATED-DISK` | Emulated disk bus | critical | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `HW-EMULATED-NIC` | Emulated network card | critical | [link](https://kubevirt.io/user-guide/network/interfaces_and_networks/) |
+| `INGRESS-NGINX-LEFTOVER` | ingress-nginx left next to Traefik | critical | [link](https://github.com/harvester/harvester/issues/10067) |
 | `INVTSC-WINDOWS` | Invariant TSC required on a Windows VM | warning | [link](https://bugzilla.redhat.com/show_bug.cgi?id=2100054) |
 | `KI-CVE-2025-1974-INGRESS-NGINX` | ingress-nginx admission controller vulnerable to CVE-2025-1974 | critical | [link](https://github.com/harvester/harvester/issues/7941) |
 | `KI-KVM-NESTED-ENABLED` | Nested virtualization enabled in the KVM module | info | [link](https://github.com/harvester/harvesterhci.io/pull/113) |
 | `KI-LH-PROXY-BACKING-IMAGE` | Backing image downloads fail with an HTTP proxy on Harvester 1.7 | critical | [link](https://github.com/longhorn/longhorn/issues/12779) |
 | `LARGE-VM-PLACEMENT` | Large VM without dedicated CPU placement | info | [link](https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/) |
 | `LONGHORN-DISK-PRESSURE` | Longhorn disk short of free space or not schedulable | warning | [link](https://longhorn.io/docs/1.9.0/references/settings/) |
+| `LONGHORN-EXPANSION-ERROR` | Longhorn volume expansion error | warning | [link](https://github.com/longhorn/longhorn/issues/5513) |
 | `LONGHORN-REDUNDANCY` | Longhorn volume or setting with weak redundancy | warning | [link](https://longhorn.io/docs/latest/references/settings/) |
+| `MANAGEDCHART-NOT-READY` | Managed chart bundle not ready | warning | [link](https://github.com/harvester/harvester/issues/8655) |
 | `MET-CPU-THROTTLE` | Compute container CPU throttling (measured) | warning | |
 | `MET-RX-DROPS` | Packets dropped towards the guest (measured) | info | |
 | `MET-VCPU-DELAY` | vCPU waiting for host CPU (measured) | warning | |
@@ -744,7 +794,10 @@ needs a guest or VM restart.
 | `PDB-BLOCKS-DRAIN` | PodDisruptionBudget that blocks node drains | warning | [link](https://kubernetes.io/docs/tasks/run-application/configure-pdb/) |
 | `RUNSTRATEGY-HA-GAP` | VM not restarted automatically after a failure | info | [link](https://kubevirt.io/user-guide/compute/run_strategies/) |
 | `SNAPSHOT-ACCUMULATION` | Old or numerous VM snapshots | info | [link](https://docs.harvesterhci.io/v1.8/vm/backup-restore) |
+| `SYSTEM-PODS-UNHEALTHY` | System pods not Ready | warning | [link](https://github.com/harvester/upgrade-helpers/blob/main/pre-check/v1.x/check.sh) |
+| `UPGRADE-CLEANUP-PENDING` | Upgrade cleanup not finished | warning | [link](https://github.com/harvester/harvester/issues/8934) |
 | `UPGRADE-MIGRATION-FAILURE-POLICY` | Upgrade policy for VMs that cannot be migrated | info | [link](https://docs.harvesterhci.io/v1.8/upgrade/index) |
+| `UPGRADE-STALLED` | Harvester upgrade stalled | critical | [link](https://docs.harvesterhci.io/v1.8/upgrade/index) |
 | `VM-MIGRATION-TARGETS` | Running VM with fewer than two migration targets | critical | [link](https://kubevirt.io/user-guide/compute/node_assignment/) |
 | `VM-NOT-MIGRATABLE` | Running VM that cannot live migrate | critical | [link](https://kubevirt.io/user-guide/compute/live_migration/) |
 | `VM-OVERCOMMIT-STALE` | VM requests computed from an older overcommit-config | info | [link](https://docs.harvesterhci.io/v1.8/advanced/index#overcommit-config) |
