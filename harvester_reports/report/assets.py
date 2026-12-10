@@ -280,7 +280,7 @@ updateRules();tables.forEach(function(t){t.filter();});counts();}
 var HELP=DATA.help||{sev:{},st:{}};
 function ruleTip(n,rid){var c=d.getElementById('rule-'+rid);c=c&&c.rows[0].cells[0];if(c&&c.getAttribute('data-tip'))n.setAttribute('data-tip',c.getAttribute('data-tip'));return n;}
 function sevBadge(s){return el('span',{cls:s,text:s.toUpperCase(),'data-tip':HELP.sev[s]||s});}
-var tip=el('div',{cls:'hr-tip hide',role:'tooltip',id:'hr-tip'}),tipFor=null;d.body.appendChild(tip);
+var tip=el('div',{cls:'hr-tip hide',role:'tooltip',id:'hr-tip'}),tipFor=null,tipByFocus=false;d.body.appendChild(tip);
 function showTip(t){var text=t.getAttribute('data-tip');if(!text)return;if(tipFor&&tipFor!==t)tipFor.removeAttribute('aria-describedby');
 while(tip.firstChild)tip.removeChild(tip.firstChild);var lines=text.split('\n');tip.appendChild(el('b',{text:lines[0]}));
 lines.slice(1).forEach(function(l){tip.appendChild(el('span',{text:l}));});tip.classList.remove('hide');tipFor=t;t.setAttribute('aria-describedby','hr-tip');
@@ -288,12 +288,14 @@ var r=t.getBoundingClientRect(),w=tip.offsetWidth,h=tip.offsetHeight,vw=root.cli
 var x=Math.min(Math.max(4,r.left),vw-w-4),y=r.bottom+6;if(y+h>vh-4)y=Math.max(4,r.top-h-6);tip.style.left=Math.max(4,x)+'px';tip.style.top=y+'px';}
 function hideTip(){if(tipFor)tipFor.removeAttribute('aria-describedby');tipFor=null;tip.classList.add('hide');}
 function tipOf(n){return n&&n.closest?n.closest('[data-tip]'):null;}
-d.addEventListener('pointerover',function(ev){var t=tipOf(ev.target);if(t)showTip(t);else if(ev.pointerType!=='touch')hideTip();});
+d.addEventListener('pointerover',function(ev){var t=tipOf(ev.target);if(t){showTip(t);tipByFocus=false;}else if(ev.pointerType!=='touch')hideTip();});
 d.addEventListener('pointerout',function(ev){if(tipFor&&ev.pointerType!=='touch'&&!(ev.relatedTarget&&tipFor.contains(ev.relatedTarget)))hideTip();});
-d.addEventListener('pointerdown',function(ev){if(ev.pointerType==='touch'){var t=tipOf(ev.target);if(t)showTip(t);else hideTip();}});
-d.addEventListener('focusin',function(ev){var t=tipOf(ev.target);if(t)showTip(t);else hideTip();});
+d.addEventListener('pointerdown',function(ev){if(ev.pointerType==='touch'){var t=tipOf(ev.target);if(t){showTip(t);tipByFocus=false;}else hideTip();}});
+d.addEventListener('focusin',function(ev){var t=tipOf(ev.target);if(t){showTip(t);tipByFocus=true;}else hideTip();});
 d.addEventListener('focusout',hideTip);window.addEventListener('scroll',function(){if(tipFor)showTip(tipFor);},true);
-d.addEventListener('keydown',function(ev){if(ev.key==='Escape'&&tipFor){hideTip();ev.stopPropagation();}},true);
+// Escape: a tip opened by hover or touch is its own layer and closes alone; one that follows keyboard focus
+// closes with the panel in the same keypress
+d.addEventListener('keydown',function(ev){if(ev.key==='Escape'&&tipFor){var own=!tipByFocus;hideTip();if(own)ev.stopPropagation();}},true);
 // tabs
 var bar=el('div',{cls:'tabbar'}),list=el('div',{role:'tablist','aria-label':'Report sections'}),order=[];bar.appendChild(list);
 $$('section.panel').forEach(function(p){var t=p.getAttribute('data-tab'),cnt=el('span',{cls:'cnt hide'});
