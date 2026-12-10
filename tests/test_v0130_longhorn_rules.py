@@ -412,6 +412,17 @@ def test_im_restarts_old_or_from_a_reboot_are_left_out():
     assert state("LONGHORN-IM-RESTARTS", f) == "pass"
 
 
+def test_im_restarts_na_without_any_instance_manager_pod():
+    other = obj("SystemPod")
+    other["metadata"].update(name="x", namespace="kube-system", labels={})
+    # longhorn-system not collected (or a partial bundle): not a pass
+    assert run("LONGHORN-IM-RESTARTS", facts(SystemPod=[other]))[1] == {"pass": 0, "finding": 0, "na": 1}
+    im = obj("LonghornInstanceManager")
+    assert run("LONGHORN-IM-RESTARTS", facts(SystemPod=[other], LonghornInstanceManager=[im]))[1]["na"] == 1
+    # no instance manager at all (no Longhorn node), read as such: nothing can restart
+    assert run("LONGHORN-IM-RESTARTS", facts(SystemPod=[other], LonghornInstanceManager=[]))[1]["pass"] == 1
+
+
 def test_im_liveness_events():
     f = facts(SystemPod=[im_pod("instance-manager-a", "node-a")])
     f._raw_warning_events = [{"namespace": "longhorn-system", "reason": "Unhealthy", "kind": "Pod",

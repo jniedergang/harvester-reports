@@ -152,7 +152,14 @@ HEALTHY = {
                                                        "env": [{"name": "TOKEN", "value": "secret"}]}]},
         "status": {"phase": "Running", "conditions": _ready() + _ready("PodScheduled"),
                    "containerStatuses": [{"name": "apiserver", "ready": True, "restartCount": 0,
-                                          "lastState": {}, "image": "rancher/harvester"}]}}]),
+                                          "lastState": {}, "image": "rancher/harvester"}]}}, {
+        # written to the longhorn-system pods file (extended_bundle groups pods by namespace)
+        "apiVersion": "v1", "kind": "Pod", "metadata": _meta("instance-manager-0123", "longhorn-system", labels={
+            "longhorn.io/component": "instance-manager"}),
+        "spec": {"nodeName": "node-a"},
+        "status": {"phase": "Running", "conditions": _ready() + _ready("PodScheduled"),
+                   "containerStatuses": [{"name": "instance-manager", "ready": True, "restartCount": 0,
+                                          "lastState": {}}]}}]),
 }
 KINDS = tuple(HEALTHY)
 
@@ -197,7 +204,19 @@ def extended_bundle(tmp_path, overrides=None, drop=(), name="supportbundle_demo_
             continue  # written below, next to any pods file of the namespace
         write_kind(root, kind, overrides.get(kind, items))
     if "SystemPod" not in drop:
-        write_kind(root, "SystemPod", overrides.get("SystemPod", HEALTHY["SystemPod"][1]))
+        pods = overrides.get("SystemPod", HEALTHY["SystemPod"][1])
+        by_ns = {}
+        for p in pods:
+            by_ns.setdefault(p["metadata"].get("namespace") or "harvester-system", []).append(p)
+        # other namespaces first: each is written at the harvester-system path, then moved to its own
+        for ns, items in sorted(by_ns.items(), key=lambda x: x[0] == "harvester-system"):
+            path = write_kind(root, "SystemPod", items)
+            if ns != "harvester-system":
+                target = path.replace(os.sep + "harvester-system" + os.sep, os.sep + ns + os.sep)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                os.replace(path, target)
+        if not by_ns:
+            write_kind(root, "SystemPod", [])
     return root
 
 

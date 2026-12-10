@@ -323,6 +323,13 @@ def test_ready_bundles_pass_and_not_read_is_na():
     assert run("MANAGEDCHART-NOT-READY", facts(FleetBundle=[]))[1]["na"] == 1  # no mcc-harvester to judge
 
 
+def test_helm_bundle_that_targets_no_cluster_passes():
+    # desiredReady 0, ready 0: the bundle has no target, nothing is not ready ("ready 0 of 0")
+    f = facts(FleetBundle=[_bundle("mcc-harvester", {"desiredReady": 1, "ready": 1}),
+                           _bundle("some-helm", {"desiredReady": 0, "ready": 0})])
+    assert run("MANAGEDCHART-NOT-READY", f) == ([], {"pass": 2, "finding": 0, "na": 0})
+
+
 # --- LONGHORN-EXPANSION-ERROR ------------------------------------------------------------------
 
 def _engine(name="pvc-0001-e-0", error="", size="10737418240", current="10737418240", failed=""):

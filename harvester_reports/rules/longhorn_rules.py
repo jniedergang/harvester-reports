@@ -463,6 +463,12 @@ def _im_restarts(vms, cluster, cfg):
     pods = cluster.kind_items("SystemPod")
     if pods is None:
         return [], counts(n=1)
+    ims = [p for p in pods if (p.get("metadata") or {}).get("namespace") == "longhorn-system"
+           and _is_instance_manager(_name(p), (p.get("metadata") or {}).get("labels"))]
+    if not ims and cluster.kind_items("LonghornInstanceManager") != []:
+        # no instance-manager pod read (longhorn-system not collected, a partial bundle) while instance
+        # managers exist or are unknown: nothing to judge, not a pass
+        return [], counts(n=1)
     now = reference_time(cluster)
     window = datetime.timedelta(days=cfg["longhorn_im_restart_recent_days"])
     per_node = {}
@@ -599,7 +605,8 @@ LONGHORN_RULES = [
          "rebuilds everywhere). Container restarts that ended within longhorn_im_restart_recent_days (7) of the "
          "capture, and liveness probe failures, are reported; a restart whose reason is Unknown (the container "
          "died with its node, a reboot) is left out. Critical when several nodes are concerned. An aggressive "
-         "liveness probe caused cascades on busy disks before Longhorn 1.8.0, 1.7.3 and 1.6.4.",
+         "liveness probe caused cascades on busy disks before Longhorn 1.8.0, 1.7.3 and 1.6.4. Not evaluable when "
+         "no instance-manager pod was read (longhorn-system pods not collected).",
          "Read the previous logs of the instance manager and the node load; upgrade Longhorn, reduce the "
          "replicas per disk, and check the network of the storage path.",
          False, [LH_IM_PROBE_9851, LH_IM_PROBE_PR], check_fleet=_im_restarts),

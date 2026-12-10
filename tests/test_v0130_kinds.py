@@ -34,11 +34,16 @@ def test_block_style_and_flow_style_files_give_the_same_slim_objects(tmp_path):
     block = load_bundle(extended_bundle(tmp_path / "a"), host_files=False)
     root = extended_bundle(tmp_path / "b")
     for kind, (_, items) in HEALTHY.items():
+        if kind == "SystemPod":  # the harvester-system file only; the longhorn-system one has its own path
+            items = [p for p in items if p["metadata"]["namespace"] == "harvester-system"]
         write_kind(root, kind, items, json_style=True)
     flow = load_bundle(root, host_files=False)
+
+    def by_name(items):
+        return sorted(items, key=lambda x: (x["metadata"].get("namespace", ""), x["metadata"]["name"]))
     for kind in SLIM_KINDS:
-        assert block.objects.get(kind, []) == flow.objects.get(kind, []), kind
-        assert block.objects.get(kind, []) == slim_items(kind, HEALTHY[kind][1]), kind
+        assert by_name(block.objects.get(kind, [])) == by_name(flow.objects.get(kind, [])), kind
+        assert by_name(block.objects.get(kind, [])) == by_name(slim_items(kind, HEALTHY[kind][1])), kind
 
 
 def test_objects_are_trimmed_to_the_listed_fields(tmp_path):
@@ -54,7 +59,7 @@ def test_objects_are_trimmed_to_the_listed_fields(tmp_path):
     assert snap.objects["FleetBundle"][0]["spec"] == {"helm": True}
     assert snap.objects["ResourceQuota"][0]["metadata"]["annotations"] == {"harvesterhci.io/migrating-vm1": "{}"}
     assert snap.objects["ResourceQuota"][0]["spec"]["hard"] == {"limits.cpu": "64", "limits.memory": "256Gi"}
-    pod = snap.objects["SystemPod"][0]
+    pod = next(p for p in snap.objects["SystemPod"] if p["metadata"]["namespace"] == "harvester-system")
     assert pod["metadata"]["labels"] == {"app": "harvester"} and pod["status"]["ready"]["status"] == "True"
     assert pod["metadata"]["ownerReferences"] == [{"kind": "ReplicaSet", "name": "harvester-0123456789"}]
 
@@ -122,7 +127,7 @@ def test_model_exposes_the_slim_kinds_and_report_json_keeps_counts_only(tmp_path
     assert facts.kind_collected("LonghornOrphan") and facts.kind_items("LonghornOrphan") == []
     assert facts.kinds_count["LonghornReplica"] == 2
     data = json.loads(render_json(result))["clusters"][0]["cluster"]
-    assert data["kinds_count"]["SystemPod"] == 1 and "_kinds" not in data
+    assert data["kinds_count"]["SystemPod"] == 2 and "_kinds" not in data
     assert "pvc-0001-r-a" not in json.dumps(data)
 
 

@@ -571,8 +571,8 @@ capture time of the data.
   `ssl-certificates` setting; expired is critical, within `cert_expiry_warn_days` (30) a warning.
   Events live about an hour, so none seen is not evaluable rather than a pass.
 - `MANAGEDCHART-NOT-READY`: the fleet bundle `mcc-harvester` not exactly ready 1 of 1, or a Helm
-  bundle with `ready: 0` (the Harvester-Bundles and Helm-Bundles pre-checks); critical during an
-  upgrade.
+  bundle with `ready: 0` (the Harvester-Bundles and Helm-Bundles pre-checks; a bundle with no target,
+  `desiredReady: 0`, is not counted); critical during an upgrade.
 - `LONGHORN-EXPANSION-ERROR`: an engine with `status.lastExpansionError`, one finding per volume;
   critical when the requested size is below the current size or during an upgrade.
 - `CRD-ORPHANED-KNOWN`: a CRD of a small built-in list (`volumeremotebackups` and

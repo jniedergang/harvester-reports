@@ -305,7 +305,9 @@ def _managedchart(vms, cluster, cfg):
         if name == "mcc-harvester" or not b["spec"].get("helm"):
             continue
         s = b["status"].get("summary") or {}
-        if s.get("ready") == 0:  # pre-check: a Helm bundle with ready == 0
+        # pre-check: a Helm bundle with ready == 0; one that targets no cluster (desiredReady 0) is not
+        # "not ready", it has nothing to deploy
+        if s.get("ready") == 0 and s.get("desiredReady") != 0:
             c["finding"] += 1
             findings.append(Finding("MANAGEDCHART-NOT-READY", severity, "bundle/%s/%s" % (ns, name),
                                     "Helm bundle %s" % _bundle_state(s)))
@@ -549,7 +551,8 @@ UPGRADE_RULES = [
          False, [GH + "issues/3863", GH + "pull/4985", GH + "issues/10407", GH + "issues/9537"],
          check_fleet=_cert_expiry, upgrade_blocker=True),
     Rule("MANAGEDCHART-NOT-READY", "Managed chart bundle not ready", "warning", "cluster",
-         "The fleet bundle mcc-harvester is not exactly ready 1 of 1, or a Helm bundle has none ready: the "
+         "The fleet bundle mcc-harvester is not exactly ready 1 of 1, or a Helm bundle that targets a cluster "
+         "has none ready (a bundle with no target, desiredReady 0, has nothing to deploy): the "
          "official pre-checks Harvester-Bundles and Helm-Bundles fail, and an upgrade waits on the "
          "ManagedChart. A Modified state often means an object of the chart was edited by hand. Critical "
          "while an upgrade is in progress.",
