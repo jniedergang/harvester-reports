@@ -29,7 +29,8 @@ def _host(name="h1", run="stop", alloc=100.0, guest=50.0, **kw):
 
 
 def _check(hosts, overcommit=None, collected=("Ksmtuned",)):
-    facts = ClusterFacts(hosts=hosts, overcommit=overcommit or {"memory": 100}, collected=list(collected))
+    facts = ClusterFacts(hosts=hosts, overcommit={"memory": 100} if overcommit is None else overcommit,
+                         collected=list(collected))
     return RULE.check_fleet([], facts, CFG)
 
 
@@ -85,9 +86,17 @@ def test_the_hosts_table_and_panel_show_ksm(demo):
     (_host(run="stop"), 150, "finding"),
     (_host(run="prune", guest=120.0), 100, "finding"),
     (_host(run=None), 150, "na"),
+    # missing data gives na, never pass (the overcommit setting or the guest memory unknown)
+    (_host(run="stop"), None, "na"),
+    (_host(run="stop", guest=None), None, "na"),
+    (_host(run="stop", guest=None), 100, "na"),
+    (_host(run="stop", alloc=None), 100, "na"),
+    # what is known still proves a finding
+    (_host(run="stop", guest=120.0), None, "finding"),
+    (_host(run="stop", guest=None), 150, "finding"),
 ])
 def test_the_rule_flags_ksm_stopped_under_memory_overcommit(host, overcommit, status):
-    findings, counts = _check([host], {"memory": overcommit})
+    findings, counts = _check([host], {} if overcommit is None else {"memory": overcommit})
     assert counts[status] == 1 and len(findings) == (status == "finding")
     if findings:
         assert findings[0].severity == "info" and "KSM" in findings[0].detail
@@ -103,3 +112,13 @@ def test_the_demo_flags_the_overcommitted_host_only(demo):
     found = [f.target for f in c.findings if f.rule_id == "HOST-KSM-OFF-OVERCOMMIT"]
     assert found == ["node-a"]
     assert c.counts["HOST-KSM-OFF-OVERCOMMIT"]["na"] >= 1  # node-d has no Ksmtuned object
+
+
+def test_the_forbidden_demo_is_not_evaluable_where_the_ratio_is_unknown():
+    """Settings Forbidden: the overcommit ratio is unknown, so a stopped KSM host without a proven
+    overcommit is na, not pass."""
+    c = demo_result(forbidden=True).clusters[0]
+    assert c.cluster.overcommit == {}
+    findings = {f.target for f in c.findings if f.rule_id == "HOST-KSM-OFF-OVERCOMMIT"}
+    assert findings == {"node-a"}  # guest memory above allocatable is still a proof
+    assert c.counts["HOST-KSM-OFF-OVERCOMMIT"]["pass"] == 1  # node-b, ksmtuned running

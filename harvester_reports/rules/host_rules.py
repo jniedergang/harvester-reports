@@ -188,11 +188,17 @@ def _ksm_off(vms, cluster, cfg):
         why = []
         if pct is not None and pct > 100:
             why.append("overcommit-config memory %g %%" % pct)
-        if h.memory_running_gib is not None and h.alloc_memory_gib and h.memory_running_gib > h.alloc_memory_gib:
+        guest_known = h.memory_running_gib is not None and bool(h.alloc_memory_gib)
+        if guest_known and h.memory_running_gib > h.alloc_memory_gib:
             why.append("%.0f GiB guest memory of running VMs above %.0f GiB allocatable"
                        % (h.memory_running_gib, h.alloc_memory_gib))
         if why:
             return ("finding", "KSM not running (spec.run %s) while %s" % (h.ksm_run or "unset", " and ".join(why)))
+        # pass only when both figures are known: missing data is never a pass
+        missing = ([] if pct is not None else ["overcommit-config not read"]) + \
+            ([] if guest_known else ["guest memory or allocatable memory not read"])
+        if missing:
+            return ("na", "KSM not running; %s, and nothing known shows an overcommit" % " and ".join(missing))
         return ("pass", "KSM not running, no memory overcommit")
     return _run("HOST-KSM-OFF-OVERCOMMIT", "info", hosts, check)
 
