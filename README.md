@@ -183,13 +183,23 @@ harvester-reports audit --kubeconfig ./audit.yaml --cluster-name prod --out repo
 `examples/rbac-readonly.yaml` grants `get`/`list` on VMs, VM instances, VM instance migrations,
 the `KubeVirt` object, nodes, persistent volume claims, storage classes, network attachment
 definitions, Harvester settings and VM backups, VLAN configs and cluster networks, Longhorn
-volumes and settings, and pods; plus `get` on the guest OS info subresource. Nothing else, and no
-verb other than `get`/`list`.
+volumes and settings, and pods; plus `get` on the guest OS info subresource. Since 0.13.0 it
+also grants `get`/`list` on Harvester upgrades, add-ons, network filesystems and block devices,
+upgrade plans, Cluster API machines and clusters, fleet clusters and bundles, custom resource
+definitions, the Longhorn engines, replicas, volume attachments, backing images, instance
+managers, orphans and backup targets, PCI device claims, resource quotas, Helm charts and ingress
+classes: re-apply the role after upgrading. Each of these objects is trimmed when read to the
+fields the rules use (a backup target keeps its URL scheme only, a CRD its name and Helm
+ownership), and only their counts are written to `report.json`. Nothing else, and no verb other
+than `get`/`list`.
 
-Least privilege note on pods: the tool lists pods only with the label selector
+Least privilege note on pods: the tool lists pods with the label selector
 `kubevirt.io=virt-launcher` and keeps, in memory and in the report, only the scheduling fields of
 the running launcher pod of each VM (name, node, `nodeSelector`, required node affinity, phase),
-never containers, environment variables or volumes. Kubernetes RBAC cannot restrict a `list` by
+never containers, environment variables or volumes. Since 0.13.0 it also lists the other pods
+(`kubevirt.io!=virt-launcher`) and keeps those of the system namespaces only (`harvester-system`,
+`longhorn-system`, `kube-system`, `cattle-*`, `fleet-*`), reduced to their node, phase, Ready
+condition, container restarts and last termination, owner and three labels. Kubernetes RBAC cannot restrict a `list` by
 label, so the granted permission is wider than what is used: drop `pods` from the role if that is
 not acceptable, and `VM-MIGRATION-TARGETS` becomes not evaluable. A middle ground: keep `pods` out
 of the cluster-wide `ClusterRole` and instead grant it through a `Role` and `RoleBinding` in each

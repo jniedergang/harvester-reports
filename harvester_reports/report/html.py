@@ -20,6 +20,7 @@ from harvester_reports.report.views import (NO_HOST, capacity_meters, cluster_ma
 from harvester_reports.report.tabular import (VM_COLUMNS, driver_rows, guest_nic_rows, host_row, iscsi_summary,
                                               ksm_saved_mib, ksm_state, load_per_thread, mtu_summary, vm_row)
 from harvester_reports.rules.host_rules import disk_roles
+from harvester_reports.sources.live import RESOURCES
 from harvester_reports.sources.nodes import TAINT_FLAGS
 
 ORDER = {"critical": 0, "warning": 1, "info": 2}
@@ -38,21 +39,9 @@ VM_HEADERS = {
     "agent_connected": ("agent", ""), "drivers": ("drivers", ""), "vmware_origin": ("VMware origin", ""),
     "is_dc": ("DC", ""),
 }
-# kinds read by the tool (live mode), with the resource name used in RBAC and kubectl
-KINDS = (
-    ("VirtualMachine", "virtualmachines.kubevirt.io"), ("VirtualMachineInstance", "virtualmachineinstances.kubevirt.io"),
-    ("KubeVirt", "kubevirts.kubevirt.io"), ("Node", "nodes"),
-    ("NetworkAttachmentDefinition", "network-attachment-definitions.k8s.cni.cncf.io"),
-    ("Setting", "settings.harvesterhci.io"),
-    ("VirtualMachineInstanceMigration", "virtualmachineinstancemigrations.kubevirt.io"),
-    ("PersistentVolumeClaim", "persistentvolumeclaims"), ("StorageClass", "storageclasses.storage.k8s.io"),
-    ("VirtualMachineBackup", "virtualmachinebackups.harvesterhci.io"), ("LonghornVolume", "volumes.longhorn.io"),
-    ("LonghornSetting", "settings.longhorn.io"), ("VlanConfig", "vlanconfigs.network.harvesterhci.io"),
-    ("ClusterNetwork", "clusternetworks.network.harvesterhci.io"), ("LauncherPod", "pods"),
-    ("LonghornNode", "nodes.longhorn.io"), ("VlanStatus", "vlanstatuses.network.harvesterhci.io"),
-    ("Event", "events"), ("PodDisruptionBudget", "poddisruptionbudgets.policy"),
-    ("Ksmtuned", "ksmtuneds.node.harvesterhci.io"),
-)
+# kinds read by the tool (live mode), with the resource name used in RBAC and kubectl (the live
+# reader's own table, so that a kind added there is listed here too)
+KINDS = tuple(RESOURCES.items())
 LONG_COLUMNS = ("os_name", "cpu_model", "drivers")  # cut with an ellipsis, full text in the title
 DRIVER_ERRORS = ("exec_forbidden", "guest_drivers_failed")
 SIGNATURE_ORDER = {"whql": 0, "attestation": 1, "unsigned": 3}
@@ -1116,6 +1105,8 @@ def _collection_block(c, vm_items) -> str:
             msg = err.get("message", "")
         elif kind in collected:
             status, msg = "read", ""
+            if kind in f.kinds_count:
+                msg = _plural(f.kinds_count[kind], "object")
         else:
             status = "absent" if collected else "not recorded"
             msg = "" if collected else "report written before 0.4.0"

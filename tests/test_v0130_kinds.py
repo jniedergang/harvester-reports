@@ -137,3 +137,23 @@ def test_set_kind_for_rule_tests():
 def test_every_slimmer_survives_an_empty_or_odd_object(kind):
     for odd in ({}, {"metadata": None, "spec": "x", "status": []}, {"status": {"conditions": "x"}}):
         assert isinstance(SLIMMERS[kind](odd), dict)
+
+
+def test_the_read_only_role_and_access_check_cover_every_kind_read_live():
+    from harvester_reports.access import check_items, readonly_manifests
+    granted = set()
+    for rule in readonly_manifests()[1]["rules"]:
+        assert set(rule["verbs"]) <= {"get", "list"}
+        for group in rule["apiGroups"]:
+            granted.update(r if not group else "%s.%s" % (r, group) for r in rule["resources"])
+    checked = {i[1] for i in check_items(False, []) if i[0] == "list"}
+    for resource in RESOURCES.values():
+        assert resource in granted and resource in checked, resource
+    assert not any(r.startswith(("secrets", "configmaps")) for r in granted)
+
+
+def test_the_collection_tab_lists_the_new_kinds_with_their_counts(tmp_path):
+    from harvester_reports import render_html
+    html = render_html(audit(bundle=extended_bundle(tmp_path), cluster_name="demo"))
+    assert "<td>LonghornReplica</td><td><code>replicas.longhorn.io</code></td><td><span class='st read'>read</span></td>" \
+           "<td>2 objects</td>" in html
