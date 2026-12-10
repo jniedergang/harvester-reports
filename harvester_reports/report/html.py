@@ -267,6 +267,8 @@ UPGRADE_STATES = {  # state -> (label, tooltip)
     "blocker": ("blocker", "A critical finding: fix it before the upgrade, a node drain would stall or a VM go down"),
     "check": ("to check", "A warning or info finding: review it before the upgrade"),
     "ok": ("OK", "Checked and compliant on every target"),
+    "partial": ("partly evaluated", "Compliant where it could be checked, but part of it could not be evaluated "
+                "(data not collected): not a pass, check that part by hand"),
     "na": ("not evaluable", "The data this check needs was not collected: not a pass, check it by hand"),
 }
 
@@ -277,7 +279,8 @@ def _upgrade_state(index, ci, rid):
     if f:
         worst = min((ORDER.get(x.severity, 9) for i, x in index.by_rule.get(rid, []) if i == ci), default=9)
         return ("blocker" if worst == 0 else "check"), f, p, n
-    return ("ok" if p else "na"), f, p, n
+    # a pass only counts as OK when nothing of the rule was left unevaluated
+    return ("na" if not p else "partial" if n else "ok"), f, p, n
 
 
 def _upgrade_header(c) -> str:
@@ -317,8 +320,10 @@ def _upgrade_block(index, ci, c, blockers) -> str:
         verdict = ("nogo", "No-go: %s to fix before the upgrade" % _plural(states["blocker"], "blocker"))
     elif states["check"]:
         verdict = ("check", "Check first: %s to review before the upgrade" % _plural(states["check"], "item"))
-    elif states["na"]:
-        verdict = ("undecided", "Not decided: %s not evaluable, check by hand" % _plural(states["na"], "check"))
+    elif states["na"] or states["partial"]:
+        parts = (["%s not evaluable" % _plural(states["na"], "check")] if states["na"] else []) + \
+            (["%s partly evaluated" % _plural(states["partial"], "check")] if states["partial"] else [])
+        verdict = ("undecided", "Not decided: %s, check by hand" % ", ".join(parts))
     else:
         verdict = ("go", "Go: every upgrade check passed")
     return "%s<p class='badge %s'>%s</p>%s" % (
@@ -331,7 +336,7 @@ def _upgrade_section(index) -> str:
     blockers = [r for r in index.result.rules if r.get("upgrade_blocker")]
     out = ["<h2>Upgrade</h2><p class='note'>Go / no-go before a Harvester upgrade: the checks whose failure stalls a "
            "node drain or takes a VM down during the upgrade (rules and known issues flagged as upgrade blockers). "
-           "A check that is not evaluable is not a pass.</p>"]
+           "A check that is not evaluable is not a pass, and neither is one only partly evaluated.</p>"]
     for ci, c in enumerate(index.result.clusters):
         out.append("<div class='scope' data-scope='%d'>%s%s</div>" % (
             ci, "<h3 class='cname'>Cluster %s</h3>" % e(c.name) if index.multi else "",

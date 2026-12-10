@@ -112,6 +112,16 @@ def test_verdicts_and_row_states():
     assert "Not decided" in undecided
 
 
+def test_passes_next_to_not_evaluable_parts_never_read_ok():
+    # CERT-EXPIRY on real bundles: the custom certificate checked (pass), the node certificates never (na)
+    rules = [_rule("R-PART"), _rule("R-OK")]
+    tab = _panel(render_html(_result({"R-PART": {"pass": 1, "na": 1}, "R-OK": {"pass": 2}}, [], rules)), "upgrade")
+    rows = dict(re.findall(r"<tr data-c='0' data-urule='([A-Z-]+)'.*?<td><span class='ust ([a-z]+)'", tab))
+    assert rows == {"R-PART": "partial", "R-OK": "ok"}
+    assert "partly evaluated" in tab and "Not decided" in tab and "Go:" not in tab
+    assert "1 check partly evaluated" in tab
+
+
 def test_a_known_issue_flagged_as_blocker_is_listed(tmp_path):
     path = tmp_path / "site.yaml"
     path.write_text("schema: 1\nentries:\n- {id: KI-SITE-AMD, severity: critical, title: t, condition: "

@@ -738,8 +738,11 @@ The **Upgrade** tab (0.13.0), after Summary, is a go / no-go checklist before a 
 the rules whose failure stalls a node drain or takes a VM down during the upgrade (non-migratable
 VMs, VMs without a migration target, eviction strategy, PodDisruptionBudgets, N-1 headroom, Longhorn
 redundancy, failed migrations) and the known issues flagged `upgrade_blocker`. Each row has a state,
-**blocker** (a critical finding), **to check** (a warning or info finding), **OK** (passed) or **not
-evaluable** (data missing, never a pass), its counts, a link to the rule and one to the Problems tab
+**blocker** (a critical finding), **to check** (a warning or info finding), **OK** (passed on every
+target and part, nothing left unevaluated), **partly evaluated** (passed where it could be checked, but
+some targets or parts were not evaluable: CERT-EXPIRY, for example, checks the custom UI certificate but
+not the node certificates once their events are gone) or **not evaluable** (data missing, never a pass);
+partly evaluated rows count with the not evaluable ones in the verdict. Each row also has its counts, a link to the rule and one to the Problems tab
 filtered on it; the verdict above it says No-go, Check first, Not decided or Go. The top line gives
 the current Harvester version and the latest upgrade (state, versions, node states) when the upgrades
 were read. The tab reads the same without JavaScript.

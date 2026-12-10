@@ -35,7 +35,7 @@ pre{background:var(--fog);padding:.6rem .8rem;overflow:auto;font-size:.8rem;bord
 .badge.go{background:var(--ok-bg);border-left:4px solid var(--ok)} .badge.nogo{background:var(--crit);color:var(--on-crit);font-weight:600}
 .badge.check{background:var(--warn-bg);border-left:4px solid var(--warn)} .badge.undecided{background:var(--na);border-left:4px solid var(--neutral)}
 .ust{display:inline-block;padding:0 .4rem;border-radius:3px;white-space:nowrap} .ust.blocker{background:var(--crit);color:var(--on-crit)}
-.ust.check{background:var(--warn);color:var(--on-warn)} .ust.ok{background:var(--ok-bg)} .ust.na{background:var(--na)}
+.ust.check{background:var(--warn);color:var(--on-warn)} .ust.ok{background:var(--ok-bg)} .ust.na,.ust.partial{background:var(--na)}
 ol.top{padding-left:1.4rem} ol.top li{margin:.3rem 0} ol.top .n{color:var(--muted);font-size:.88rem}
 .scroll{overflow:auto;margin:.4rem 0 1.2rem;border:1px solid var(--line);border-radius:4px}
 #p-vms .scroll,#p-hosts .scroll,#p-drivers details .scroll{max-height:calc(100vh - 12rem)}

@@ -65,6 +65,16 @@ def test_the_state_help_shows_on_focus(browser, demo_url):
     ctx.close()
 
 
+def test_a_partly_evaluated_row_explains_itself_on_focus(browser, demo_url):
+    ctx, p = _open(browser, demo_url)
+    p.click("#tab-upgrade")
+    cell = p.locator("#p-upgrade .ust.partial").first
+    assert cell.text_content() == "partly evaluated"
+    cell.focus()
+    assert p.locator("#hr-tip").is_visible() and "not a pass" in p.locator("#hr-tip").text_content()
+    ctx.close()
+
+
 def test_without_javascript_the_upgrade_checklist_is_readable(browser, demo_url):
     ctx, p = _open(browser, demo_url, js=False)
     assert p.locator("#p-upgrade .badge.nogo").is_visible()
