@@ -338,8 +338,9 @@ def heatmap(index, ci) -> str:
                   else "%s on %s\nhost finding\nClick to list it in Problems" % (rid, col)), n))
         rows.append("<tr><th scope='row' data-tip='%s'><a href='#rule-%s'>%s</a></th>%s</tr>"
                     % (e(rule_tip(rule)), e(rid), e(rid), "".join(tds)))
-    return ("<div class='view'><h3>Rules x hosts</h3><p class='note'>VMs affected per rule and host (a host rule counts "
-            "once); darker is more. Click a cell to list those findings in Problems.</p><div class='scroll fit'>"
+    return ("<div class='view' id='hm-%d'><h3>Rules x hosts</h3><p class='note'>VMs affected per rule and host (a host "
+            "rule counts once); darker is more. Click a cell to list those findings in Problems.</p>"
+            "<div class='scroll fit heatwrap'>" % ci +
             "<table class='heat'><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div></div>" % (head, "".join(rows)))
 
 

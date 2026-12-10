@@ -338,8 +338,14 @@ def _findings(index) -> str:
 
     head = [("Rule", ""), ("Title", ""), ("Severity", "sev"), ("Scope", ""), ("Affected VMs", "num"),
             ("Findings", "num"), ("Pass", "num"), ("Not evaluable", "num")]
-    out = ["<h2>Findings by rule</h2><div class='scroll'><table id='rules' class='rules'><thead><tr>%s</tr></thead>"
-           % "".join(_th(h, t, "rules") for h, t in head)]
+    heats = [(ci, c, heatmap(index, ci)) for ci, c in enumerate(r.clusters)]
+    first = next((ci for ci, _, heat in heats if heat), None)
+    out = ["<h2>Findings by rule</h2>"]
+    if first is not None:
+        out.append("<p class='note'>Where the findings are: the <a class='heatlink' href='#hm-%d'>rules x hosts heatmap</a> "
+                   "below the table.</p>" % first)
+    out.append("<div class='scroll'><table id='rules' class='rules'><thead><tr>%s</tr></thead>"
+               % "".join(_th(h, t, "rules") for h, t in head))
     for rule in sorted(r.rules, key=lambda x: (ORDER.get(x["severity"], 9), bucket(x), x["id"])):
         rid, sev, items = rule["id"], rule["severity"], index.by_rule.get(rule["id"], [])
         f, p, n, a = index.counts(rid)
@@ -370,8 +376,7 @@ def _findings(index) -> str:
                        % (head_cells, _th("Target"), _th("Detail"), "".join(rows)))
         out.append("</details></td></tr></tbody>")
     out.append("</table></div>")
-    for ci, c in enumerate(r.clusters):
-        heat = heatmap(index, ci)
+    for ci, c, heat in heats:
         if heat:
             out.append("<div class='scope' data-scope='%d'>%s%s</div>" % (
                 ci, "<h4>Cluster %s</h4>" % e(c.name) if index.multi else "", heat))

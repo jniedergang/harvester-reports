@@ -204,3 +204,30 @@ def test_a_timeline_mark_shows_its_count_and_opens_the_host_panel(page):
     assert page.locator("[role=dialog]").is_visible()
     if host:
         assert host in page.locator("[role=dialog] h2").text_content()
+
+
+def test_the_heatmap_keeps_its_host_header_in_view(page):
+    page.click("#tab-findings")
+    page.click("a.heatlink")  # the link at the top of the tab brings the heatmap into view
+    wrap = page.locator(".heatwrap").first
+    assert wrap.is_visible()
+    wrap.evaluate("w => w.scrollTop = w.scrollHeight")
+    head, box = page.locator("table.heat thead th").nth(1).bounding_box(), wrap.bounding_box()
+    assert box["y"] - 1 <= head["y"] <= box["y"] + 40  # stuck at the top of the scrolled heatmap
+    assert page.evaluate("getComputedStyle(document.querySelector('table.heat thead th')).position") == "sticky"
+
+
+def test_charts_scroll_sideways_on_a_phone_instead_of_shrinking(browser, demo_url):
+    ctx = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="light")
+    p = ctx.new_page()
+    p.goto(demo_url + "#tab=summary")
+    svg = p.locator("figure.mapfig[data-measure='mem'] svg.map")
+    assert svg.bounding_box()["width"] >= 720
+    fig = p.locator("figure.mapfig[data-measure='mem']")
+    assert fig.evaluate("f => f.scrollWidth > f.clientWidth && getComputedStyle(f).overflowX === 'auto'")
+    assert p.evaluate("document.documentElement.scrollWidth") <= 390  # the page itself does not scroll sideways
+    p.goto(demo_url + "#tab=hosts")
+    assert p.locator("svg.timeline").bounding_box()["width"] >= 720
+    cell = p.locator("table.meters td[data-host]").first
+    assert cell.evaluate("c => getComputedStyle(c).whiteSpace") == "nowrap"
+    ctx.close()

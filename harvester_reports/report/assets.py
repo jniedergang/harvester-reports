@@ -132,7 +132,8 @@ text-decoration:none;font-size:.84rem;padding:.12rem .25rem;border-radius:3px} a
 .rv{font-variant-numeric:tabular-nums}
 figure.mapfig{margin:.3rem 0 1rem} figcaption{color:var(--muted);font-size:.84rem;margin:.2rem 0 .3rem}
 svg.map,svg.timeline{width:100%;max-width:1100px;height:auto;display:block;overflow:visible}
-figure.tlfig{margin:.3rem 0 1rem} svg .band{fill:var(--zebra)} svg .tick{fill:var(--muted);font-size:11px;text-anchor:middle}
+figure.tlfig{margin:.3rem 0 1rem} figure.mapfig,figure.tlfig{overflow-x:auto} svg.map,svg.timeline{min-width:720px}
+.heatwrap{max-height:calc(100vh - 12rem)} .view[id^="hm-"]{scroll-margin-top:4rem} table.meters td[data-host]{white-space:nowrap} svg .band{fill:var(--zebra)} svg .tick{fill:var(--muted);font-size:11px;text-anchor:middle}
 svg .lbl{fill:var(--ink);font-size:12px} svg .none,svg .axis{fill:var(--muted);font-size:11px}
 svg .over{fill:var(--ink);font-size:12px;font-weight:600}
 svg .limit{stroke:var(--ink);stroke-width:2;stroke-dasharray:4 3} svg .grid{stroke:var(--line);stroke-width:1}
@@ -338,7 +339,9 @@ $$('.cmap').forEach(function(v,n){var figs=$$('figure.mapfig',v);if(figs.length<
 [['mem','memory'],['vcpu','vCPU']].forEach(function(m,j){var id='hr-measure-'+n+'-'+m[0],r=el('input',{type:'radio',name:'hr-measure-'+n,id:id,value:m[0]});r.checked=!j;
 r.addEventListener('change',function(){figs.forEach(function(f){f.classList.toggle('hide',f.getAttribute('data-measure')!==m[0]);});});
 box.appendChild(r);box.appendChild(el('label',{'for':id,text:m[1]}));});v.insertBefore(box,v.firstChild);figs[1].classList.add('hide');});
-d.addEventListener('click',function(ev){var a=ev.target.closest('a[href^="#p-"],a[href^="#rule-"]');if(!a)return;ev.preventDefault();
+d.addEventListener('click',function(ev){var hl=ev.target.closest('a.heatlink');if(hl){ev.preventDefault();
+var hv=$$('.view[id^="hm-"]').filter(function(v){return v.offsetParent!==null;})[0];if(hv)hv.scrollIntoView({block:'start'});return;}
+var a=ev.target.closest('a[href^="#p-"],a[href^="#rule-"]');if(!a)return;ev.preventDefault();
 var h=a.getAttribute('href').slice(1),sv=a.getAttribute('data-sev'),th=a.getAttribute('data-theme');
 if(sv){go({tab:'problems',vm:null,host:null,rule:null,on:null,theme:null,sev:sv});setSev(sv);return;}
 if(th!==null){go({tab:'problems',vm:null,host:null,rule:null,on:null,theme:th,sev:null});setSev(null);return;}
