@@ -11,7 +11,7 @@ from harvester_reports.model import ClusterFacts, VMRecord
 from harvester_reports.report import assets
 
 SCRIPT_RE = re.compile(r"<script\b.*?</script>", re.S | re.I)
-TABS = ["problems", "summary", "findings", "vms", "hosts", "drivers", "cluster", "collection"]
+TABS = ["problems", "summary", "upgrade", "findings", "vms", "hosts", "drivers", "cluster", "collection"]
 
 
 @pytest.fixture(scope="module")

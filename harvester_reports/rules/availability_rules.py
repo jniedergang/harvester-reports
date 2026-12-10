@@ -307,7 +307,7 @@ AVAILABILITY_RULES = [
          "VM, they shut it down or block.",
          "Fix the reason given in the detail (shared RWX storage, remove the host device or passthrough setting), "
          "usually with a VM restart.",
-         True, [KV_MIG, HV_MAINT], check_fleet=_not_migratable),
+         True, [KV_MIG, HV_MAINT], check_fleet=_not_migratable, upgrade_blocker=True),
     Rule("VM-MIGRATION-TARGETS", "Running VM with fewer than two migration targets", "critical", "running VMs",
          "The virt-launcher pod's nodeSelector and required node affinity (pins, cluster network, CPU model and "
          "feature labels, TSC frequency, CPU manager) leave no other Ready schedulable node (critical) or only "
@@ -317,7 +317,7 @@ AVAILABILITY_RULES = [
          "host-model-cpu and host-model-required-features labels.",
          "Remove node pins, extend the VM's cluster network (VLAN config) to more nodes, use a CPU model that "
          "every node supports.",
-         True, [KV_AFFINITY, KV_MIG], check_fleet=_migration_targets),
+         True, [KV_AFFINITY, KV_MIG], check_fleet=_migration_targets, upgrade_blocker=True),
     Rule("CPU-MODEL-NOT-PORTABLE", "CPU model that limits live migration", "warning", "all VMs",
          "host-model (the KubeVirt default when no cpuModel is set) and host-passthrough tie the VM to nodes with "
          "the same CPU; on a homogeneous cluster (every Ready node reports the same host-model and CPU feature "
@@ -333,12 +333,12 @@ AVAILABILITY_RULES = [
          "for maintenance or an upgrade shuts the VM down instead of migrating it.",
          "Set spec.template.spec.evictionStrategy: LiveMigrateIfPossible (or LiveMigrate); it applies at the next "
          "start of the VM.",
-         True, [KV_MAINT, KV_MIG], check_fleet=_eviction),
+         True, [KV_MAINT, KV_MIG], check_fleet=_eviction, upgrade_blocker=True),
     Rule("CLUSTER-N1-HEADROOM", "Not enough room to absorb the loss of the busiest node", "warning", "cluster",
          "If the node carrying the most VM memory fails or enters maintenance, its VMs must fit in the free "
          "allocatable memory and CPU of the other nodes; otherwise some stay down or cannot be evacuated.",
          "Add capacity, rebalance, or stagger maintenance so that the busiest node's VMs fit elsewhere.",
-         False, [HV_MAINT], check_fleet=_n1_headroom),
+         False, [HV_MAINT], check_fleet=_n1_headroom, upgrade_blocker=True),
     Rule("VMI-PAUSED-OR-ERROR", "VM paused on I/O error or in an error state", "critical", "all VMs",
          "A VM paused by an I/O error (storage path lost) or stuck in CrashLoopBackOff, ErrorUnschedulable, "
          "DataVolumeError and similar is down or degraded now.",
@@ -352,7 +352,7 @@ AVAILABILITY_RULES = [
          "keep showing up; not evaluable when a failed migration's timestamp cannot be read at all.",
          "Read the failure reason; for large busy VMs apply a MigrationPolicy (auto-converge, bandwidth, "
          "completion timeout) and cross-check with the MIGRATION-* rules.",
-         False, [KV_MIG_POLICY, KV_MIG], check_fleet=_failure_history),
+         False, [KV_MIG_POLICY, KV_MIG], check_fleet=_failure_history, upgrade_blocker=True),
     Rule("UPGRADE-MIGRATION-FAILURE-POLICY", "Upgrade policy for VMs that cannot be migrated", "info", "cluster",
          "During an upgrade Harvester stops VMs that cannot be live migrated or whose evacuation migration fails; "
          "with restoreVM false (the default) they are not restarted afterwards. Warning when running VMs are "

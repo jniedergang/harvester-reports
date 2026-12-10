@@ -32,6 +32,10 @@ pre{background:var(--fog);padding:.6rem .8rem;overflow:auto;font-size:.8rem;bord
 .k-na i{background:var(--neutral)} .k-critical b,.k-warning b,.k-info b,.k-na b{color:var(--tile-ink)}
 .badge{display:table;padding:.3rem .8rem;border-radius:4px;font-size:.9rem;margin:.2rem 0}
 .badge.ok{background:var(--ok-bg)} .badge.partial{background:var(--warn-bg);border-left:4px solid var(--warn)}
+.badge.go{background:var(--ok-bg);border-left:4px solid var(--ok)} .badge.nogo{background:var(--crit);color:var(--on-crit);font-weight:600}
+.badge.check{background:var(--warn-bg);border-left:4px solid var(--warn)} .badge.undecided{background:var(--na);border-left:4px solid var(--neutral)}
+.ust{display:inline-block;padding:0 .4rem;border-radius:3px;white-space:nowrap} .ust.blocker{background:var(--crit);color:var(--on-crit)}
+.ust.check{background:var(--warn);color:var(--on-warn)} .ust.ok{background:var(--ok-bg)} .ust.na{background:var(--na)}
 ol.top{padding-left:1.4rem} ol.top li{margin:.3rem 0} ol.top .n{color:var(--muted);font-size:.88rem}
 .scroll{overflow:auto;margin:.4rem 0 1.2rem;border:1px solid var(--line);border-radius:4px}
 #p-vms .scroll,#p-hosts .scroll,#p-drivers details .scroll{max-height:calc(100vh - 12rem)}
@@ -347,6 +351,7 @@ var a=ev.target.closest('a[href^="#p-"],a[href^="#rule-"]');if(!a)return;ev.prev
 var h=a.getAttribute('href').slice(1),sv=a.getAttribute('data-sev'),th=a.getAttribute('data-theme');
 if(sv){go({tab:'problems',vm:null,host:null,rule:null,on:null,theme:null,sev:sv});setSev(sv);return;}
 if(th!==null){go({tab:'problems',vm:null,host:null,rule:null,on:null,theme:th,sev:null});setSev(null);return;}
+var pr=a.getAttribute('data-prule');if(pr!==null){go({tab:'problems',vm:null,host:null,rule:pr,on:null,theme:null,sev:null});setSev(null);return;}
 go(h.indexOf('p-')===0?{tab:h.slice(2),vm:null,host:null,rule:null,on:null,theme:null}:{tab:'findings',vm:null,host:null,rule:h.slice(5),on:null,theme:null});});
 // side panel
 var back=el('div',{cls:'backdrop hide'}),panel=el('div',{cls:'vmpanel hide',role:'dialog','aria-modal':'true','aria-labelledby':'vmp-title'}),opener=null;

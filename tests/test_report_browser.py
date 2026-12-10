@@ -8,7 +8,7 @@ from harvester_reports import render_html
 from harvester_reports.drivers import version_tuple
 
 sync_api = pytest.importorskip("playwright.sync_api")
-TABS = ["problems", "summary", "findings", "vms", "hosts", "drivers", "cluster", "collection"]
+TABS = ["problems", "summary", "upgrade", "findings", "vms", "hosts", "drivers", "cluster", "collection"]
 
 
 @pytest.fixture(scope="module")

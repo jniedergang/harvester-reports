@@ -162,6 +162,8 @@ TABLE_HELP = {
     ("reasons", "vms"): ("VMs without data for this reason", "VMs", "collection"),
     ("nads", "mtu"): ("MTU set in the network attachment definition", "bytes", "NetworkAttachmentDefinition config"),
     ("hostsources", "host"): ("Host name", "", "Node or bundle"),
+    ("upgrade", "state"): ("blocker: a critical finding; to check: a warning or info finding; OK: every target passed; "
+                           "not evaluable: the data was not collected", "", "rule results"),
     ("map", "vcpu"): ("vCPUs of the running VMs on the host", "vCPU", "VMIs"),
     ("map", "crit"): ("Running VMs whose worst finding is critical", "VMs", "rule results"),
     ("map", "warn"): ("Running VMs whose worst finding is a warning", "VMs", "rule results"),

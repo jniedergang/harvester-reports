@@ -236,7 +236,7 @@ STORAGE_RULES = [
          "replica auto-balance replicas stay unbalanced after a node returns.",
          "Use a storage class with at least 2 replicas (3 recommended); changing the class requires migrating the "
          "volume. Repair degraded volumes; review the Longhorn settings.",
-         False, [LH_SETTINGS, LH_BEST], check_fleet=_longhorn),
+         False, [LH_SETTINGS, LH_BEST], check_fleet=_longhorn, upgrade_blocker=True),
     Rule("NO-STORAGE-NETWORK", "Longhorn without a dedicated storage network", "warning", "cluster",
          "Without the storage-network setting, Longhorn replication and rebuilds share the management network "
          "with the control plane and migrations. Not relevant for external storage (iSCSI, NVMe/TCP arrays).",

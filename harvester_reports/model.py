@@ -393,6 +393,9 @@ class ClusterFacts:
     # 0.13.0: the known issues table used ({"source": built-in | file, "file", "version", "schema", "entries",
     # "skipped"}); None in a report written before, or when it could not be loaded
     known_issues: Optional[dict] = None
+    # 0.13.0: the Harvester upgrades (upgrade_summary): {"count": n, "latest": None | {...}}; None when the
+    # upgrades were not read
+    upgrade: Optional[dict] = None
 
     # --- 0.13.0 accessors for the rules ---------------------------------------------------------
     # Every 0.13.0 kind is a list of slim dicts in the Kubernetes shape (metadata / spec / status,
@@ -429,6 +432,29 @@ class ClusterFacts:
         aggregated, not capped) during an audit; the aggregated list for a report read back from JSON."""
         raw = getattr(self, "_raw_warning_events", None)
         return raw if raw is not None else self.warning_events
+
+
+UPGRADE_FINAL_STATES = ("Succeeded", "Failed")
+
+
+def upgrade_summary(items: List[dict]) -> dict:
+    """The Upgrade tab header from the slim HarvesterUpgrade objects: the upgrade labelled
+    harvesterhci.io/latestUpgrade, else the newest one, with its version, previous version, state,
+    whether it is still in progress, and its node states counted ({state: nodes})."""
+    if not items:
+        return {"count": 0, "latest": None}
+    labelled = [u for u in items if (u["metadata"].get("labels") or {}).get("harvesterhci.io/latestUpgrade") == "true"]
+    u = labelled[0] if labelled else max(items, key=lambda x: x["metadata"].get("creationTimestamp") or "")
+    state = (u["metadata"].get("labels") or {}).get("harvesterhci.io/upgradeState", "")
+    completed = next((c.get("status") for c in u["status"].get("conditions") or [] if c.get("type") == "Completed"), "")
+    nodes: Dict[str, int] = {}
+    for n in (u["status"].get("nodeStatuses") or {}).values():
+        nodes[n.get("state") or "unknown"] = nodes.get(n.get("state") or "unknown", 0) + 1
+    return {"count": len(items), "latest": {
+        "name": u["metadata"].get("name", ""), "version": u["spec"].get("version", ""),
+        "previous_version": u["status"].get("previousVersion", ""), "state": state,
+        "in_progress": state not in UPGRADE_FINAL_STATES and completed not in ("True", "False"),
+        "created": u["metadata"].get("creationTimestamp", ""), "nodes": dict(sorted(nodes.items()))}}
 
 
 WARNING_EVENTS_KEPT = 1000
@@ -740,6 +766,8 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
     for kind in SLIM_KINDS:
         if kind in snap.collected or kind in snap.objects:
             c.set_kind(kind, snap.objects.get(kind, []))
+    if c.kind_collected("HarvesterUpgrade"):
+        c.upgrade = upgrade_summary(c.kind_items("HarvesterUpgrade"))
     if "LonghornVolume" in snap.collected:  # count_above volumes of the known issues
         c.kinds_count["LonghornVolume"] = len(snap.objects.get("LonghornVolume", []))
     if "Event" in snap.collected:

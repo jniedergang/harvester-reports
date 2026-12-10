@@ -102,5 +102,6 @@ EVENTS_RULES = [
          "support bundle) or a budget has no status yet.",
          "Scale the workload so that at least one disruption is allowed, relax minAvailable or maxUnavailable, or "
          "move the single replica off the node before the maintenance.",
-         False, [K8S_PDB, K8S_DRAIN, KV_MIGRATION_PDB, LONGHORN_DRAIN], check_fleet=_pdb_blocks_drain),
+         False, [K8S_PDB, K8S_DRAIN, KV_MIGRATION_PDB, LONGHORN_DRAIN], check_fleet=_pdb_blocks_drain,
+         upgrade_blocker=True),
 ]

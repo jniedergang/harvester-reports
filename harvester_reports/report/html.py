@@ -26,7 +26,7 @@ from harvester_reports.sources.nodes import TAINT_FLAGS
 ORDER = {"critical": 0, "warning": 1, "info": 2}
 SEVERITIES = ("critical", "warning", "info")
 CODE_RE = re.compile(r"`([^`]+)`")
-TABS = (("problems", "Problems"), ("summary", "Summary"), ("findings", "Findings"), ("vms", "Virtual machines"), ("hosts", "Hosts"),
+TABS = (("problems", "Problems"), ("summary", "Summary"), ("upgrade", "Upgrade"), ("findings", "Findings"), ("vms", "Virtual machines"), ("hosts", "Hosts"),
         ("drivers", "Guest drivers"), ("cluster", "Cluster"), ("collection", "Collection"))
 # VM table: column key -> (header, sort type); text is the default type
 VM_HEADERS = {
@@ -258,6 +258,84 @@ def _summary(index) -> str:
                    "the VM, click it for its panel.</p>")
         out.extend("<div class='scope' data-scope='%d'>%s%s</div>" % (
             ci, "<h4>Cluster %s</h4>" % e(r.clusters[ci].name) if index.multi else "", m) for ci, m in maps if m)
+    return "".join(out)
+
+
+# --- Upgrade (0.13.0) ------------------------------------------------------------------------
+
+UPGRADE_STATES = {  # state -> (label, tooltip)
+    "blocker": ("blocker", "A critical finding: fix it before the upgrade, a node drain would stall or a VM go down"),
+    "check": ("to check", "A warning or info finding: review it before the upgrade"),
+    "ok": ("OK", "Checked and compliant on every target"),
+    "na": ("not evaluable", "The data this check needs was not collected: not a pass, check it by hand"),
+}
+
+
+def _upgrade_state(index, ci, rid):
+    """(state, findings, pass, not evaluable) of one blocker rule on one cluster."""
+    f, p, n, _ = index.counts(rid, ci)
+    if f:
+        worst = min((ORDER.get(x.severity, 9) for i, x in index.by_rule.get(rid, []) if i == ci), default=9)
+        return ("blocker" if worst == 0 else "check"), f, p, n
+    return ("ok" if p else "na"), f, p, n
+
+
+def _upgrade_header(c) -> str:
+    out = ["<p class='meta'>Current Harvester version: <b>%s</b>." % e(c.cluster.version or c.harvester_version
+                                                                         or "unknown")]
+    up = c.cluster.upgrade
+    if up is None:
+        out.append(" Upgrade history not read (upgrades.harvesterhci.io not collected).")
+    elif not up.get("latest"):
+        out.append(" No Harvester upgrade recorded.")
+    else:
+        u = up["latest"]
+        nodes = ", ".join("%s %d" % (e(k), v) for k, v in (u.get("nodes") or {}).items())
+        out.append(" %s upgrade <code>%s</code> to <b>%s</b>%s: state %s%s." % (
+            "An" if u.get("in_progress") else "Last", e(u.get("name")), e(u.get("version") or "unknown"),
+            " from %s" % e(u["previous_version"]) if u.get("previous_version") else "",
+            e(u.get("state") or "unknown"), " (in progress)" if u.get("in_progress") else ""))
+        if nodes:
+            out.append(" Nodes: %s." % nodes)
+    out.append("</p>")
+    return "".join(out)
+
+
+def _upgrade_block(index, ci, c, blockers) -> str:
+    rows, states = [], defaultdict(int)
+    for r in blockers:
+        state, f, p, n = _upgrade_state(index, ci, r["id"])
+        states[state] += 1
+        label, tip = UPGRADE_STATES[state]
+        problems = (" <a href='#p-problems' data-prule='%s' data-tip='List its findings in Problems'>problems</a>"
+                    % e(r["id"]) if f else "")
+        rows.append("<tr data-c='%d' data-urule='%s'><td><span class='ust %s' tabindex='0' data-tip='%s'>%s</span></td>"
+                    "<td><a href='#rule-%s' data-tip='%s'><code>%s</code></a>%s</td><td>%s</td><td>%d</td><td>%d</td>"
+                    "<td>%d</td></tr>" % (ci, e(r["id"]), state, e(tip), e(label), e(r["id"]), e(rule_tip(r)),
+                                          e(r["id"]), problems, e(r["title"]), f, p, n))
+    if states["blocker"]:
+        verdict = ("nogo", "No-go: %s to fix before the upgrade" % _plural(states["blocker"], "blocker"))
+    elif states["check"]:
+        verdict = ("check", "Check first: %s to review before the upgrade" % _plural(states["check"], "item"))
+    elif states["na"]:
+        verdict = ("undecided", "Not decided: %s not evaluable, check by hand" % _plural(states["na"], "check"))
+    else:
+        verdict = ("go", "Go: every upgrade check passed")
+    return "%s<p class='badge %s'>%s</p>%s" % (
+        _upgrade_header(c), verdict[0], e(verdict[1]),
+        _table([("State", ""), ("Rule", ""), ("Title", ""), ("Findings", "num"), ("Pass", "num"),
+                ("Not evaluable", "num")], rows, ctx="upgrade"))
+
+
+def _upgrade_section(index) -> str:
+    blockers = [r for r in index.result.rules if r.get("upgrade_blocker")]
+    out = ["<h2>Upgrade</h2><p class='note'>Go / no-go before a Harvester upgrade: the checks whose failure stalls a "
+           "node drain or takes a VM down during the upgrade (rules and known issues flagged as upgrade blockers). "
+           "A check that is not evaluable is not a pass.</p>"]
+    for ci, c in enumerate(index.result.clusters):
+        out.append("<div class='scope' data-scope='%d'>%s%s</div>" % (
+            ci, "<h3 class='cname'>Cluster %s</h3>" % e(c.name) if index.multi else "",
+            _upgrade_block(index, ci, c, blockers)))
     return "".join(out)
 
 
@@ -1232,7 +1310,8 @@ def render_html(result) -> str:
                     e(result.generated_at), e(result.tool_version)))
     parts.append("<nav class='toc' aria-label='Sections'>%s</nav><main>"
                  % "".join("<a href='#p-%s'>%s</a>" % (t, label) for t, label in TABS))
-    sections = {"problems": lambda: _problems(index), "summary": lambda: "<h2>Summary</h2>" + _summary(index), "findings": lambda: _findings(index),
+    sections = {"problems": lambda: _problems(index), "summary": lambda: "<h2>Summary</h2>" + _summary(index),
+                "upgrade": lambda: _upgrade_section(index), "findings": lambda: _findings(index),
                 "vms": lambda: _vm_table(index), "hosts": lambda: _hosts_section(index),
                 "drivers": lambda: _drivers_section(index),
                 "cluster": lambda: _cluster_section(index), "collection": lambda: _collection_section(index)}
