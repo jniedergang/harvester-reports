@@ -312,6 +312,23 @@ class HostRecord:
     ksm_unshared: Optional[int] = None
     ksm_full_scans: Optional[int] = None
     packages_differing_count: Optional[int] = None
+    # 0.13.0 bundle data (None: not in the bundle). oem_kernel_args: third_party_kernel_args of the OEM
+    # grubenv ("" when not set); ifname_pins: ifname=<name>:<mac> pins of the kernel command line and the
+    # OEM arguments {name: mac}; mgmt_interfaces: management interfaces of the OEM install config
+    # [{"name", "mac"}]; links: `ip -d link` of a supportconfig network.txt [{"name", "mac", "master",
+    # "state", "mtu", "kind"}] (a Harvester bundle's supportconfig has none); pid1_rss_kib: resident
+    # memory of PID 1 (systemd), KiB; mountinfo_lines: lines of the host mountinfo (or /proc/mounts);
+    # kernel_modules: loaded modules (one modinfo section each, "-" written "_"); module_params:
+    # parameters set explicitly on the kernel command line or in /etc/modprobe.d {module: {param: value}},
+    # booleans as Y / N (a parameter not listed has its module default)
+    oem_kernel_args: Optional[str] = None
+    ifname_pins: Optional[Dict[str, str]] = None
+    mgmt_interfaces: Optional[List[dict]] = None
+    links: Optional[List[dict]] = None
+    pid1_rss_kib: Optional[int] = None
+    mountinfo_lines: Optional[int] = None
+    kernel_modules: Optional[List[str]] = None
+    module_params: Optional[Dict[str, Dict[str, str]]] = None
     bundle_sections: Dict[str, bool] = field(default_factory=dict)
     data_sources: Dict[str, List[str]] = field(default_factory=dict)
     sources: Dict[str, dict] = field(default_factory=dict)

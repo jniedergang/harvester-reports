@@ -26,7 +26,11 @@ from harvester_reports.errors import make_error
 
 # supportconfig files the host rules read; every other member of the archive is skipped unread
 WANTED = ("basic-environment.txt", "hardware.txt", "memory.txt", "fs-diskio.txt", "fs-iscsi.txt",
-          "fs-smartmon.txt", "systemd.txt", "etc.txt", "basic-health-check.txt", "modules.txt", "rpm.txt")
+          "fs-smartmon.txt", "systemd.txt", "etc.txt", "basic-health-check.txt", "modules.txt", "rpm.txt",
+          # 0.13.0: `ip -d link` / `ip link` of a full supportconfig (link MACs and masters). The
+          # supportconfig of a Harvester support bundle has no network.txt (checked on four real bundles
+          # from 1.7 to 1.9): the links then come from the OEM install config and the ifname pins.
+          "network.txt")
 # supportconfig files read as a stream of byte blocks and never kept: the system journal
 # (messages.txt, 200 000 lines) and boot.txt (dmesg, then the journal of the boot: 2.4 GB seen)
 STREAMED = ("messages.txt", "boot.txt")
@@ -47,6 +51,10 @@ KERNEL_LOG_RE = re.compile(r"(^|/)logs/kernel\.log(\.\d+)?$")
 OEM_RE = re.compile(r"(^|/)configs/oem/([^/]+\.ya?ml)$")
 RESERVED_RE = re.compile(r"(^|/)configs/etc/rancher/rke2/config\.yaml\.d/[^/]*reserved[^/]*\.ya?ml$")
 RELEASE_RE = re.compile(r"(^|/)configs/etc/harvester-release\.yaml$")
+# 0.13.0: the GRUB environment block of the OEM partition (third_party_kernel_args), and the install
+# config (only the management interface names and MACs are read from it, never anything else)
+GRUBENV_RE = re.compile(r"(^|/)configs/oem/grubenv$")
+HARVESTER_CONFIG_RE = re.compile(r"(^|/)configs/oem/harvester\.config$")
 NODE_PARTS = ("scc", "configs", "logs")
 # OEM files are classified by keywords; their content is never kept
 OEM_CATEGORIES = (("multipath", ("multipath",)), ("udev", ("udev", "rules.d")), ("iscsi", ("iscsi",)),
@@ -806,7 +814,8 @@ def parse_supportconfig(sc: SupportConfig) -> dict:
                              ("SMART details", None, smart_details), ("uptime", "uptime", uptime),
                              ("mpstat", "mpstat", mpstat), ("iostat", "iostat", iostat), ("tainted", "tainted", tainted),
                              ("CPU vulnerabilities", "vulnerabilities", vulnerabilities),
-                             ("modinfo", "modules", kernel_modules), ("rpm", "rpm", packages)):
+                             ("modinfo", "modules", kernel_modules), ("rpm", "rpm", packages),
+                             ("0.13.0 host data", None, lambda: out.update(parse_host_extras(sc)))):
         guarded(label, key, part)
     journal = sc.streamed.get("messages.txt")
     note("journal", journal is not None)
@@ -1903,6 +1912,139 @@ def parse_reserved(text: str) -> Dict[str, str]:
     return out
 
 
+# --- 0.13.0 host data --------------------------------------------------------------------------
+
+THIRD_PARTY_ARGS_RE = re.compile(r"^third_party_kernel_args=(.*)$", re.M)
+IFNAME_RE = re.compile(r"(?:^|\s)ifname=([^:\s]+):((?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2})(?=\s|$)")
+MODULE_ARG_RE = re.compile(r"(?:^|\s)([A-Za-z0-9_-]+)\.([A-Za-z0-9_]+)=(\S*)")
+MODPROBE_OPTIONS_RE = re.compile(r"^\s*options\s+(\S+)\s+(.+?)\s*$", re.M)
+LINK_RE = re.compile(r"^\d+:\s+([^:@\s]+)(?:@\S+)?:\s+<([^>]*)>(.*)$")
+LINK_ETHER_RE = re.compile(r"^\s+link/(\S+)(?:\s+((?:[0-9a-f]{2}:){5}[0-9a-f]{2}))?")
+PS_RSS_COLUMN = 6  # user, pid, ppid, %cpu, %mem, vsz, rss (KiB), stat, time, cmd
+VMRSS_RE = re.compile(r"^VmRSS:\s+(\d+)\s*kB", re.M)
+MAX_LINKS = 256
+
+
+def parse_grubenv(text: str) -> str:
+    """third_party_kernel_args of a GRUB environment block, "" when not set."""
+    m = THIRD_PARTY_ARGS_RE.search(text or "")
+    return m.group(1).strip() if m else ""
+
+
+def ifname_pins(*cmdlines: Optional[str]) -> Dict[str, str]:
+    """ifname=<name>:<mac> pins of kernel command lines (the NIC names Harvester pins since 1.7), MAC lower case."""
+    out: Dict[str, str] = {}
+    for text in cmdlines:
+        for name, mac in IFNAME_RE.findall(text or ""):
+            out.setdefault(name, mac.lower().replace("-", ":"))
+    return out
+
+
+def _bool_param(value: str) -> str:
+    v = value.strip().strip("\"'")
+    return {"1": "Y", "y": "Y", "yes": "Y", "true": "Y", "on": "Y", "0": "N", "n": "N", "no": "N", "false": "N",
+            "off": "N"}.get(v.lower(), v)
+
+
+def module_params(cmdline: Optional[str], modprobe: Iterable[str] = ()) -> Dict[str, Dict[str, str]]:
+    """Module parameters set explicitly: <module>.<param>=<value> on the kernel command line, and
+    `options <module> <param>=<value>` lines of /etc/modprobe.d; booleans normalised to Y / N, module
+    names with "_" (the kernel treats - and _ alike). The command line wins over modprobe.d."""
+    out: Dict[str, Dict[str, str]] = {}
+    for text in modprobe:
+        for module, opts in MODPROBE_OPTIONS_RE.findall(text or ""):
+            for opt in opts.split():
+                key, sep, value = opt.partition("=")
+                if sep:
+                    out.setdefault(module.replace("-", "_"), {})[key] = _bool_param(value)
+    for module, key, value in MODULE_ARG_RE.findall(cmdline or ""):
+        out.setdefault(module.replace("-", "_"), {})[key] = _bool_param(value)
+    return out
+
+
+def parse_ip_link(text: str) -> List[dict]:
+    """Links of `ip link` / `ip -d link` output: {"name", "mac", "master", "state", "mtu", "kind"} (kind:
+    the link type, ether, loopback...)."""
+    links: List[dict] = []
+    for line in (text or "").splitlines():
+        m = LINK_RE.match(line)
+        if m:
+            rest = m.group(3)
+            words = rest.split()
+
+            def after(word):
+                return words[words.index(word) + 1] if word in words[:-1] else ""
+            links.append({"name": m.group(1), "mac": "", "master": after("master"), "state": after("state"),
+                          "mtu": _int(after("mtu")), "kind": ""})
+            continue
+        e = LINK_ETHER_RE.match(line)
+        if e and links and not links[-1]["kind"]:
+            links[-1]["kind"], links[-1]["mac"] = e.group(1), (e.group(2) or "").lower()
+    return links[:MAX_LINKS]
+
+
+def harvester_config_interfaces(text: str) -> Optional[List[dict]]:
+    """The management interfaces of the OEM install config: [{"name", "mac"}], None when unreadable.
+    Nothing else of that file is kept (it holds the cluster token and password hashes)."""
+    try:
+        import yaml
+        doc = yaml.safe_load(text or "")
+    except Exception:  # PyYAML missing or a file that is not YAML: unknown
+        return None
+    if not isinstance(doc, dict):
+        return None
+
+    def get(d, key):
+        if not isinstance(d, dict):
+            return None
+        return next((v for k, v in d.items() if str(k).lower() == key), None)
+    mgmt = get(get(doc, "install"), "managementinterface") or get(get(doc, "install"), "mgmtinterface")
+    out = []
+    for iface in get(mgmt, "interfaces") or []:
+        if isinstance(iface, dict) and get(iface, "name"):
+            out.append({"name": str(get(iface, "name")), "mac": str(get(iface, "hwaddr") or "").lower()})
+    return out
+
+
+def parse_host_extras(sc: "SupportConfig") -> dict:
+    """0.13.0 supportconfig facts: links of network.txt, PID 1 resident memory (VmRSS of /proc/1/status,
+    else the rss column of the ps listing, KiB), the mountinfo line count (/proc/1/mountinfo or
+    /proc/self/mountinfo, else /proc/mounts, same number of lines for the host mount namespace), the
+    loaded modules (one modinfo section each) and the module parameters of /etc/modprobe.d."""
+    out: dict = {}
+    for name in ("network.txt",):
+        for head, body in sc.sections(name).items():
+            if re.search(r"(^|/)ip\s+(-\S+\s+)*(link|-d link)(\s+show)?\s*$", head) or head.endswith(" link"):
+                links = parse_ip_link(body)
+                if links:
+                    out["links"] = links
+                    break
+    status = next((b for h, b in sc.sections("basic-health-check.txt").items() if h.endswith("/proc/1/status")), None)
+    m = VMRSS_RE.search(status or "")
+    if m:
+        out["pid1_rss_kib"] = int(m.group(1))
+    else:
+        for row in _ps_rows(sc.section("basic-health-check.txt", "/bin/ps axwwo", prefix=True)):
+            if row[1] == "1" and row[PS_RSS_COLUMN].isdigit():
+                out["pid1_rss_kib"] = int(row[PS_RSS_COLUMN])
+                break
+    for name in ("fs-diskio.txt", "basic-health-check.txt"):
+        secs = sc.sections(name)
+        body = next((b for h, b in secs.items() if h.endswith("/mountinfo")), None)
+        if body is None:
+            body = secs.get("/proc/mounts")
+        if body is not None:
+            out["mountinfo_lines"] = sum(1 for line in body.splitlines() if line.strip())
+            break
+    modules = [MODINFO_RE.match(h).group(1).replace("-", "_") for h in sc.sections("modules.txt") if MODINFO_RE.match(h)]
+    if modules:
+        out["kernel_modules"] = sorted(set(modules))
+    modprobe = [b for h, b in sc.sections("modules.txt").items() if "/etc/modprobe.d/" in h]
+    modprobe += [b for h, b in sc.sections("etc.txt").items() if "/etc/modprobe.d/" in h]
+    out["modprobe_params"] = module_params(None, modprobe)
+    return out
+
+
 # --- bundle walking --------------------------------------------------------------------------
 
 class NodeTree:
@@ -2161,12 +2303,36 @@ def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]
             text = _read_small(tree, rel)
             if text:
                 facts.setdefault("kubelet_reserved", {}).update(parse_reserved(text))
+        elif GRUBENV_RE.search(rel):
+            text = _read_small(tree, rel)
+            if text is not None:
+                facts["oem_kernel_args"] = parse_grubenv(text)
+        elif HARVESTER_CONFIG_RE.search(rel):
+            found = harvester_config_interfaces(_read_small(tree, rel) or "")
+            if found is not None:
+                facts["mgmt_interfaces"] = found
         elif RELEASE_RE.search(rel) and "harvester_version" not in facts:
             text = _read_small(tree, rel)
             m = re.search(r"^harvester:\s*['\"]?([^'\"\s]+)", text or "", re.M)
             if m:
                 facts["harvester_version"] = m.group(1)
+    _derive_host_extras(facts)
     return facts, errors
+
+
+def _derive_host_extras(facts: dict) -> None:
+    """ifname pins and module parameters, from the kernel command line and the OEM kernel arguments
+    (the OEM ones apply at the next boot; the running command line usually holds them already)."""
+    cmd, oem = facts.get("cmdline"), facts.get("oem_kernel_args")
+    if cmd is not None or oem is not None:
+        facts["ifname_pins"] = ifname_pins(cmd, oem)
+    if cmd is not None or "modprobe_params" in facts:
+        params = facts.pop("modprobe_params", {}) or {}
+        for module, values in module_params(cmd).items():
+            params.setdefault(module, {}).update(values)
+        facts["module_params"] = params
+    else:
+        facts.pop("modprobe_params", None)
 
 
 def _read_node_safe(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]:
