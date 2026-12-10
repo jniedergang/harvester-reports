@@ -58,3 +58,8 @@ events_repeat_warn: 10              # EVENTS-WARNINGS: repeats of one event from
 # 0.13.0 Longhorn integrity rules
 longhorn_detail_max_volumes: 10     # volumes (images, exports) named in one Longhorn finding, the rest counted
 longhorn_im_restart_recent_days: 7  # LONGHORN-IM-RESTARTS: instance manager restarts that ended this recently
+# 0.13.0 upgrade readiness
+upgrade_stall_hours: 6              # UPGRADE-STALLED: an upgrade in progress with no change for longer
+upgrade_stall_hours_per_node: 2     # while the nodes are upgraded: this many hours per node, if more
+cert_expiry_warn_days: 30           # CERT-EXPIRY: a certificate expiring within this many days is a warning
+upgrade_cleanup_grace_hours: 24     # UPGRADE-CLEANUP-PENDING: cleanup still Pending this long after the upgrade ended
