@@ -116,6 +116,7 @@ def main():
     shots = [  # (file, page, hash, full page[, colour scheme, element selector])
         ("report-problems.png", "demo", "", False),
         ("report-summary.png", "demo", "#tab=summary", False),
+        ("report-upgrade.png", "demo", "#tab=upgrade", False),
         ("report-findings.png", "demo", "#tab=findings&rule=HW-EMULATED-NIC", False),
         ("report-vms.png", "demo", "#tab=vms", False),
         ("report-vm-panel.png", "demo", "#tab=vms&vm=demo%2Fwin-legacy", False),

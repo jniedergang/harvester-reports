@@ -15,6 +15,8 @@ self-contained HTML report, plus JSON and CSV files for scripting.
 
 ![Summary tab: key figures, findings by severity and by theme opening the Problems tab, then the cluster map of hosts and VMs](docs/images/report-summary.png)
 
+![Upgrade tab: go / no-go verdict, the current version and upgrade, then one row per upgrade blocker rule with its state and links](docs/images/report-upgrade.png)
+
 ![Findings tab: rules with findings first, one expanded with its rationale, fix and affected targets](docs/images/report-findings.png)
 
 ![Virtual machines tab: sortable, filterable table with hardware, OS, driver and finding columns](docs/images/report-vms.png)
