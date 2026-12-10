@@ -11,6 +11,8 @@ KINDS = (
     "LonghornNode", "VlanStatus",
     # 0.9.0: Warning events (core v1) and PodDisruptionBudgets
     "Event", "PodDisruptionBudget",
+    # 0.12.0: KSM per node (Harvester ksmtuned)
+    "Ksmtuned",
 )
 EVENT_MESSAGE_MAX = 300  # characters of an event message kept
 

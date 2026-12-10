@@ -617,6 +617,7 @@ needs a guest or VM restart.
 | `HOST-ISCSI-PATHS` | iSCSI paths per target differ between hosts or below the minimum | warning | [link](https://github.com/open-iscsi/open-iscsi/blob/master/README) |
 | `HOST-KERNEL-ERRORS` | Hardware errors, lockups or OOM kills in the kernel log | warning | [link](https://docs.harvesterhci.io/v1.8/troubleshooting/harvester) |
 | `HOST-KERNEL-TAINTED` | Kernel tainted | warning | [link](https://docs.kernel.org/admin-guide/tainted-kernels.html) |
+| `HOST-KSM-OFF-OVERCOMMIT` | KSM not running on a host with memory overcommit | info | [link](https://docs.harvesterhci.io/v1.8/host/#ksmtuned-mode) |
 | `HOST-LINK` | Uplink down or at a different speed | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
 | `HOST-LINK-FLAPS` | Network interface link going down repeatedly | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
 | `HOST-LOAD-HIGH` | Host load average above its thread count | warning | [link](https://docs.kernel.org/filesystems/proc.html) |

@@ -109,6 +109,24 @@ def _from_node(h: HostRecord, n: dict, at: Optional[str]) -> None:
             api("kubevirt_host_model", host_model[0])
 
 
+def _int_or_none(value) -> Optional[int]:
+    try:
+        return None if value is None or isinstance(value, bool) else int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _from_ksmtuned(h: HostRecord, obj: dict, at: Optional[str]) -> None:
+    """KSM state of the node from its Ksmtuned object (ksmtuneds.node.harvesterhci.io)."""
+    spec, status = obj.get("spec") or {}, obj.get("status") or {}
+    _set(h, "ksm_run", str(spec.get("run") or ""), "api", at)
+    _set(h, "ksm_mode", str(spec.get("mode") or ""), "api", at)
+    _set(h, "ksm_phase", str(status.get("ksmdPhase") or ""), "api", at)
+    for name, key in (("ksm_shared", "shared"), ("ksm_sharing", "sharing"), ("ksm_unshared", "unshared"),
+                      ("ksm_full_scans", "fullScans")):
+        _set(h, name, _int_or_none(status.get(key)), "api", at)
+
+
 def _from_bundle(h: HostRecord, facts: dict, at: Optional[str]) -> None:
     for name in BUNDLE_FIELDS:
         if name in facts and facts[name] not in (None, ""):
@@ -221,6 +239,7 @@ def build_hosts(snap: Snapshot, vms, facts) -> List[HostRecord]:
         h.sources["bundle"] = source_status("ok" if "supportconfig" in parts else "partial", ", ".join(parts), at_bundle)
         hosts[b] = h
     longhorn = {(o.get("metadata") or {}).get("name"): o for o in snap.objects.get("LonghornNode", [])}
+    ksm = {(o.get("metadata") or {}).get("name"): o for o in snap.objects.get("Ksmtuned", [])}
     load: Dict[str, List[float]] = {}
     for vm in vms:
         if vm.running and vm.node:
@@ -232,6 +251,8 @@ def build_hosts(snap: Snapshot, vms, facts) -> List[HostRecord]:
         h.sources.setdefault("prometheus", source_status("missing", PROMETHEUS_NOT_CONFIGURED))
         if "LonghornNode" in snap.collected:
             _set(h, "longhorn_disks", _longhorn_disks(longhorn[h.name]) if h.name in longhorn else [], "api", at_api)
+        if h.name in ksm:
+            _from_ksmtuned(h, ksm[h.name], at_api)
         if facts.vmi_read and h.sources["api"]["status"] == "ok":
             n_vms, vcpu, mem = load.get(h.name, [0, 0, 0.0])
             _set(h, "vms_running", int(n_vms), "api", at_api)

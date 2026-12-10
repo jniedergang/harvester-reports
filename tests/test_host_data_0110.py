@@ -293,11 +293,13 @@ def test_a_0100_report_without_the_new_fields_loads_and_renders():
         for h in c["cluster"]["hosts"]:
             for key in NEW_FIELDS:
                 h.pop(key)
+            for key in [k for k in h if k.startswith("ksm_") or k == "event_times"]:  # 0.12.0 fields
+                h.pop(key)
     result = AuditResult.from_dict(old)
     assert all(h.load_avg is None and h.os_packages is None for h in result.clusters[0].cluster.hosts)
     html = render_html(result)
     assert "<h3>OS image</h3>" not in html and "load 15 min / threads" in html
     rows = render_csv(result)["hosts.csv"].splitlines()
     assert rows[0].endswith("load_1,load_5,load_15,load_per_thread,kernel_tainted,taint_flags,image_build_date,"
-                            "ucode_intel,ucode_amd")
-    assert all(r.endswith(",,,,,,,,") for r in rows[1:])
+                            "ucode_intel,ucode_amd,ksm,ksm_saved_mib")
+    assert all(r.endswith(",,,,,,,,,,") for r in rows[1:])

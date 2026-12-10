@@ -34,7 +34,9 @@ HOST_COLUMNS = ["name", "roles", "cpu_model", "sockets", "threads", "numa_nodes"
                 "swap_total_gib", "mtu", "iscsi_initiator", "iscsi_sessions", "sources",
                 # 0.11.0, appended so earlier columns keep their position
                 "load_1", "load_5", "load_15", "load_per_thread", "kernel_tainted", "taint_flags", "image_build_date",
-                "ucode_intel", "ucode_amd"]
+                "ucode_intel", "ucode_amd",
+                # 0.12.0
+                "ksm", "ksm_saved_mib"]
 
 
 def _blank(v):
@@ -62,6 +64,21 @@ def load_per_thread(h):
     return round(h.load_avg[2] / float(h.threads), 2) if h.load_avg and h.threads else ""
 
 
+KSM_PAGE_KIB = 4  # ksmd counts pages of the base page size, 4 KiB on x86_64
+
+
+def ksm_state(h) -> str:
+    """"run (Running)": spec.run of the node's Ksmtuned and the ksmd phase; "" when not read."""
+    if h.ksm_run is None:
+        return ""
+    return "%s (%s)" % (h.ksm_run or "unset", h.ksm_phase) if h.ksm_phase else (h.ksm_run or "unset")
+
+
+def ksm_saved_mib(h):
+    """Memory KSM saves (pages_sharing x 4 KiB) in MiB, None when not read."""
+    return None if h.ksm_sharing is None else int(round(h.ksm_sharing * KSM_PAGE_KIB / 1024.0))
+
+
 def host_row(h) -> dict:
     vr = round(h.vcpu_running / float(h.threads), 2) if h.vcpu_running is not None and h.threads else ""
     load = h.load_avg or ["", "", ""]
@@ -83,7 +100,7 @@ def host_row(h) -> dict:
         "load_1": load[0], "load_5": load[1], "load_15": load[2], "load_per_thread": load_per_thread(h),
         "kernel_tainted": _blank(h.kernel_tainted), "taint_flags": " ".join(h.kernel_taint_flags or []),
         "image_build_date": h.image_build_date, "ucode_intel": versions.get("ucode-intel", ""),
-        "ucode_amd": versions.get("ucode-amd", ""),
+        "ucode_amd": versions.get("ucode-amd", ""), "ksm": ksm_state(h), "ksm_saved_mib": _blank(ksm_saved_mib(h)),
     }
 
 

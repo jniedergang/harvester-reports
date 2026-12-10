@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: List
+items:
+- apiVersion: node.harvesterhci.io/v1beta1
+  kind: Ksmtuned
+  metadata: {name: node-a}
+  spec:
+    run: stop
+    mode: standard
+    thresCoef: 20
+    mergeAcrossNodes: 1
+    ksmtunedParameters: {boost: 0, decay: 0, maxPages: 100, minPages: 100, sleepMsec: 20}
+  status: {ksmdPhase: Stopped, shared: 0, sharing: 0, unshared: 0, volatile: 0, fullScans: 0}
+- apiVersion: node.harvesterhci.io/v1beta1
+  kind: Ksmtuned
+  metadata: {name: node-b}
+  spec:
+    run: run
+    mode: standard
+    thresCoef: 20
+    mergeAcrossNodes: 1
+    ksmtunedParameters: {boost: 300, decay: 50, maxPages: 1250, minPages: 64, sleepMsec: 20}
+  status: {ksmdPhase: Running, shared: 21000, sharing: 120000, unshared: 340000, volatile: 1200, fullScans: 42}
+- apiVersion: node.harvesterhci.io/v1beta1
+  kind: Ksmtuned
+  metadata: {name: node-c}
+  spec:
+    run: stop
+    mode: standard
+    thresCoef: 20
+    mergeAcrossNodes: 1
+    ksmtunedParameters: {boost: 0, decay: 0, maxPages: 100, minPages: 100, sleepMsec: 20}
+  status: {ksmdPhase: Stopped, shared: 0, sharing: 0, unshared: 0, volatile: 0, fullScans: 0}

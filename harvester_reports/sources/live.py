@@ -36,13 +36,15 @@ RESOURCES = {
     # 0.9.0: Warning events (only these are listed) and PodDisruptionBudgets
     "Event": "events",
     "PodDisruptionBudget": "poddisruptionbudgets.policy",
+    # 0.12.0: KSM per node
+    "Ksmtuned": "ksmtuneds.node.harvesterhci.io",
 }
 # kind -> field selector: only Warning events are listed
 FIELD_SELECTORS = {"Event": "type=Warning"}
 # kind -> label selector: only virt-launcher pods are listed, and only their scheduling fields kept
 SELECTORS = {"LauncherPod": "kubevirt.io=virt-launcher"}
 # kinds whose API may not exist on a cluster (Longhorn not installed, older Harvester): absence is not an error
-OPTIONAL = ("LonghornVolume", "LonghornSetting", "LonghornNode", "VlanStatus")
+OPTIONAL = ("LonghornVolume", "LonghornSetting", "LonghornNode", "VlanStatus", "Ksmtuned")
 NO_RESOURCE = "the server doesn't have a resource type"
 GUEST_PATH = "/apis/subresources.kubevirt.io/v1/namespaces/%s/virtualmachineinstances/%s/%s"
 KUBECTL_NOT_FOUND = "kubectl not found in PATH: install kubectl or use --bundle"

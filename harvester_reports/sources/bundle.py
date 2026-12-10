@@ -32,6 +32,8 @@ FILES = {
     # 0.9.0: core v1 events (the events.k8s.io copies of the same objects are not read) and PDBs
     ("events.yaml", "v1"): "Event",
     ("poddisruptionbudgets.yaml", "policy"): "PodDisruptionBudget",
+    # 0.12.0: KSM per node (cluster/node.harvesterhci.io/v1beta1/ksmtuneds.yaml)
+    ("ksmtuneds.yaml", "node.harvesterhci.io"): "Ksmtuned",
 }
 FILE_NAMES = {name for name, _ in FILES}
 STAMP_RE = re.compile(r"(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)Z")

@@ -17,7 +17,7 @@ from harvester_reports.report.help import KPI_HELP, SEVERITY_HELP, STATUS_HELP, 
 from harvester_reports.guest_network import receive_buffers, transmit_buffers
 from harvester_reports.report.views import capacity_meters, cluster_map, event_timeline, heatmap, visual_summary
 from harvester_reports.report.tabular import (VM_COLUMNS, driver_rows, guest_nic_rows, host_row, iscsi_summary,
-                                              load_per_thread, mtu_summary, vm_row)
+                                              ksm_saved_mib, ksm_state, load_per_thread, mtu_summary, vm_row)
 from harvester_reports.rules.host_rules import disk_roles
 from harvester_reports.sources.nodes import TAINT_FLAGS
 
@@ -50,6 +50,7 @@ KINDS = (
     ("ClusterNetwork", "clusternetworks.network.harvesterhci.io"), ("LauncherPod", "pods"),
     ("LonghornNode", "nodes.longhorn.io"), ("VlanStatus", "vlanstatuses.network.harvesterhci.io"),
     ("Event", "events"), ("PodDisruptionBudget", "poddisruptionbudgets.policy"),
+    ("Ksmtuned", "ksmtuneds.node.harvesterhci.io"),
 )
 LONG_COLUMNS = ("os_name", "cpu_model", "drivers")  # cut with an ellipsis, full text in the title
 DRIVER_ERRORS = ("exec_forbidden", "guest_drivers_failed")
@@ -405,7 +406,7 @@ HOST_TABLE = (("name", "host", ""), ("roles", "roles", ""), ("cpu_model", "CPU",
               ("memory_gib", "memory GiB", "num"), ("vms_running", "VMs", "num"), ("vcpu_ratio", "vCPU ratio", "num"),
               ("memory_ratio", "memory ratio", "num"), ("load_per_thread", "load 15 min / threads", "num"),
               ("kernel", "kernel", "ver"), ("mtu", "MTU", ""),
-              ("iscsi_sessions", "iSCSI sessions", "num"))
+              ("iscsi_sessions", "iSCSI sessions", "num"), ("ksm", "KSM", ""), ("ksm_saved_mib", "KSM saved MiB", "num"))
 SOURCE_LABELS = (("api", "Kubernetes API"), ("bundle", "support bundle"), ("prometheus", "Prometheus"))
 
 
@@ -591,6 +592,15 @@ def _differing_text(h) -> str:
                      + (["... %d more" % more] if more > 0 else []))
 
 
+def _ksm_text(h) -> str:
+    if h.ksm_run is None:
+        return ""
+    saved = ksm_saved_mib(h)
+    return "%s, mode %s%s" % (ksm_state(h), h.ksm_mode or "unset", "" if saved is None else
+                              "\n%d MiB saved (pages: sharing %s, shared %s, unshared %s; full scans %s)" % (
+                                  saved, h.ksm_sharing, _fmt(h.ksm_shared), _fmt(h.ksm_unshared), _fmt(h.ksm_full_scans)))
+
+
 def _host_topics(h):
     """[(topic, [(label, text, field)])]: what the host side panel shows, with the field whose
     source and capture time is printed next to the value."""
@@ -619,7 +629,8 @@ def _host_topics(h):
             ("Transparent huge pages", h.thp, "thp"),
             ("Huge pages", "%s total, %s free" % (h.hugepages_total, h.hugepages_free)
              if h.hugepages_total is not None else "", "hugepages_total"),
-            ("Swap GiB", _fmt(h.swap_total_gib), "swap_total_gib"), ("Governor", h.governor, "governor"),
+            ("Swap GiB", _fmt(h.swap_total_gib), "swap_total_gib"),
+            ("KSM", _ksm_text(h), "ksm_run"), ("Governor", h.governor, "governor"),
             ("CPU frequency driver", h.cpufreq_driver, "cpufreq_driver"),
             ("C-states enabled", _fmt(h.cstates), "cstates"), ("CPU frequency MHz", _fmt(h.cpu_frequency_mhz),
                                                                 "cpu_frequency_mhz"),

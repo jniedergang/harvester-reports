@@ -29,7 +29,7 @@ def vm(name, node, vcpu=4, mem=16.0, **kw):
 
 
 def test_every_host_rule_has_scope_host_references_and_a_unique_id():
-    assert len(HOST_RULES) == 35 and len({r.id for r in HOST_RULES}) == 35
+    assert len(HOST_RULES) == 36 and len({r.id for r in HOST_RULES}) == 36
     for r in HOST_RULES:
         assert r.scope == "host" and r.references and r.rationale and r.fix, r.id
     for old in ("NODE-HYGIENE", "CLUSTER-N1-HEADROOM", "NET-MTU-CONSISTENCY", "NODE-OVERCOMMIT"):

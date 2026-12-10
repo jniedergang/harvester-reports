@@ -63,8 +63,8 @@ def test_demo_problems_show_the_0110_rules(demo):
 
 
 def test_hosts_csv_new_columns_are_appended(demo):
-    assert HOST_COLUMNS[-9:] == ["load_1", "load_5", "load_15", "load_per_thread", "kernel_tainted", "taint_flags",
-                                 "image_build_date", "ucode_intel", "ucode_amd"]
+    assert HOST_COLUMNS[-11:-2] == ["load_1", "load_5", "load_15", "load_per_thread", "kernel_tainted", "taint_flags",
+                                    "image_build_date", "ucode_intel", "ucode_amd"]  # 0.12.0 appends ksm columns
     assert HOST_COLUMNS.index("sources") == 24  # earlier columns keep their position
     rows = {r["name"]: r for r in csv.DictReader(io.StringIO(render_csv(demo)["hosts.csv"]))}
     b = rows["node-b"]

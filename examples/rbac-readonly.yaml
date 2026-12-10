@@ -44,6 +44,10 @@ rules:
 - apiGroups: ["longhorn.io"]
   resources: [volumes, settings, nodes]
   verbs: [get, list]
+# 0.12.0: KSM state per node (Harvester ksmtuned), shown on the Hosts tab
+- apiGroups: ["node.harvesterhci.io"]
+  resources: [ksmtuneds]
+  verbs: [get, list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

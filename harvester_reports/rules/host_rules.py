@@ -45,6 +45,8 @@ KERNEL_HW_VULN = "https://docs.kernel.org/admin-guide/hw-vuln/index.html"
 MPSTAT_MAN = "https://man7.org/linux/man-pages/man1/mpstat.1.html"
 IOSTAT_MAN = "https://man7.org/linux/man-pages/man1/iostat.1.html"
 HV_UPGRADE = "https://docs.harvesterhci.io/v1.8/upgrade/index"
+HV_KSM = "https://docs.harvesterhci.io/v1.8/host/#ksmtuned-mode"
+KERNEL_KSM = "https://docs.kernel.org/admin-guide/mm/ksm.html"
 
 # Multipath device settings recommended by storage vendors (values only, from their public pages).
 # A value given as a tuple accepts any of its members ("0" and "fail" both stop queueing at once).
@@ -166,6 +168,33 @@ def _mem_overcommit(vms, cluster, cfg):
                     % (h.memory_running_gib, h.alloc_memory_gib, ratio * 100, h.memory_gib or 0))
         return ("pass", "")
     return _run("HOST-MEM-OVERCOMMIT", "warning", hosts, check)
+
+
+def _ksm_off(vms, cluster, cfg):
+    hosts = _api_hosts(cluster)
+    if not hosts:
+        return _no_hosts(cluster)
+    read = "Ksmtuned" in (cluster.collected or [])
+    pct = (cluster.overcommit or {}).get("memory")
+    pct = pct if isinstance(pct, (int, float)) and not isinstance(pct, bool) else None
+
+    def check(h):
+        if not read:
+            return ("na", "Ksmtuned objects (ksmtuneds.node.harvesterhci.io) not read")
+        if h.ksm_run is None:
+            return ("na", "no Ksmtuned object for this host")
+        if h.ksm_run == "run":
+            return ("pass", "ksmtuned running (it starts KSM when available memory falls below its threshold)")
+        why = []
+        if pct is not None and pct > 100:
+            why.append("overcommit-config memory %g %%" % pct)
+        if h.memory_running_gib is not None and h.alloc_memory_gib and h.memory_running_gib > h.alloc_memory_gib:
+            why.append("%.0f GiB guest memory of running VMs above %.0f GiB allocatable"
+                       % (h.memory_running_gib, h.alloc_memory_gib))
+        if why:
+            return ("finding", "KSM not running (spec.run %s) while %s" % (h.ksm_run or "unset", " and ".join(why)))
+        return ("pass", "KSM not running, no memory overcommit")
+    return _run("HOST-KSM-OFF-OVERCOMMIT", "info", hosts, check)
 
 
 def reserved_need(memory_gib, cfg):
@@ -1348,6 +1377,16 @@ HOST_RULES = [
           "guests then reaches the host OOM killer or freezes the node without one.",
           "Rebalance VMs, add memory or hosts, or reduce the memory overcommit ratio.",
           [KV_OVERCOMMIT, HV_ADVANCED], _mem_overcommit),
+    _rule("HOST-KSM-OFF-OVERCOMMIT", "KSM not running on a host with memory overcommit", "info",
+          "Kernel samepage merging (KSM, started and stopped by Harvester's ksmtuned on each node) shares identical guest memory pages, which "
+          "gives memory overcommit some room: with the overcommit-config memory ratio above 100 % or more guest "
+          "memory than the host can allocate, a host where KSM is stopped relies on the guests never touching all "
+          "their memory. This is context, not a recommendation to enable KSM blindly: ksmd costs CPU while it "
+          "scans, and merged pages are a known side channel between guests on multi-tenant hosts.",
+          "Weigh the trade-off for the host: lower the memory overcommit ratio or rebalance VMs, or set the host's "
+          "ksmtuned Run Strategy to Run (Harvester UI: Hosts, Edit Config, Ksmtuned tab; spec.run of its Ksmtuned "
+          "object), applied live, and watch the memory saved and the ksmd CPU time.",
+          [HV_KSM, KERNEL_KSM, KV_OVERCOMMIT], _ksm_off),
     _rule("HOST-RESERVED-LOW", "Too little memory reserved for the host system", "warning",
           "Capacity minus allocatable is what the kubelet keeps from pods for the OS, RKE2, Longhorn and the "
           "kubelet itself. Below the kube-reserved memory managed Kubernetes services size by tiers (GKE, AKS: "

@@ -67,6 +67,7 @@ def readonly_manifests(namespace: str = "default") -> List[dict]:
             rule(["harvesterhci.io"], ["settings", "virtualmachinebackups"]),
             rule(["network.harvesterhci.io"], ["vlanconfigs", "clusternetworks", "vlanstatuses"]),
             rule(["longhorn.io"], ["volumes", "settings", "nodes"]),
+            rule(["node.harvesterhci.io"], ["ksmtuneds"]),
         ]},
         {"apiVersion": RBAC_V1, "kind": "ClusterRoleBinding", "metadata": {"name": READONLY_ROLE},
          "roleRef": {"apiGroup": RBAC_API, "kind": "ClusterRole", "name": READONLY_ROLE},

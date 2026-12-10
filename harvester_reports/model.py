@@ -302,6 +302,15 @@ class HostRecord:
     # storage path and iSCSI failures, link downs (journal or kernel log) and kernel errors and OOM
     # kills (kernel log), the most recent 500 of each kind; None when no journal or kernel log was read
     event_times: Optional[Dict[str, List[str]]] = None
+    # 0.12.0 KSM of the node (Harvester Ksmtuned object of the same name): spec.run (stop, run, prune),
+    # spec.mode, status.ksmdPhase and the ksmd page counters (pages of 4 KiB); None when not read
+    ksm_run: Optional[str] = None
+    ksm_mode: Optional[str] = None
+    ksm_phase: Optional[str] = None
+    ksm_shared: Optional[int] = None
+    ksm_sharing: Optional[int] = None
+    ksm_unshared: Optional[int] = None
+    ksm_full_scans: Optional[int] = None
     packages_differing_count: Optional[int] = None
     bundle_sections: Dict[str, bool] = field(default_factory=dict)
     data_sources: Dict[str, List[str]] = field(default_factory=dict)
