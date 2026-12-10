@@ -236,9 +236,10 @@ def slim_engine(o: dict) -> dict:
 
 
 def slim_replica(o: dict) -> dict:
-    """replicas.longhorn.io: volume, node, disk, failedAt and state."""
+    """replicas.longhorn.io: volume, node, disk, failedAt and state; the creation time (a replacement replica
+    is created when its rebuild is scheduled: LONGHORN-REBUILD-STALLED dates a rebuild that does not start)."""
     spec, st = _d(o.get("spec")), _d(o.get("status"))
-    return {"metadata": _meta(o),
+    return {"metadata": _meta(o, created=True),
             "spec": {k: _s(spec.get(k)) for k in ("volumeName", "nodeID", "diskID", "failedAt")},
             "status": {"currentState": _s(st.get("currentState"))}}
 

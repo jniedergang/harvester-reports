@@ -540,6 +540,11 @@ state are left out), and the rule texts say which transient state could still sh
   PodDisruptionBudget that `PDB-BLOCKS-DRAIN` leaves out as expected: reported only on a cordoned
   node, and only when that node holds orphaned instances, a manual `longhorn-api` attachment, or an
   instance manager left from a previous Longhorn version.
+- `LONGHORN-REBUILD-STALLED` separates a stalled rebuild from a queued one: a replica in ERR whose
+  stopped replacement is younger than `longhorn_rebuild_stalled_hours` (6, from the replacement's
+  creation or the ERR replica's `failedAt`) may only wait for a rebuild slot after a node reboot, and
+  goes to a `longhorn/rebuild-queued` line one severity lower; so do all ERR rebuilds when deadlocked
+  rebuilds exist, since those hold the rebuild slots. The deadlock line keeps its severity.
 - `LONGHORN-STORAGE-NETWORK-NOT-APPLIED` reads Longhorn `status.applied` of `storage-network` and of
   both names of the RWX network setting (`storage-network-for-rwx-volume-enabled`, renamed
   `endpoint-network-for-rwx-volume`), and the `configured` condition of the Harvester

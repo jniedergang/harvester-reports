@@ -383,6 +383,19 @@ def _backup_target_unavailable(vms, cluster, cfg):
 
 # --- LONGHORN-REBUILD-STALLED -------------------------------------------------------------------
 
+LOWER = {"critical": "warning", "warning": "info", "info": "info"}
+
+
+def _rebuild_age(err, stopped_reps, replicas_by_name, now):
+    """Time since the last sign of the rebuild: the newest of the failedAt of the ERR replicas (when their
+    object still exists) and the creation of the stopped replacements (created when the rebuild was
+    scheduled); None when no time is known."""
+    times = [parse_time(_v(((replicas_by_name.get(k) or {}).get("spec") or {}).get("failedAt"))) for k in err]
+    times += [parse_time(_v((r.get("metadata") or {}).get("creationTimestamp"))) for r in stopped_reps]
+    times = [t for t in times if t]
+    return now - max(times) if times else None
+
+
 def _rebuild_stalled(vms, cluster, cfg):
     engines = cluster.kind_items("LonghornEngine")
     replicas = cluster.kind_items("LonghornReplica")
@@ -390,10 +403,13 @@ def _rebuild_stalled(vms, cluster, cfg):
         return [], counts(n=1)
     robustness = {_name(v): _v((v.get("status") or {}).get("robustness"))
                   for v in cluster.kind_items("LonghornVolume") or []}
-    by_volume = {}
+    by_volume, by_name = {}, {}
     for r in replicas:
         by_volume.setdefault(_v((r.get("spec") or {}).get("volumeName")), []).append(r)
-    outside, err_items, errored = [], [], []
+        by_name[_name(r)] = r
+    now = reference_time(cluster)
+    limit = datetime.timedelta(hours=cfg["longhorn_rebuild_stalled_hours"])
+    outside, err_old, err_recent, errored = [], [], [], []
     for e in engines:
         spec, st = e.get("spec") or {}, e.get("status") or {}
         if spec.get("active") is not True or _v(st.get("currentState")) != "running":
@@ -403,7 +419,8 @@ def _rebuild_stalled(vms, cluster, cfg):
         modes = st.get("replicaModeMap") or {}
         reps = by_volume.get(vol, [])
         live = [r for r in reps if not _v((r.get("spec") or {}).get("failedAt"))]
-        stopped = [_name(r) for r in live if _v((r.get("status") or {}).get("currentState")) == "stopped"]
+        stopped_reps = [r for r in live if _v((r.get("status") or {}).get("currentState")) == "stopped"]
+        stopped = [_name(r) for r in stopped_reps]
         running_out = [_name(r) for r in live
                        if _v((r.get("status") or {}).get("currentState")) == "running" and _name(r) not in in_map]
         err = sorted(k for k, m in modes.items() if _v(m) == "ERR")
@@ -414,22 +431,43 @@ def _rebuild_stalled(vms, cluster, cfg):
             outside.append("%s: running %s outside the engine replica map, replacement %s stopped"
                            % (label, ", ".join(running_out), ", ".join(stopped)))
         elif err and stopped:
-            err_items.append("%s: %s in ERR, replacement %s stopped" % (label, ", ".join(err), ", ".join(stopped)))
+            age = _rebuild_age(err, stopped_reps, by_name, now)
+            text = "%s: %s in ERR, replacement %s stopped%s" % (
+                label, ", ".join(err), ", ".join(stopped), " for %s" % _hours(age) if age is not None else
+                " (age unknown)")
+            # a recent one may only wait for a rebuild slot (concurrent-replica-rebuild-per-node-limit)
+            (err_recent if age is not None and age <= limit else err_old).append(text)
         elif rebuild_err:
             errored.append("%s: rebuild of %s failed" % (label, ", ".join(rebuild_err)))
     severity = "critical" if _upgrade_in_progress(cluster) else "warning"
     note = " (an upgrade is in progress: the drain of their nodes waits)" if severity == "critical" else ""
+    queued = err_recent
+    if outside:
+        # the deadlocked rebuilds hold their rebuild slots: every other ERR rebuild waits behind them
+        queued, err_old = err_recent + err_old, []
+        why = "queued behind the %d deadlocked rebuild(s), which hold the rebuild slots: fix those first" % len(outside)
+    else:
+        why = "replacement created within longhorn_rebuild_stalled_hours (%g): probably waiting for a rebuild slot " \
+              "(concurrent-replica-rebuild-per-node-limit), recheck later" % cfg["longhorn_rebuild_stalled_hours"]
     findings = []
-    for target, items, text in (
-            ("longhorn/rebuild-deadlock", outside, "%d volume(s) whose rebuild is deadlocked, a running replica the "
-                                                   "engine does not use and its replacement stopped%s: %s"),
-            ("longhorn/rebuild-err", err_items, "%d volume(s) with a replica in ERR and its replacement stopped, the "
-                                                "rebuild does not start%s: %s"),
-            ("longhorn/rebuild-error", errored, "%d volume(s) whose replica rebuild failed%s: %s")):
+    for target, items, sev, text in (
+            ("longhorn/rebuild-deadlock", outside, severity, "%d volume(s) whose rebuild is deadlocked, a running "
+             "replica the engine does not use and its replacement stopped%s: %s"),
+            ("longhorn/rebuild-err", err_old, severity, "%d volume(s) with a replica in ERR and its replacement "
+             "stopped for longer than longhorn_rebuild_stalled_hours, the rebuild does not start%s: %s"),
+            ("longhorn/rebuild-queued", queued, LOWER[severity], "%d volume(s) with a replica in ERR and its "
+             "replacement stopped, " + why.replace("%", "%%") + ": %s"),
+            ("longhorn/rebuild-error", errored, severity, "%d volume(s) whose replica rebuild failed%s: %s")):
         if items:
-            findings.append(Finding("LONGHORN-REBUILD-STALLED", severity, target,
-                                    text % (len(items), note, _listing(sorted(items), cfg))))
+            args = (len(items), _listing(sorted(items), cfg)) if target == "longhorn/rebuild-queued" else \
+                (len(items), note, _listing(sorted(items), cfg))
+            findings.append(Finding("LONGHORN-REBUILD-STALLED", sev, target, text % args))
     return _result(findings)
+
+
+def _hours(delta):
+    hours = delta.total_seconds() / 3600
+    return "%.0f hours" % hours if hours < 48 else "%.0f days" % (hours / 24)
 
 
 # --- LONGHORN-SHAREMANAGER-UNHEALTHY ------------------------------------------------------------
@@ -586,7 +624,10 @@ LONGHORN_RULES = [
          "volume stays degraded (longhorn#13914 during a Harvester 1.7 to 1.8 upgrade, longhorn#13629). A "
          "rebuild that reports an error is listed too. A rebuild in progress (replica in WO) is not reported. "
          "Critical while an upgrade is in progress, since the drain of the nodes waits. A bundle is one point "
-         "in time: a replica that failed seconds before has no replacement started yet.",
+         "in time: a replica that failed seconds before has no replacement started yet, and after a node reboot "
+         "rebuilds queue behind concurrent-replica-rebuild-per-node-limit. So an ERR rebuild whose replacement is "
+         "younger than longhorn_rebuild_stalled_hours (6), or any ERR rebuild while deadlocked rebuilds hold the "
+         "rebuild slots, is listed apart as queued, one severity lower.",
          "Raise concurrent-replica-rebuild-per-node-limit and replica-rebuild-concurrent-sync-limit, delete the "
          "stopped replacement replica so Longhorn schedules a new one, and upgrade to a fixed Longhorn (1.12.2, "
          "1.13.1).",

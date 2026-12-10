@@ -47,9 +47,11 @@ def engine(name, volume, node="node-a", active=True, state_="running", amap=None
     return e
 
 
-def replica(name, volume, state_="running", failed=""):
+def replica(name, volume, state_="running", failed="", created=None):
     r = obj("LonghornReplica")
     r["metadata"]["name"] = name
+    if created:
+        r["metadata"]["creationTimestamp"] = created
     r["spec"].update(volumeName=volume, failedAt=failed)
     r["status"]["currentState"] = state_
     return r
@@ -327,14 +329,49 @@ def test_no_backup_target_configured_is_not_unavailable():
 
 # --- LONGHORN-REBUILD-STALLED --------------------------------------------------------------------
 
+OLD_REPLACEMENT = "2026-11-29T09:00:00Z"  # created a day before the capture: the rebuild never started
+
+
 def test_rebuild_stalled_err_replica_with_stopped_replacement():
     e = engine("v1-e-0", "v1", amap=["v1-r-a", "v1-r-x"], modes={"v1-r-a": "RW", "v1-r-x": "ERR"})
-    f = facts(LonghornEngine=[e], LonghornReplica=[replica("v1-r-a", "v1"), replica("v1-r-n", "v1", "stopped")],
+    f = facts(LonghornEngine=[e], LonghornReplica=[replica("v1-r-a", "v1"),
+                                                   replica("v1-r-n", "v1", "stopped", created=OLD_REPLACEMENT)],
               LonghornVolume=[volume("v1", robustness="degraded")])
     findings, _ = run("LONGHORN-REBUILD-STALLED", f)
+    assert findings[0].target == "longhorn/rebuild-err"
     assert findings[0].severity == "warning" and "v1 (degraded): v1-r-x in ERR" in findings[0].detail
+    assert "for 24 hours" in findings[0].detail
     f.upgrade = IN_PROGRESS
     assert run("LONGHORN-REBUILD-STALLED", f)[0][0].severity == "critical"
+
+
+def test_recent_err_rebuild_is_queued_not_stalled():
+    # the replacement was created 75 minutes ago (after a node reboot rebuilds queue behind the per-node limit)
+    e = engine("v1-e-0", "v1", amap=["v1-r-a", "v1-r-x"], modes={"v1-r-a": "RW", "v1-r-x": "ERR"})
+    f = facts(LonghornEngine=[e], LonghornReplica=[replica("v1-r-a", "v1"), replica("v1-r-n", "v1", "stopped")],
+              upgrade=IN_PROGRESS)
+    (finding,), _ = run("LONGHORN-REBUILD-STALLED", f)
+    assert finding.target == "longhorn/rebuild-queued" and finding.severity == "warning"  # one step below critical
+    f.upgrade = None
+    assert run("LONGHORN-REBUILD-STALLED", f)[0][0].severity == "info"
+    # the threshold is configurable
+    cfg = dict(CFG, longhorn_rebuild_stalled_hours=1)
+    assert run("LONGHORN-REBUILD-STALLED", f, cfg=cfg)[0][0].target == "longhorn/rebuild-err"
+
+
+def test_err_rebuilds_behind_a_deadlock_are_queued_and_the_deadlock_stays():
+    # the deadlocked rebuilds hold the rebuild slots: the others wait behind them, however old
+    dead = engine("v1-e-0", "v1", amap=["v1-r-a"], modes={"v1-r-a": "RW", "v1-r-x": "ERR"})
+    err = engine("v2-e-0", "v2", amap=["v2-r-a", "v2-r-x"], modes={"v2-r-a": "RW", "v2-r-x": "ERR"})
+    f = facts(LonghornEngine=[dead, err], upgrade=IN_PROGRESS,
+              LonghornReplica=[replica("v1-r-a", "v1"), replica("v1-r-b", "v1"),
+                               replica("v1-r-n", "v1", "stopped", created=OLD_REPLACEMENT),
+                               replica("v2-r-a", "v2"), replica("v2-r-n", "v2", "stopped", created=OLD_REPLACEMENT)])
+    findings, _ = run("LONGHORN-REBUILD-STALLED", f)
+    by = {x.target: x for x in findings}
+    assert sorted(by) == ["longhorn/rebuild-deadlock", "longhorn/rebuild-queued"]
+    assert by["longhorn/rebuild-deadlock"].severity == "critical" and by["longhorn/rebuild-queued"].severity == "warning"
+    assert "behind the 1 deadlocked" in by["longhorn/rebuild-queued"].detail
 
 
 def test_rebuild_deadlock_running_replica_outside_the_map():
