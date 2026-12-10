@@ -192,3 +192,15 @@ def test_without_javascript_the_charts_are_present_as_svg(browser, demo_url):
     assert p.locator(".segbar a.sb").count() >= 2
     assert p.locator("button, input, select, [role=tab]").count() == 0
     ctx.close()
+
+
+def test_a_timeline_mark_shows_its_count_and_opens_the_host_panel(page):
+    page.click("#tab-hosts")
+    mark = page.locator("svg.timeline .ev").first
+    mark.hover()
+    assert " event" in _tip(page).text_content() and "Click for the host panel" in _tip(page).text_content()
+    host = _tip(page).text_content().split("\n")[0] if "\n" in _tip(page).text_content() else None
+    mark.click()
+    assert page.locator("[role=dialog]").is_visible()
+    if host:
+        assert host in page.locator("[role=dialog] h2").text_content()

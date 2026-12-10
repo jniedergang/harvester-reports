@@ -115,7 +115,7 @@ th button.sort::after{content:none}}
 .legend{display:flex;flex-wrap:wrap;gap:.3rem 1.1rem;font-size:.84rem;color:var(--muted);margin:.3rem 0}
 .lg i{display:inline-block;width:.75rem;height:.75rem;border-radius:2px;margin-right:.35rem;vertical-align:-1px}
 .lg i.limitkey{width:0;height:.95rem;border-left:2px dashed var(--ink);border-radius:0;vertical-align:-3px}
-.lg i.k-storage{border-radius:50%%} .lg i.k-kernel{transform:rotate(45deg) scale(.85)}
+.lg i.k-storage{border-radius:50%} .lg i.k-kernel{transform:rotate(45deg) scale(.85)}
 .lg i.k-migration{width:0;height:0;border-radius:0;background:none!important;border:.42rem solid transparent;
 border-bottom:.75rem solid var(--neutral);border-top:0}
 .s-critical{background:var(--crit);fill:var(--crit)} .s-warning{background:var(--warn);fill:var(--warn)}
@@ -131,7 +131,8 @@ text-decoration:none;font-size:.84rem;padding:.12rem .25rem;border-radius:3px} a
 .rbar span{display:block;height:12px;background:var(--neutral);border-radius:0 4px 4px 0;min-width:2px}
 .rv{font-variant-numeric:tabular-nums}
 figure.mapfig{margin:.3rem 0 1rem} figcaption{color:var(--muted);font-size:.84rem;margin:.2rem 0 .3rem}
-svg.map,svg.tl{width:100%%;max-width:1100px;height:auto;display:block;overflow:visible}
+svg.map,svg.timeline{width:100%;max-width:1100px;height:auto;display:block;overflow:visible}
+figure.tlfig{margin:.3rem 0 1rem} svg .band{fill:var(--zebra)} svg .tick{fill:var(--muted);font-size:11px;text-anchor:middle}
 svg .lbl{fill:var(--ink);font-size:12px} svg .none,svg .axis{fill:var(--muted);font-size:11px}
 svg .over{fill:var(--ink);font-size:12px;font-weight:600}
 svg .limit{stroke:var(--ink);stroke-width:2;stroke-dasharray:4 3} svg .grid{stroke:var(--line);stroke-width:1}
@@ -141,7 +142,7 @@ svg .seg:hover,svg .seg:focus,svg .ev:hover,svg .ev:focus{stroke:var(--ink);stro
 svg .ev{stroke:var(--surface);stroke-width:1.5} svg .hit{fill:transparent}
 .k-storage{background:var(--k1);fill:var(--k1)} .k-link{background:var(--k2);fill:var(--k2)}
 .k-kernel{background:var(--k3);fill:var(--k3)} .k-migration{background:var(--neutral);fill:var(--neutral)}
-details.twin,details.vmlist{border-left-color:var(--line);max-width:100%%}
+details.twin,details.vmlist{border-left-color:var(--line);max-width:100%}
 .vmlist p{margin:.3rem 0;line-height:1.9}
 table.meters{width:auto} table.meters td.mcell,table.meters th.r{white-space:nowrap;min-width:12rem;text-align:left}
 .meter{position:relative;display:inline-block;width:7.5rem;height:10px;background:var(--track);border-radius:5px;

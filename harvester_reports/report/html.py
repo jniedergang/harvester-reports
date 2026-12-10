@@ -15,7 +15,7 @@ from harvester_reports.drivers import driver_family, is_vmdp, version_tuple
 from harvester_reports.report.assets import CSS, JS, THEME_BOOT
 from harvester_reports.report.help import KPI_HELP, SEVERITY_HELP, STATUS_HELP, column_help, host_tip, rule_tip, vm_tip
 from harvester_reports.guest_network import receive_buffers, transmit_buffers
-from harvester_reports.report.views import capacity_meters, cluster_map, heatmap, visual_summary
+from harvester_reports.report.views import capacity_meters, cluster_map, event_timeline, heatmap, visual_summary
 from harvester_reports.report.tabular import (VM_COLUMNS, driver_rows, guest_nic_rows, host_row, iscsi_summary,
                                               load_per_thread, mtu_summary, vm_row)
 from harvester_reports.rules.host_rules import disk_roles
@@ -426,7 +426,7 @@ def _hosts_section(index) -> str:
                % "; ".join("%s for %d of %s" % (label, sources[key], _plural(len(index.hosts), "host"))
                            for key, label in SOURCE_LABELS))
     for ci, c in enumerate(index.result.clusters):
-        meters = capacity_meters(index, ci)
+        meters = capacity_meters(index, ci) + event_timeline(index, ci)
         if meters:
             out.append("<div class='scope' data-scope='%d'>%s%s</div>" % (
                 ci, "<h4>Cluster %s</h4>" % e(c.name) if index.multi else "", meters))

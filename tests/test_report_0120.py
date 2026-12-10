@@ -62,6 +62,11 @@ def test_no_literal_colour_outside_the_token_blocks():
     assert re.findall(r"#[0-9a-fA-F]{3,6}\b|rgba?\(", rest) == []
 
 
+def test_css_has_no_doubled_percent_sign():
+    """The CSS is not a format string: a doubled percent sign would void the declaration."""
+    assert "%%" not in CSS
+
+
 def test_the_stored_theme_is_applied_before_the_page_paints(demo_html):
     page = demo_html
     head = page[:page.index("</head>")]
@@ -258,3 +263,69 @@ def test_the_tail_of_the_themes_folds_into_one_line():
               "rationale": "", "fix": "", "references": []} for i in range(12)]
     page = render_html(_audit([], [_vm("a")], [Finding("R%d" % i, "info", "ns/a", "") for i in range(12)], rules=rules))
     assert page.count("class='rb' href='#p-problems'") == 7 and "5 other themes" in page
+
+
+# --- V5 event timeline ---------------------------------------------------------------------------
+
+def _timeline(page):
+    i = page.index("<svg class='timeline'")
+    return page[i:page.index("</svg>", i)]
+
+
+def _timeline_result(**extra):
+    times = {"storage": ["2026-11-01T00:00:00Z", "2026-11-01T00:00:10Z", "2026-11-05T12:00:00Z"],
+             "link": ["2026-11-03T00:00:00Z"], "kernel": []}
+    h1 = _host("h1", event_times=times, kernel_log_window=["2026-10-31T00:00:00Z", "2026-11-10T00:00:00Z"])
+    h2 = _host("h2", event_times={"storage": [], "link": [], "kernel": ["2026-11-09T00:00:00Z"]}, **extra)
+    vm = _vm("mig", "h2")
+    vm.failed_migration_timestamps = ["2026-11-02T00:00:00Z"]
+    return _audit([h1, h2], [vm])
+
+
+def test_timeline_draws_one_row_per_host_with_a_shape_per_kind_binned_by_pixel():
+    page = render_html(_timeline_result())
+    svg = _timeline(page)
+    assert svg.count("class='lbl'") == 2
+    # the two storage events ten seconds apart share one mark that says so
+    storage = re.findall(r"<circle class='ev k-storage'[^>]*data-tip='([^']*)'", svg, re.S)
+    assert len(storage) == 2 and any("2 events" in t for t in storage)
+    assert len(re.findall(r"<rect class='ev k-link'", svg)) == 1
+    assert len(re.findall(r"<polygon class='ev k-kernel'", svg)) == 1
+    assert len(re.findall(r"<polygon class='ev k-migration'", svg)) == 1
+    assert all("data-mark='1' data-host=" in m for m in re.findall(r"<(?:circle|rect|polygon) class='ev[^>]*>", svg))
+    # the window comes from the logs and the events: ticks within it, in UTC
+    assert "2026-11-0" in svg and "class='tick'" in svg
+
+
+def test_timeline_x_follows_time():
+    svg = _timeline(render_html(_timeline_result()))
+    xs = {m.group(1): float(m.group(2)) for m in re.finditer(r"data-tip='[^']*?(\d{4}-\d\d-\d\d)[^']*' cx='([\d.]+)'", svg, re.S)}
+    assert xs["2026-11-01"] < xs["2026-11-05"]
+
+
+def test_timeline_has_a_table_twin_and_header_help():
+    page = render_html(_timeline_result())
+    i = page.index("Event timeline as a table")
+    twin = page[i:page.index("</details>", i)]
+    assert "<td>storage path / iSCSI</td><td>3</td><td>2026-11-01T00:00:00Z</td><td>2026-11-05T12:00:00Z</td>" in twin
+    assert "failed migration" in twin
+    for label in ("event kind", "events", "first", "last"):
+        assert re.search(r"<th[^>]*data-tip='[^']+'[^>]*>%s</th>" % label, twin)
+
+
+def test_timeline_is_absent_without_timed_data_and_says_so_when_empty():
+    assert "<svg class='timeline'" not in render_html(_audit([_host("h1")], []))
+    empty = _audit([_host("h1", event_times={"storage": [], "link": [], "kernel": []})], [])
+    page = render_html(empty)
+    assert "No timed event" in page and "<svg class='timeline'" not in page
+
+
+def test_timeline_escapes_host_names(hostile):
+    page = render_html(_audit([_host("<b>x</b>", event_times={"storage": ["2026-11-01T00:00:00Z"], "link": [],
+                                                                  "kernel": []})], []))
+    svg = _timeline(page)
+    assert "<b>x</b>" not in svg and "&lt;b&gt;x&lt;/b&gt;" in svg
+
+
+def test_demo_report_shows_the_timeline(demo_html):
+    assert "<svg class='timeline'" in demo_html

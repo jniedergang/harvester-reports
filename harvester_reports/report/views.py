@@ -3,7 +3,9 @@ JavaScript and in print: the cluster map (V1, SVG), capacity meters per host (V2
 hosts heatmap (V3), the visual summary (V4) and the host event timeline (V5, SVG). The script only
 adds hover (data-tip), clicks (data-mark) and the measure switch. Each view has its table
 equivalent. Every cluster-provided string is escaped here."""
+import calendar
 import html
+import time
 from collections import defaultdict
 
 from harvester_reports.config import DEFAULTS
@@ -328,6 +330,135 @@ def heatmap(index, ci) -> str:
     return ("<div class='view'><h3>Rules x hosts</h3><p class='note'>VMs affected per rule and host (a host rule counts "
             "once); darker is more. Click a cell to list those findings in Problems.</p><div class='scroll fit'>"
             "<table class='heat'><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div></div>" % (head, "".join(rows)))
+
+
+# --- V5 event timeline -----------------------------------------------------------------------
+
+# kind -> (label, shape); colours are the categorical tokens k1, k2, k3 and the neutral grey
+EVENT_KINDS = (("storage", "storage path / iSCSI", "circle"), ("link", "link down", "square"),
+               ("kernel", "kernel error / OOM", "diamond"), ("migration", "failed migration", "triangle"))
+TL_WIDTH, TL_RIGHT, TL_LANE, TL_GAP, TL_TOP, TL_AXIS, TL_BIN = 1100, 20, 13, 10, 6, 22, 8
+TICK_STEPS = (3600, 3 * 3600, 6 * 3600, 12 * 3600, 86400, 2 * 86400, 7 * 86400, 14 * 86400, 30 * 86400, 91 * 86400)
+TICKS_MAX = 8
+
+
+def _epoch(ts):
+    try:
+        return calendar.timegm(time.strptime(str(ts)[:19], "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return None
+
+
+def _iso(t) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def _shape(shape, x, y, attrs) -> str:
+    r = 5.0
+    if shape == "circle":
+        return "<circle %s cx='%.1f' cy='%.1f' r='%.1f'/>" % (attrs, x, y, r)
+    if shape == "square":
+        return "<rect %s x='%.1f' y='%.1f' width='9' height='9' rx='1'/>" % (attrs, x - 4.5, y - 4.5)
+    if shape == "diamond":
+        pts = ((x, y - r - 1), (x + r + 1, y), (x, y + r + 1), (x - r - 1, y))
+    else:
+        pts = ((x, y - r), (x + r, y + r - .5), (x - r, y + r - .5))
+    return "<polygon %s points='%s'/>" % (attrs, " ".join("%.1f,%.1f" % p for p in pts))
+
+
+def _timeline_rows(index, ci):
+    """[(host index, host, {kind: [epoch]})] of the cluster's hosts, None when nothing is timed."""
+    hosts = [(hi, h) for hi, (i, _, h) in enumerate(index.hosts) if i == ci]
+    migrations = defaultdict(list)
+    timed = False
+    for i, _, vm in index.vms:
+        if i == ci and vm.failed_migration_timestamps is not None:
+            timed = True
+            migrations[vm.node].extend(t for t in map(_epoch, vm.failed_migration_timestamps) if t is not None)
+    rows = []
+    for hi, h in hosts:
+        timed = timed or h.event_times is not None
+        kinds = {k: sorted(t for t in map(_epoch, (h.event_times or {}).get(k, [])) if t is not None)
+                 for k, _, _ in EVENT_KINDS[:3]}
+        kinds["migration"] = sorted(migrations.get(h.name, []))
+        rows.append((hi, h, kinds))
+    return rows if timed else None
+
+
+def _ticks(start, end):
+    span = end - start
+    step = next((s for s in TICK_STEPS if span / s <= TICKS_MAX), TICK_STEPS[-1])
+    t = -(-start // step) * step
+    fmt = "%m-%d" if step >= 86400 else "%m-%d %H:%M"
+    out = []
+    while t <= end:
+        out.append((t, time.strftime(fmt, time.gmtime(t))))
+        t += step
+    return out
+
+
+def event_timeline(index, ci) -> str:
+    """Host events over the collected window, one row per host and one lane per kind (storage path
+    and iSCSI failures, link downs, kernel errors and OOM kills, failed migrations), marks grouped
+    per TL_BIN pixels with their count in the tooltip; a table twin lists the counts per kind."""
+    rows = _timeline_rows(index, ci)
+    if rows is None:
+        return ""
+    title = "<h3>Event timeline</h3>"
+    events = [t for _, _, kinds in rows for got in kinds.values() for t in got]
+    if not events:
+        return ("<div class='view'>%s<p class='note'>No timed event in the collected window (journal, kernel log and "
+                "failed migrations).</p></div>" % title)
+    bounds = list(events)
+    for _, h, _ in rows:
+        for window in ((h.storage_events or {}).get("window") or [], h.kernel_log_window or []):
+            bounds.extend(t for t in map(_epoch, window) if t is not None)
+    start, end = min(bounds), max(bounds)
+    if end - start < 3600:
+        start, end = start - 1800, end + 1800
+    left = min(220, max(70, int(7.2 * max([len(_short(h.name)) for _, h, _ in rows] + [4])) + 12))
+    plot = TL_WIDTH - left - TL_RIGHT
+    row_h = TL_LANE * len(EVENT_KINDS)
+    height = TL_TOP + len(rows) * (row_h + TL_GAP) + TL_AXIS
+    axis_y = height - TL_AXIS + 4
+    out = ["<svg class='timeline' viewBox='0 0 %d %d' role='img' aria-label='Event timeline: one row per host, one lane "
+           "per event kind, time from left to right (UTC)'>" % (TL_WIDTH, height)]
+    for t, label in _ticks(start, end):
+        x = left + (t - start) * plot / float(end - start)
+        out.append("<line class='grid' x1='%.1f' x2='%.1f' y1='%d' y2='%d'/><text class='tick' x='%.1f' y='%d'>%s</text>"
+                   % (x, x, TL_TOP, axis_y, x, axis_y + 13, e(label)))
+    table = []
+    for r, (hi, h, kinds) in enumerate(rows):
+        y = TL_TOP + r * (row_h + TL_GAP)
+        out.append("<rect class='band' x='%d' y='%d' width='%d' height='%d'/>" % (left, y, plot, row_h))
+        out.append("<text class='lbl' x='0' y='%d' data-mark='1' data-host='%d'>%s</text>"
+                   % (y + row_h // 2 + 4, hi, e(_short(h.name))))
+        for lane, (kind, label, shape) in enumerate(EVENT_KINDS):
+            got = kinds[kind]
+            if got:
+                table.append("<tr><td data-host='%d'>%s</td><td>%s</td><td>%d</td><td>%s</td><td>%s</td></tr>" % (
+                    hi, e(h.name), e(label), len(got), _iso(got[0]), _iso(got[-1])))
+            bins = defaultdict(list)
+            for t in got:
+                bins[min(int((t - start) * plot / float(end - start) // TL_BIN), plot // TL_BIN)].append(t)
+            cy = y + lane * TL_LANE + TL_LANE / 2.0
+            for b in sorted(bins):
+                ts = bins[b]
+                when = _iso(ts[0]) if len(ts) == 1 else "%s - %s" % (_iso(ts[0]), _iso(ts[-1]))
+                tip = "%s\n%s: %d %s\n%s\nClick for the host panel" % (h.name, label, len(ts),
+                                                                         "event" if len(ts) == 1 else "events", when)
+                out.append(_shape(shape, min(left + (b + .5) * TL_BIN, left + plot), cy,
+                                  "class='ev k-%s' data-mark='1' data-host='%d' data-tip='%s'" % (kind, hi, e(tip))))
+    out.append("</svg>")
+    legend = "".join("<span class='lg'><i class='k-%s'></i>%s</span>" % (k, e(label)) for k, label, _ in EVENT_KINDS)
+    note = ("Window %s - %s (UTC), from the journal and kernel log windows and the events. One lane per kind; a mark "
+            "groups the events of a few hours, its tooltip gives the count. The most recent 500 events per host and kind "
+            "are kept; failed migrations are drawn on the VM's current node." % (_iso(start), _iso(end)))
+    twin = _twin_table([("host", ""), ("event kind", ""), ("events", "num"), ("first", ""), ("last", "")], table,
+                       "timeline")
+    return ("<div class='view'>%s<p class='note'>%s</p><div class='legend'>%s</div><figure class='tlfig'>%s</figure>"
+            "<details class='twin'><summary>Event timeline as a table</summary>%s</details></div>"
+            % (title, e(note), legend, "".join(out), twin))
 
 
 def index_host_tip(index, hi) -> str:
