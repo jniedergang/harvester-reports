@@ -186,6 +186,14 @@ class VMRecord:
     memory_guest_bytes: Optional[int] = None
     host_devices: List[str] = field(default_factory=list)
     memory_hotplug: bool = False  # annotation harvesterhci.io/enableCPUAndMemoryHotplug (case-insensitive "true")
+    # 0.13.0 lot C: uid of the VMI and of its current virt-launcher pods (VM-QEMU-OOM), the VMI's
+    # deletionTimestamp and finalizers (VMI-STATE-DESYNC), and the effective options of its last
+    # migration (VMI status.migrationState.migrationConfiguration: allowAutoConverge, allowPostCopy...)
+    vmi_uid: str = ""
+    launcher_pod_uids: List[str] = field(default_factory=list)
+    vmi_deletion_timestamp: str = ""
+    vmi_finalizers: List[str] = field(default_factory=list)
+    migration_config: Optional[dict] = None
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -329,6 +337,18 @@ class HostRecord:
     mountinfo_lines: Optional[int] = None
     kernel_modules: Optional[List[str]] = None
     module_params: Optional[Dict[str, Dict[str, str]]] = None
+    # 0.13.0 lot C (None: not in the bundle). kernel_oom_kills: OOM killer summary lines of the kernel log,
+    # the most recent 200 [{"time", "constraint" (memcg, none...), "pod_uid", "task", "pid"}];
+    # runtime_erofs: EROFS errors on host paths in the containerd and kubelet logs {"count", "first",
+    # "last", "sample"}; launcher_sandboxes: virt-launcher pod sandboxes of the containerd log whose qemu
+    # was OOM-killed {pod uid: "namespace/pod"}; multipathd_enabled: multipathd linked in a systemd .wants
+    # directory; multipath_maps: dm-multipath maps in /dev/mapper; systemd_units: loaded systemd units
+    kernel_oom_kills: Optional[List[dict]] = None
+    runtime_erofs: Optional[dict] = None
+    launcher_sandboxes: Optional[Dict[str, str]] = None
+    multipathd_enabled: Optional[bool] = None
+    multipath_maps: Optional[int] = None
+    systemd_units: Optional[int] = None
     bundle_sections: Dict[str, bool] = field(default_factory=dict)
     data_sources: Dict[str, List[str]] = field(default_factory=dict)
     sources: Dict[str, dict] = field(default_factory=dict)
@@ -396,6 +416,8 @@ class ClusterFacts:
     # 0.13.0: the Harvester upgrades (upgrade_summary): {"count": n, "latest": None | {...}}; None when the
     # upgrades were not read
     upgrade: Optional[dict] = None
+    # 0.13.0 lot C: virt-launcher pods whose VMI no longer exists (VMI-STATE-DESYNC), None when not read
+    orphan_launcher_pods: Optional[List[dict]] = None
 
     # --- 0.13.0 accessors for the rules ---------------------------------------------------------
     # Every 0.13.0 kind is a list of slim dicts in the Kubernetes shape (metadata / spec / status,
@@ -620,6 +642,14 @@ def _runtime_fields(r: VMRecord, vm: dict, vmi: dict, tmpl: dict, dom: dict, dev
     hot = _condition(conditions, "HotMemoryChange")
     r.hot_memory_change = bool(hot and hot.get("status") == "True")
     mig = status.get("migrationState") or {}
+    vmi_meta = vmi.get("metadata") or {}
+    r.vmi_uid = str(vmi_meta.get("uid") or "")
+    r.vmi_deletion_timestamp = str(vmi_meta.get("deletionTimestamp") or "")
+    r.vmi_finalizers = [str(f) for f in vmi_meta.get("finalizers") or []]
+    conf = mig.get("migrationConfiguration")
+    if isinstance(conf, dict):
+        r.migration_config = {k: conf[k] for k in ("allowAutoConverge", "allowPostCopy", "bandwidthPerMigration",
+                                                   "completionTimeoutPerGiB") if k in conf}
     if mig.get("failed"):
         r.last_migration_failure = str(mig.get("failureReason") or "failed")
         r.last_migration_failure_time = str(mig.get("endTimestamp") or mig.get("startTimestamp") or "")
@@ -965,6 +995,7 @@ def _attach_runtime_objects(vms, vmis, snap: Snapshot) -> None:
             r.backups = sorted(backups.get(r.key, []), key=lambda b: (b["created"], b["name"]), reverse=True)
         uid = ((vmis.get(r.key) or {}).get("metadata") or {}).get("uid")
         candidates = (pods.get(("uid", uid)) if uid else None) or pods.get(r.key) or []
+        r.launcher_pod_uids = sorted({str((p.get("metadata") or {}).get("uid") or "") for p in candidates} - {""})
         if r.running and candidates:
             pod = next((p for p in candidates if (p.get("spec") or {}).get("nodeName") == r.node), None)
             pod = pod or (candidates[0] if len(candidates) == 1 else None)
@@ -1023,6 +1054,28 @@ def _guest_timezone(tz):
         return tz.strip(), None
 
 
+def orphan_launcher_pods(vms, vmis, snap: Snapshot) -> Optional[List[dict]]:
+    """virt-launcher pods whose VMI (label kubevirt.io/created-by, the VMI uid) does not exist, in the
+    namespaces of the VMs; None when pods or VMIs were not read."""
+    if "LauncherPod" not in snap.collected or "VirtualMachineInstance" not in snap.collected:
+        return None
+    namespaces = {vm.namespace for vm in vms}
+    uids = {str((v.get("metadata") or {}).get("uid") or "") for v in vmis.values()}
+    out = []
+    for p in snap.objects.get("LauncherPod", []):
+        meta = p.get("metadata") or {}
+        owner = str((meta.get("labels") or {}).get("kubevirt.io/created-by") or "")
+        if meta.get("namespace") not in namespaces or not owner or owner in uids:
+            continue
+        out.append({"namespace": str(meta.get("namespace") or ""), "name": str(meta.get("name") or ""),
+                    "vm": str((meta.get("labels") or {}).get("vm.kubevirt.io/name") or ""),
+                    "node": str((p.get("spec") or {}).get("nodeName") or ""),
+                    "phase": str((p.get("status") or {}).get("phase") or ""),
+                    "created": str(meta.get("creationTimestamp") or ""),
+                    "deleting": str(meta.get("deletionTimestamp") or "")})
+    return out
+
+
 def build_model(snap: Snapshot, config: dict):
     vmis = {(o["metadata"].get("namespace"), o["metadata"]["name"]): o
             for o in snap.objects.get("VirtualMachineInstance", [])}
@@ -1058,6 +1111,7 @@ def build_model(snap: Snapshot, config: dict):
     vms.sort(key=lambda v: v.key)
     facts = _cluster(snap)
     facts.vmdp_latest = dict(config.get("vmdp_latest") or {})
+    facts.orphan_launcher_pods = orphan_launcher_pods(vms, vmis, snap)
     from harvester_reports.hosts import build_hosts
     facts.hosts = build_hosts(snap, vms, facts)
     _attach_events(vms, facts)

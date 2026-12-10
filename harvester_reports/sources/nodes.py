@@ -48,6 +48,8 @@ WORKERS = 3
 HEADER_RE = re.compile(r"^#==\[ [^\]]* \]=*#\s*$")
 SCC_RE = re.compile(r"(^|/)scc_supportconfig_[^/]*\.(txz|tar\.xz)$")
 KERNEL_LOG_RE = re.compile(r"(^|/)logs/kernel\.log(\.\d+)?$")
+# 0.13.0: containerd and kubelet logs, scanned for EROFS errors and virt-launcher pod sandboxes only
+RUNTIME_LOG_RE = re.compile(r"(^|/)logs/(containerd|kubelet)\.log$")
 OEM_RE = re.compile(r"(^|/)configs/oem/([^/]+\.ya?ml)$")
 RESERVED_RE = re.compile(r"(^|/)configs/etc/rancher/rke2/config\.yaml\.d/[^/]*reserved[^/]*\.ya?ml$")
 RELEASE_RE = re.compile(r"(^|/)configs/etc/harvester-release\.yaml$")
@@ -849,6 +851,9 @@ EVENTS = (
     ("beyond_end", (b"beyond end of device",)),
     ("io_error", (b"I/O error", b"critical medium error")),
     ("clocksource_unstable", (b"Marking clocksource",)),
+    # 0.13.0: a filesystem the kernel turned read-only (ext4 remount, btrfs forced read-only, XFS
+    # shutdown) after a storage error; the device is kept as named (a partition, not its disk)
+    ("fs_readonly", (b"Remounting filesystem read-only", b"forced readonly", b"Shutting down filesystem")),
 )
 # 0.12.0 event timeline: per host and kind, the time of each event is kept, at most EVENT_TIMES_MAX
 # (the most recent), besides the counts. Kernel error kinds of the timeline (the host rule's
@@ -867,7 +872,19 @@ MAX_LINE = 1024 * 1024  # a run without newline longer than this is cut: the car
 DEVICE_EVENT_RE = {
     "io_error": re.compile(rb"(?:on dev(?:ice)? |, dev )([A-Za-z][\w-]*)[,:]"),
     "beyond_end": re.compile(rb"\[([A-Za-z][\w-]*)\][^\n]*beyond end of device"),
+    "fs_readonly": re.compile(rb"(?:EXT4-fs|XFS|BTRFS)[^(\n]{0,40}\((?:device )?([A-Za-z][\w.:-]*)\)[^\n]*"
+                              rb"(?:Remounting filesystem read-only|forced readonly|Shutting down filesystem)"),
 }
+RAW_DEVICE_KINDS = ("fs_readonly",)  # devices kept as named, not reduced to their disk
+# 0.13.0: the OOM killer's summary line of each kill ("oom-kill:constraint=CONSTRAINT_MEMCG,...,
+# task_memcg=/kubepods.slice/.../kubepods-burstable-pod<uid>.slice/...,task=qemu-system-x86,pid=..."):
+# the constraint (memcg: a cgroup hit its own limit; none: the host ran out of memory), the pod uid
+# of the killed task's cgroup and the task name. The most recent OOM_KILLS_MAX are kept per host.
+OOM_KILL_NEEDLE = b"oom-kill:constraint="
+OOM_KILLS_MAX = 200
+OOM_CONSTRAINT_RE = re.compile(r"oom-kill:constraint=CONSTRAINT_(\w+)")
+OOM_POD_RE = re.compile(r"task_memcg=[^,]*?pod([0-9a-f]{8}[_-][0-9a-f]{4}[_-][0-9a-f]{4}[_-][0-9a-f]{4}[_-][0-9a-f]{12})")
+OOM_TASK_RE = re.compile(r",task=([^,]+),pid=(\d+)")
 MAX_KERNEL_DEVICES = 2000  # distinct devices kept per event kind (a SAN incident can span hundreds
                            # of LUNs), against a pathological log
 PARTITION_RE = re.compile(r"^([A-Za-z]+)\d+$")
@@ -969,6 +986,15 @@ def _last_line(block: bytes, end: int, blank: int = 64) -> bytes:
     return b""
 
 
+def oom_kill_line(line: str, stamp) -> dict:
+    """{"time", "constraint" (memcg, none...: lower case), "pod_uid" (dashed, "" when the task is not in a
+    pod), "task", "pid"} of an OOM killer summary line."""
+    c, pod, task = OOM_CONSTRAINT_RE.search(line), OOM_POD_RE.search(line), OOM_TASK_RE.search(line)
+    return {"time": stamp(line) or "", "constraint": c.group(1).lower() if c else "",
+            "pod_uid": pod.group(1).replace("_", "-") if pod else "", "task": task.group(1) if task else "",
+            "pid": task.group(2) if task else ""}
+
+
 def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> dict:
     """Event counts by kind with first and last time, the window covered and the last clocksource,
     from one or more kernel logs (each an iterable of lines or byte blocks, oldest log first).
@@ -988,6 +1014,7 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
     clocksource = None
     scan = _LineScan(stamp)
     times: collections.deque = collections.deque(maxlen=EVENT_TIMES_MAX)
+    oom_kills: collections.deque = collections.deque(maxlen=OOM_KILLS_MAX)
     timed = [needle for kind, needles in EVENTS if kind in TIMED_KERNEL_KINDS for needle in needles]
     for src in (source,) + more_sources:
         first_block, last_line = True, b""
@@ -1008,6 +1035,8 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
                 ts = stamp(_line(block, start).decode("utf-8", "replace"))
                 if ts:
                     times.append(ts)
+            for start in sorted(_walk_back(block, end, OOM_KILL_NEEDLE, OOM_KILLS_MAX)):
+                oom_kills.append(oom_kill_line(_line(block, start).decode("utf-8", "replace"), stamp))
             for kind, needles in EVENTS:
                 for needle in needles:
                     n = block.count(needle, 0, end)
@@ -1024,7 +1053,8 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
                 if device_re is not None and kind in events:
                     devices = events[kind].setdefault("devices", {})
                     for match in device_re.finditer(block, 0, end):
-                        name = _base_disk(match.group(1).decode("ascii", "replace"))
+                        name = match.group(1).decode("ascii", "replace")
+                        name = name if kind in RAW_DEVICE_KINDS else _base_disk(name)
                         if name in devices or len(devices) < MAX_KERNEL_DEVICES:
                             devices[name] = devices.get(name, 0) + 1
             i = block.rfind(SWITCHED, 0, end)
@@ -1037,10 +1067,52 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
             window.append(ts)
     out = {"kernel_events": events, "kernel_log_window": [min(window), max(window)] if window else ["", ""],
            "kernel_link_flaps": scan.flaps, "kernel_nic_firmware": scan.firmware_counts(),
-           "kernel_link_times": scan.link_times(), "kernel_event_times": sorted(times)}
+           "kernel_link_times": scan.link_times(), "kernel_event_times": sorted(times),
+           "kernel_oom_kills": list(oom_kills)}
     if clocksource:
         out["clocksource"] = clocksource
     return out
+
+
+# --- 0.13.0: containerd and kubelet logs --------------------------------------------------------
+
+EROFS_NEEDLE = b"read-only file system"
+# an EROFS error on a writable host path of Harvester (the kubelet, RKE2, Longhorn and containerd
+# state, /usr/local, the logs); a container's own read-only root or volume is not a host fault
+EROFS_PATH_RE = re.compile(r"(/var/lib/(?:kubelet|rancher|longhorn|harvester|containerd)|/usr/local|/var/log|/oem)"
+                           r"[^\s\"']*:? read-only file system")
+SANDBOX_NEEDLE = b"RunPodSandbox for "
+SANDBOX_RE = re.compile(r'RunPodSandbox for [^\n]*?[Nn]ame:\\?"?(virt-launcher-[\w.-]+?)\\?"?[ ,]+[Uu]id:\\?"?'
+                        r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\?"?[ ,]+[Nn]amespace:\\?"?([\w.-]+)')
+CONTAINERD_TS = re.compile(r'time="(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)')
+MAX_SANDBOXES = 20000
+EROFS_SAMPLE = 200
+
+
+def parse_runtime_logs(sources) -> dict:
+    """From (name, byte-block iterator) pairs of logs/containerd.log and logs/kubelet.log: EROFS errors on
+    the host's writable paths ({"count", "first", "last", "sample"}, times from containerd lines only) and
+    the virt-launcher pod sandboxes created ({pod uid: "namespace/pod name"})."""
+    erofs = {"count": 0, "first": "", "last": "", "sample": ""}
+    sandboxes: Dict[str, str] = {}
+    for _name, blocks in sources:
+        for block, end in _chunks(blocks):
+            for start in _walk(block, end, EROFS_NEEDLE):
+                text = _line(block, start).decode("utf-8", "replace")
+                if not EROFS_PATH_RE.search(text):
+                    continue
+                erofs["count"] += 1
+                erofs["sample"] = text[:EROFS_SAMPLE]
+                m = CONTAINERD_TS.search(text)
+                if m:
+                    ts = m.group(1) + "Z"
+                    erofs["first"] = ts if not erofs["first"] or ts < erofs["first"] else erofs["first"]
+                    erofs["last"] = max(erofs["last"], ts)
+            for start in _walk(block, end, SANDBOX_NEEDLE):
+                m = SANDBOX_RE.search(_line(block, start).decode("utf-8", "replace"))
+                if m and (m.group(2) in sandboxes or len(sandboxes) < MAX_SANDBOXES):
+                    sandboxes[m.group(2)] = "%s/%s" % (m.group(3), m.group(1))
+    return {"runtime_erofs": erofs, "launcher_sandboxes": sandboxes}
 
 
 # --- system journal, link flaps and NIC firmware ---------------------------------------------
@@ -2042,6 +2114,38 @@ def parse_host_extras(sc: "SupportConfig") -> dict:
     modprobe = [b for h, b in sc.sections("modules.txt").items() if "/etc/modprobe.d/" in h]
     modprobe += [b for h, b in sc.sections("etc.txt").items() if "/etc/modprobe.d/" in h]
     out["modprobe_params"] = module_params(None, modprobe)
+    out.update(parse_multipath_state(sc))
+    return out
+
+
+MAPPER_WWID_RE = re.compile(r"^(?:[0-9a-f]{16,}|mpath[a-z0-9]+)$")
+UNITS_LISTED_RE = re.compile(r"^(\d+) loaded units listed", re.M)
+
+
+def parse_multipath_state(sc: "SupportConfig") -> dict:
+    """0.13.0 (HOST-MULTIPATH-RISK): multipathd_enabled (multipathd.service or .socket linked in a
+    .wants directory of /etc/systemd), multipath_maps (dm-multipath maps of /dev/mapper, named by WWID or
+    mpathN, partitions left out) and systemd_units (loaded units of `systemctl --all list-units`, which a
+    support bundle's supportconfig cannot run: no system bus). A key is absent when its section is."""
+    out: dict = {}
+    listing = sc.section("systemd.txt", "/bin/ls -alR /etc/systemd", prefix=True)
+    if listing is not None:
+        enabled, in_wants = False, False
+        for line in listing.splitlines():
+            if line.endswith(":") and line.startswith("/"):
+                in_wants = line[:-1].endswith((".wants", ".requires"))
+            elif in_wants and re.search(r"\smultipathd\.(service|socket)(\s|$)", line):
+                enabled = True
+        out["multipathd_enabled"] = enabled
+    mapper = next((b for h, b in sc.sections("fs-diskio.txt").items()
+                   if h.startswith("/bin/ls -l") and h.rstrip("/").endswith("/dev/mapper")), None)
+    if mapper is not None:
+        names = [line.split()[-3] for line in mapper.splitlines() if " -> " in line and len(line.split()) >= 3]
+        out["multipath_maps"] = sum(1 for n in names if MAPPER_WWID_RE.match(n))
+    units = sc.section("systemd.txt", "/bin/systemctl --no-pager --all list-units")
+    m = UNITS_LISTED_RE.search(units or "")
+    if m:
+        out["systemd_units"] = int(m.group(1))
     return out
 
 
@@ -2266,14 +2370,26 @@ def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]
                 facts["bundle_parts"].append("kernel log")
         except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
             facts.pop("kernel_events", None)
-            for key in ("kernel_link_flaps", "kernel_link_times", "kernel_event_times"):
+            for key in ("kernel_link_flaps", "kernel_link_times", "kernel_event_times", "kernel_oom_kills"):
                 facts.pop(key, None)
             err("host_files_unreadable", "kernel log: %s" % exc)
         except Exception as exc:  # a parser bug or an unexpected layout: the other host data is kept
             facts.pop("kernel_events", None)
-            for key in ("kernel_link_flaps", "kernel_link_times", "kernel_event_times"):
+            for key in ("kernel_link_flaps", "kernel_link_times", "kernel_event_times", "kernel_oom_kills"):
                 facts.pop(key, None)
             err("host_files_unreadable", "kernel log parser failed: %s" % _exc_text(exc))
+    runtime = sorted(r for r in tree.files if RUNTIME_LOG_RE.search(r) and tree.files[r][0] <= MAX_KERNEL_LOG)
+    if runtime:
+        try:
+            found = parse_runtime_logs([(rel, _bounded_blocks(tree, rel)) for rel in runtime])
+            facts["runtime_erofs"] = found["runtime_erofs"]
+            # only the sandboxes of pods whose qemu the OOM killer chose are kept (VM-QEMU-OOM)
+            killed = {k.get("pod_uid") for k in facts.get("kernel_oom_kills") or [] if k.get("pod_uid")}
+            facts["launcher_sandboxes"] = {u: n for u, n in found["launcher_sandboxes"].items() if u in killed}
+        except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+            err("host_files_unreadable", "runtime logs: %s" % exc)
+        except Exception as exc:  # a parser bug: the other host data is kept
+            err("host_files_unreadable", "runtime log parser failed: %s" % _exc_text(exc))
     # event times of the timeline: link downs per interface from the source the flap count is taken from
     journal_flaps, kernel_flaps = facts.get("journal_link_flaps"), facts.get("kernel_link_flaps")
     times = event_times(facts.pop("journal_event_times", None), facts.pop("journal_link_times", None), journal_flaps,
