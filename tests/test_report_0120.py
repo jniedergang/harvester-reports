@@ -346,3 +346,61 @@ def test_interactive_charts_are_named_groups_not_images(demo_html):
     for opening in re.findall(r"<(?:svg|div) class='(?:map|timeline|segbar)'[^>]*>", demo_html):
         assert "role='group'" in opening and "aria-label='" in opening, opening
     assert "role='img'" not in demo_html
+
+
+# --- review nits -----------------------------------------------------------------------------------
+
+def test_timeline_note_gives_the_real_span_of_one_mark_and_the_first_tick_its_year():
+    page = render_html(_timeline_result())
+    i = page.index("<h3>Event timeline</h3>")
+    note = page[i:page.index("</p>", i)]
+    assert "a mark groups about" in note and "a few hours" not in note
+    ticks = re.findall(r"<text class='tick'[^>]*>([^<]*)</text>", _timeline(page))
+    assert ticks[0].startswith("2026-") and not ticks[1].startswith("2026-")
+
+
+def test_timeline_lanes_whose_source_was_not_read_say_so():
+    """h2 has no journal (storage, link) and h1 no kernel log: those lanes read "not read", not empty."""
+    page = render_html(_timeline_result())
+    svg = _timeline(page)
+    assert svg.count("class='nr'") == 3  # h1 kernel, h2 storage and link
+    twin = page[page.index("Event timeline as a table"):]
+    twin = twin[:twin.index("</details>")]
+    assert re.search(r"<td>kernel error / OOM</td><td>not read</td>", twin)
+
+
+def test_storage_used_is_unknown_when_a_disk_has_no_available_figure():
+    from harvester_reports.report.views import _storage_used
+    h = _host("h1", longhorn_disks=[{"maximum_gib": 100.0, "available_gib": 40.0}, {"maximum_gib": 100.0}])
+    assert _storage_used(h) is None
+    h.longhorn_disks[1]["available_gib"] = 60.0
+    assert _storage_used(h) == pytest.approx(0.5)
+
+
+def test_vcpu_map_caption_says_when_the_cpu_ratio_is_the_default():
+    page = render_html(_audit([_host("h1")], [_vm("a", "h1")]))
+    assert "16x, Harvester default; setting not read" in page
+    page = render_html(_audit([_host("h1")], [_vm("a", "h1")], overcommit={"cpu": 800}))
+    assert "ratio (8x)" in page and "setting not read" not in page
+
+
+def test_heatmap_cells_carry_their_cluster_in_a_multi_cluster_report():
+    from harvester_reports import AuditResult
+    from harvester_reports.rules.base import Finding
+    one = _audit([_host("h1")], [_vm("a", "h1")], [Finding("R-X", "warning", "ns/a", "d")]).clusters[0]
+    two = _audit([_host("h1")], [_vm("a", "h1")], [Finding("R-X", "warning", "ns/a", "d")]).clusters[0]
+    two.name = "c2"
+    page = render_html(AuditResult("0.12.0", "2026-12-10T00:00:00Z", _audit([], []).rules
+                                   or [{"id": "R-X", "severity": "warning", "title": "t", "scope": "all VMs",
+                                        "restart": False, "rationale": "Why.", "fix": "Fix.", "references": []}],
+                                   [one, two]))
+    assert sorted(re.findall(r"data-prule='R-X' data-phost='h1' data-pc='(\d)'", page)) == ["0", "1"]
+    assert "data-pc=" not in render_html(_audit([_host("h1")], [_vm("a", "h1")], [Finding("R-X", "warning", "ns/a", "d")]))
+
+
+def test_a_rule_without_a_scope_is_a_plain_theme_line_not_a_dead_link():
+    from harvester_reports.rules.base import Finding
+    rules = [{"id": "R-X", "severity": "warning", "title": "t", "scope": "", "restart": False, "rationale": "Why.",
+              "fix": "Fix.", "references": []}]
+    page = render_html(_audit([_host("h1")], [_vm("a", "h1")], [Finding("R-X", "warning", "ns/a", "d")], rules=rules))
+    assert "data-theme='other'" not in page and "<span class='rl'>no theme</span>" in page

@@ -133,7 +133,7 @@ text-decoration:none;font-size:.84rem;padding:.12rem .25rem;border-radius:3px} a
 figure.mapfig{margin:.3rem 0 1rem} figcaption{color:var(--muted);font-size:.84rem;margin:.2rem 0 .3rem}
 svg.map,svg.timeline{width:100%;max-width:1100px;height:auto;display:block;overflow:visible}
 figure.tlfig{margin:.3rem 0 1rem} figure.mapfig,figure.tlfig{overflow-x:auto} svg.map,svg.timeline{min-width:720px}
-.heatwrap{max-height:calc(100vh - 12rem)} .view[id^="hm-"]{scroll-margin-top:4rem} table.meters td[data-host]{white-space:nowrap} svg .band{fill:var(--zebra)} svg .tick{fill:var(--muted);font-size:11px;text-anchor:middle}
+.heatwrap{max-height:calc(100vh - 12rem)} .view[id^="hm-"]{scroll-margin-top:4rem} table.meters td[data-host]{white-space:nowrap} svg .band{fill:var(--zebra)} svg .tick{fill:var(--muted);font-size:11px;text-anchor:middle} svg .nr{fill:var(--muted);font-size:10px;font-style:italic}
 svg .lbl{fill:var(--ink);font-size:12px} svg .none,svg .axis{fill:var(--muted);font-size:11px}
 svg .over{fill:var(--ink);font-size:12px;font-weight:600}
 svg .limit{stroke:var(--ink);stroke-width:2;stroke-dasharray:4 3} svg .grid{stroke:var(--line);stroke-width:1}
@@ -293,7 +293,7 @@ d.addEventListener('pointerout',function(ev){if(tipFor&&ev.pointerType!=='touch'
 d.addEventListener('pointerdown',function(ev){if(ev.pointerType==='touch'){var t=tipOf(ev.target);if(t)showTip(t);else hideTip();}});
 d.addEventListener('focusin',function(ev){var t=tipOf(ev.target);if(t)showTip(t);else hideTip();});
 d.addEventListener('focusout',hideTip);window.addEventListener('scroll',function(){if(tipFor)showTip(tipFor);},true);
-d.addEventListener('keydown',function(ev){if(ev.key==='Escape'&&tipFor)hideTip();},true);
+d.addEventListener('keydown',function(ev){if(ev.key==='Escape'&&tipFor){hideTip();ev.stopPropagation();}},true);
 // tabs
 var bar=el('div',{cls:'tabbar'}),list=el('div',{role:'tablist','aria-label':'Report sections'}),order=[];bar.appendChild(list);
 $$('section.panel').forEach(function(p){var t=p.getAttribute('data-tab'),cnt=el('span',{cls:'cnt hide'});
@@ -328,7 +328,7 @@ $$('#rules td[data-host],#problems td[data-host],.view td[data-host]').forEach(f
 // chart marks: hover is the generic tooltip; a click (or Enter/Space) opens what the mark stands for
 function markGo(m){if(m.hasAttribute('data-vm')){go({vm:vmKey(+m.getAttribute('data-vm')),host:null});return;}
 if(m.hasAttribute('data-host')){go({host:hostKey(+m.getAttribute('data-host')),vm:null});return;}
-if(m.hasAttribute('data-prule'))go({tab:'problems',rule:m.getAttribute('data-prule'),on:m.getAttribute('data-phost'),theme:null,sev:null,vm:null,host:null});}
+if(m.hasAttribute('data-prule'))go({tab:'problems',rule:m.getAttribute('data-prule'),on:m.getAttribute('data-phost'),theme:null,sev:null,vm:null,host:null,ci:m.hasAttribute('data-pc')?m.getAttribute('data-pc'):state.ci});}
 $$('[data-mark]').forEach(function(m){if(m.hasAttribute('data-vm')&&!m.hasAttribute('data-tip')&&DATA.vms[+m.getAttribute('data-vm')])m.setAttribute('data-tip',DATA.vms[+m.getAttribute('data-vm')].tip);
 if(m.hasAttribute('data-host')&&!m.hasAttribute('data-tip')&&HOSTS_DATA[+m.getAttribute('data-host')])m.setAttribute('data-tip',HOSTS_DATA[+m.getAttribute('data-host')].tip);
 m.setAttribute('tabindex','0');m.setAttribute('role','button');

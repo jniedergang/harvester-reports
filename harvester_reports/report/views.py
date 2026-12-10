@@ -54,6 +54,11 @@ def _cpu_ratio(cluster) -> float:
     return pct / 100.0 if isinstance(pct, (int, float)) and not isinstance(pct, bool) and pct > 0 else DEFAULT_CPU_RATIO
 
 
+def _cpu_ratio_read(cluster) -> bool:
+    pct = (cluster.overcommit or {}).get("cpu")
+    return isinstance(pct, (int, float)) and not isinstance(pct, bool) and pct > 0
+
+
 def _scopes(index, ci):
     return [(i, c) for i, c in enumerate(index.result.clusters) if ci is None or ci == i]
 
@@ -67,7 +72,7 @@ def visual_summary(index, ci) -> str:
     for _, c in _scopes(index, ci):
         for f in c.findings:
             sev[f.severity] += 1
-            themes[(index.rules.get(f.rule_id) or {}).get("scope", "") or "other"] += 1
+            themes[(index.rules.get(f.rule_id) or {}).get("scope", "") or ""] += 1
     total = sum(sev.values())
     if not total:
         return ""
@@ -88,19 +93,22 @@ def visual_summary(index, ci) -> str:
 
     def bar(n):
         return "<span class='rbar'><span style='width:%.1f%%'></span></span><span class='rv'>%d</span>" % (n * 100.0 / top, n)
-    bars = "".join(
-        "<a class='rb' href='#p-problems' data-theme='%s' data-tip='%s'><span class='rl'>%s</span>%s</a>"
-        % (e(t), e("Theme %s\n%d finding%s\nClick to list them in Problems" % (t, n, "" if n == 1 else "s")), e(t),
-           bar(n)) for t, n in shown)
+    def theme_bar(t, n):
+        if not t:  # a rule without a scope: no Problems theme to filter on
+            return "<div class='rb' tabindex='0' data-tip='%s'><span class='rl'>no theme</span>%s</div>" % (
+                e("Rules without a scope\n%d finding%s" % (n, "" if n == 1 else "s")), bar(n))
+        return "<a class='rb' href='#p-problems' data-theme='%s' data-tip='%s'><span class='rl'>%s</span>%s</a>" % (
+            e(t), e("Theme %s\n%d finding%s\nClick to list them in Problems" % (t, n, "" if n == 1 else "s")), e(t), bar(n))
+    bars = "".join(theme_bar(t, n) for t, n in shown)
     if rest:  # the tail folds into one line; every theme stays in the table and the Problems theme filter
         n = sum(x[1] for x in rest)
         bars += "<div class='rb' tabindex='0' data-tip='%s'><span class='rl'>%d other themes</span>%s</div>" % (
-            e("\n".join(["%d other themes, %d findings" % (len(rest), n)] + ["%s: %d" % x for x in rest])), len(rest), bar(n))
+            e("\n".join(["%d other themes, %d findings" % (len(rest), n)] + ["%s: %d" % (t or "no theme", n) for t, n in rest])), len(rest), bar(n))
     table = "<details class='twin'><summary>Findings by severity and theme as a table</summary><table class='compact'>" \
             "<thead><tr>%s%s</tr></thead><tbody>%s%s</tbody></table></details>" % (
                 _th("Severity"), _th("Findings", typ="num"),
                 "".join("<tr><td>%s</td><td>%d</td></tr>" % (s, sev[s]) for s in SEVS),
-                "".join("<tr><td>theme %s</td><td>%d</td></tr>" % (e(t), n) for t, n in sorted(themes.items())))
+                "".join("<tr><td>theme %s</td><td>%d</td></tr>" % (e(t or "none"), n) for t, n in sorted(themes.items())))
     return ("<div class='vsum'><h4>Findings by severity</h4><div class='segbar' role='group' aria-label='%s'>%s</div>"
             "<div class='legend'>%s</div><h4>Findings by theme</h4><div class='ranked'>%s</div>%s</div>"
             % (e(", ".join("%s %d" % (s, sev[s]) for s in SEVS)), "".join(parts), legend, bars, table))
@@ -151,7 +159,8 @@ def _map_svg(index, ci, cluster, rows, measure) -> str:
             out.append("<text class='none' x='%d' y='%d'>no running VM</text>" % (left + 4, y + MAP_ROW // 2 + 4))
     out.append("</svg>")
     caption = ("Size: memory (GiB). Mark: allocatable memory of the host." if measure == "mem" else
-               "Size: vCPU. Mark: host threads x the overcommit-config cpu ratio (%gx)." % _cpu_ratio(cluster))
+               "Size: vCPU. Mark: host threads x the overcommit-config cpu ratio (%gx%s)." % (
+                   _cpu_ratio(cluster), "" if _cpu_ratio_read(cluster) else ", Harvester default; setting not read"))
     return "<figure class='mapfig' data-measure='%s'><figcaption>%s</figcaption>%s</figure>" % (
         measure, e(caption), "".join(out)) if rows else ""
 
@@ -220,8 +229,8 @@ def _twin_table(head, rows, ctx) -> str:
 def _storage_used(h):
     disks = [d for d in h.longhorn_disks or [] if d.get("maximum_gib")]
     total = sum(d["maximum_gib"] for d in disks)
-    if not total:
-        return None
+    if not total or any(d.get("available_gib") is None for d in disks):
+        return None  # a disk without its available figure: unknown, not full
     return 1 - sum(d.get("available_gib") or 0 for d in disks) / float(total)
 
 
@@ -331,8 +340,8 @@ def heatmap(index, ci) -> str:
             if not n:
                 tds.append("<td class='h0'></td>")
                 continue
-            tds.append("<td class='h%d' data-mark='1' data-prule='%s' data-phost='%s' data-tip='%s'>%d</td>" % (
-                step, e(rid), e(col if col != NO_HOST else "~"),
+            tds.append("<td class='h%d' data-mark='1' data-prule='%s' data-phost='%s'%s data-tip='%s'>%d</td>" % (
+                step, e(rid), e(col if col != NO_HOST else "~"), " data-pc='%d'" % ci if index.multi else "",
                 e("%s on %s\n%d %s\nClick to list them in Problems" % (rid, col, n, "VM" if n == 1 else "VMs")
                   if col == NO_HOST or index.vm_ids.get((ci, next(iter(cells[rid][col])))) is not None
                   else "%s on %s\nhost finding\nClick to list it in Problems" % (rid, col)), n))
@@ -352,6 +361,8 @@ EVENT_KINDS = (("storage", "storage path / iSCSI", "circle"), ("link", "link dow
 TL_WIDTH, TL_RIGHT, TL_LANE, TL_GAP, TL_TOP, TL_AXIS, TL_BIN = 1100, 20, 13, 10, 6, 22, 8
 TICK_STEPS = (3600, 3 * 3600, 6 * 3600, 12 * 3600, 86400, 2 * 86400, 7 * 86400, 14 * 86400, 30 * 86400, 91 * 86400)
 TICKS_MAX = 8
+LANE_SOURCE = {"storage": "system journal of the supportconfig", "link": "system journal or kernel log",
+               "kernel": "kernel log of the support bundle", "migration": "VirtualMachineInstanceMigrations"}
 
 
 def _epoch(ts):
@@ -379,20 +390,25 @@ def _shape(shape, x, y, attrs) -> str:
 
 
 def _timeline_rows(index, ci):
-    """[(host index, host, {kind: [epoch]})] of the cluster's hosts, None when nothing is timed."""
+    """[(host index, host, {kind: [epoch] or None})] of the cluster's hosts, None when nothing is
+    timed; a kind is None for a host when its source was not read (no journal, no kernel log, no
+    VirtualMachineInstanceMigration), so an empty lane means no event, not unknown."""
     hosts = [(hi, h) for hi, (i, _, h) in enumerate(index.hosts) if i == ci]
     migrations = defaultdict(list)
-    timed = False
+    timed = migrations_read = False
     for i, _, vm in index.vms:
         if i == ci and vm.failed_migration_timestamps is not None:
-            timed = True
+            timed = migrations_read = True
             migrations[vm.node].extend(t for t in map(_epoch, vm.failed_migration_timestamps) if t is not None)
     rows = []
     for hi, h in hosts:
         timed = timed or h.event_times is not None
-        kinds = {k: sorted(t for t in map(_epoch, (h.event_times or {}).get(k, [])) if t is not None)
-                 for k, _, _ in EVENT_KINDS[:3]}
-        kinds["migration"] = sorted(migrations.get(h.name, []))
+        times = h.event_times or {}
+        read = {"storage": h.storage_events is not None, "link": h.link_flaps is not None,
+                "kernel": h.kernel_events is not None}
+        kinds = {k: sorted(t for t in map(_epoch, times.get(k) or []) if t is not None)
+                 if read[k] or times.get(k) else None for k, _, _ in EVENT_KINDS[:3]}
+        kinds["migration"] = sorted(migrations.get(h.name, [])) if migrations_read else None
         rows.append((hi, h, kinds))
     return rows if timed else None
 
@@ -403,10 +419,20 @@ def _ticks(start, end):
     t = -(-start // step) * step
     fmt = "%m-%d" if step >= 86400 else "%m-%d %H:%M"
     out = []
-    while t <= end:
-        out.append((t, time.strftime(fmt, time.gmtime(t))))
+    while t <= end:  # the first tick carries the year (a window may cross one)
+        out.append((t, time.strftime(fmt if out else "%Y-" + fmt, time.gmtime(t))))
         t += step
     return out
+
+
+def _span_text(seconds) -> str:
+    """"about 4 hours", "about 30 minutes", "about 20 seconds"."""
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= 1.5 * size:
+            n = int(round(seconds / float(size)))
+            return "about %d %ss" % (n, unit)
+    n = max(1, int(round(seconds)))
+    return "about %d second%s" % (n, "" if n == 1 else "s")
 
 
 def event_timeline(index, ci) -> str:
@@ -417,7 +443,7 @@ def event_timeline(index, ci) -> str:
     if rows is None:
         return ""
     title = "<h3>Event timeline</h3>"
-    events = [t for _, _, kinds in rows for got in kinds.values() for t in got]
+    events = [t for _, _, kinds in rows for got in kinds.values() if got for t in got]
     if not events:
         return ("<div class='view'>%s<p class='note'>No timed event in the collected window (journal, kernel log and "
                 "failed migrations).</p></div>" % title)
@@ -447,13 +473,20 @@ def event_timeline(index, ci) -> str:
                    % (y + row_h // 2 + 4, hi, e(_short(h.name))))
         for lane, (kind, label, shape) in enumerate(EVENT_KINDS):
             got = kinds[kind]
+            cy = y + lane * TL_LANE + TL_LANE / 2.0
+            if got is None:
+                table.append("<tr><td data-host='%d'>%s</td><td>%s</td><td>not read</td><td></td><td></td></tr>"
+                             % (hi, e(h.name), e(label)))
+                out.append("<text class='nr' x='%d' y='%.1f' data-tip='%s'>%s: not read</text>" % (
+                    left + 6, cy + 3.5, e("%s\n%s: source not read for this host (%s)" % (h.name, label, LANE_SOURCE[kind])),
+                    e(label)))
+                continue
             if got:
                 table.append("<tr><td data-host='%d'>%s</td><td>%s</td><td>%d</td><td>%s</td><td>%s</td></tr>" % (
                     hi, e(h.name), e(label), len(got), _iso(got[0]), _iso(got[-1])))
             bins = defaultdict(list)
             for t in got:
                 bins[min(int((t - start) * plot / float(end - start) // TL_BIN), plot // TL_BIN)].append(t)
-            cy = y + lane * TL_LANE + TL_LANE / 2.0
             for b in sorted(bins):
                 ts = bins[b]
                 when = _iso(ts[0]) if len(ts) == 1 else "%s - %s" % (_iso(ts[0]), _iso(ts[-1]))
@@ -464,8 +497,9 @@ def event_timeline(index, ci) -> str:
     out.append("</svg>")
     legend = "".join("<span class='lg'><i class='k-%s'></i>%s</span>" % (k, e(label)) for k, label, _ in EVENT_KINDS)
     note = ("Window %s - %s (UTC), from the journal and kernel log windows and the events. One lane per kind; a mark "
-            "groups the events of a few hours, its tooltip gives the count. The most recent 500 events per host and kind "
-            "are kept; failed migrations are drawn on the VM's current node." % (_iso(start), _iso(end)))
+            "groups %s of events, its tooltip gives the count; a lane says \"not read\" when its source is "
+            "missing for the host. The most recent 500 events per host and kind are kept; failed migrations are drawn "
+            "on the VM's current node." % (_iso(start), _iso(end), _span_text((end - start) * TL_BIN / float(plot))))
     twin = _twin_table([("host", ""), ("event kind", ""), ("events", "num"), ("first", ""), ("last", "")], table,
                        "timeline")
     return ("<div class='view'>%s<p class='note'>%s</p><div class='legend'>%s</div><figure class='tlfig'>%s</figure>"

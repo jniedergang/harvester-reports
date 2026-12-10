@@ -231,3 +231,14 @@ def test_charts_scroll_sideways_on_a_phone_instead_of_shrinking(browser, demo_ur
     cell = p.locator("table.meters td[data-host]").first
     assert cell.evaluate("c => getComputedStyle(c).whiteSpace") == "nowrap"
     ctx.close()
+
+
+def test_escape_closes_the_tooltip_first_then_the_panel(page):
+    page.click("#tab-vms")
+    page.locator("#vms button.vm").first.click()
+    page.locator("[role=dialog] button.link").first.hover()
+    assert _tip(page).is_visible()
+    page.keyboard.press("Escape")
+    assert not _tip(page).is_visible() and page.locator("[role=dialog]").is_visible()
+    page.keyboard.press("Escape")
+    assert not page.locator("[role=dialog]").is_visible()
