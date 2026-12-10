@@ -359,6 +359,43 @@ class ClusterFacts:
     # 0.11.0: distinct packages whose version differs between the nodes, counted before the per-host
     # lists are capped (None: fewer than two nodes with a package list, or a report written before)
     packages_differing_total: Optional[int] = None
+    # 0.13.0: warning_events above is aggregated per (namespace, kind, reason, object) with an "events"
+    # count of the events merged, and capped to the WARNING_EVENTS_KEPT most recent entries (report.json
+    # stayed unbounded before: a cold-boot bundle gave 2.7 MB of events). total: Warning events read;
+    # dropped: aggregated entries left out by the cap. None when the events were not read.
+    warning_events_total: Optional[int] = None
+    warning_events_dropped: Optional[int] = None
+
+    def all_warning_events(self) -> Optional[List[dict]]:
+        """The Warning events the rules read: every event as collected (one dict per event, not
+        aggregated, not capped) during an audit; the aggregated list for a report read back from JSON."""
+        raw = getattr(self, "_raw_warning_events", None)
+        return raw if raw is not None else self.warning_events
+
+
+WARNING_EVENTS_KEPT = 1000
+
+
+def aggregate_events(events: List[dict], cap: int = WARNING_EVENTS_KEPT) -> Tuple[List[dict], int]:
+    """Warning events merged per (namespace, kind, reason, object): counts summed, first and last
+    times widened, message and component of the most recent; the cap most recent entries kept.
+    Returns (entries, number of entries dropped)."""
+    merged: Dict[Tuple[str, str, str, str], dict] = {}
+    for ev in events:
+        key = (ev.get("namespace", ""), ev.get("kind", ""), ev.get("reason", ""), ev.get("name", ""))
+        cur = merged.get(key)
+        if cur is None:
+            merged[key] = dict(ev, events=1)
+            continue
+        cur["events"] += 1
+        cur["count"] = cur.get("count", 1) + ev.get("count", 1)
+        firsts = [t for t in (cur.get("first"), ev.get("first")) if t]
+        cur["first"] = min(firsts) if firsts else ""
+        if (ev.get("last") or "") > (cur.get("last") or ""):
+            cur["last"], cur["message"], cur["component"] = ev.get("last", ""), ev.get("message", ""), ev.get(
+                "component", "")
+    out = sorted(merged.values(), key=lambda x: (x.get("last") or "", x.get("count", 1)), reverse=True)
+    return out[:cap], max(0, len(out) - cap)
 
 
 def _os_family(vm: dict, vmi: dict) -> Tuple[str, str]:
@@ -595,8 +632,11 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
                               "ready": None if ready is None else ready.get("status") == "True"})
     c.cluster_networks = sorted(cn["metadata"]["name"] for cn in snap.objects.get("ClusterNetwork", []))
     if "Event" in snap.collected:
-        c.warning_events = [_event(e) for e in snap.objects.get("Event", [])]
-        c.warning_events.sort(key=lambda x: (x["last"], x["count"]), reverse=True)
+        raw = [_event(e) for e in snap.objects.get("Event", [])]
+        raw.sort(key=lambda x: (x["last"], x["count"]), reverse=True)
+        c._raw_warning_events = raw  # not a dataclass field: never serialised, see all_warning_events
+        c.warning_events, c.warning_events_dropped = aggregate_events(raw)
+        c.warning_events_total = len(raw)
         c.event_namespaces = None if snap.event_namespaces is None else sorted(snap.event_namespaces)
     if "PodDisruptionBudget" in snap.collected:
         c.pdbs = [_pdb(p) for p in snap.objects.get("PodDisruptionBudget", [])]
@@ -663,7 +703,8 @@ def _attach_events(vms, facts: ClusterFacts) -> None:
     """Warning events onto their VM (VirtualMachine, VirtualMachineInstance, virt-launcher pod,
     PersistentVolumeClaim or DataVolume of one of its disks) and their host (Node). A VM whose
     namespace's events were not read keeps None."""
-    if facts.warning_events is None:
+    events = facts.all_warning_events()
+    if events is None:
         return
     read = None if facts.event_namespaces is None else set(facts.event_namespaces)
     by_key = {vm.key: vm for vm in vms}
@@ -681,7 +722,7 @@ def _attach_events(vms, facts: ClusterFacts) -> None:
         if (h.sources.get("api") or {}).get("status") == "ok" and (read is None or "default" in read):
             h.warning_events = []  # Node events are written in the default namespace
             h.data_sources["warning_events"] = ["api", facts.collected_at or ""]
-    for ev in facts.warning_events:
+    for ev in events:
         kind, ns, name = ev["kind"], ev["namespace"], ev["name"]
         target = None
         if kind in ("VirtualMachine", "VirtualMachineInstance"):

@@ -15,7 +15,7 @@ LONGHORN_DRAIN = "https://longhorn.io/docs/1.9.0/maintenance/maintenance/"
 
 
 def _events_warnings(vms, cluster, cfg):
-    events = cluster.warning_events
+    events = cluster.all_warning_events()
     if events is None or cluster.event_namespaces == []:
         # not read, or a bundle without any events file: unknown, never "no warning"
         return [], counts(n=1)
