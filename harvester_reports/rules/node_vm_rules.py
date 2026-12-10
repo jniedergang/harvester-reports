@@ -66,6 +66,7 @@ def _qemu_oom(vms, cluster, cfg):
     by_pod = {uid: vm.key for vm in vms for uid in vm.launcher_pod_uids}
     known = {vm.key for vm in vms}
     kills = defaultdict(dict)  # target -> {(host, pid, time): (host, kill)}
+    by_host = {h.name: h for h in read}
     for h in read:
         for k in h.kernel_oom_kills:
             if not str(k.get("task") or "").startswith("qemu-system"):
@@ -81,6 +82,8 @@ def _qemu_oom(vms, cluster, cfg):
                     target = "%s/%s" % (ns, m.group(1))
                 elif pod:
                     target = "pod/" + pod  # the VM was renamed, deleted, or its name truncated in the pod name
+                else:
+                    target = "pod-uid/" + uid  # kept apart: two unknown VMs on one host are two findings
             if not target:
                 target = "host/%s" % h.name
             kills[target][(h.name, k.get("pid"), k.get("time"))] = (h.name, k)
@@ -102,13 +105,23 @@ def _qemu_oom(vms, cluster, cfg):
         if host_wide:
             detail += ". The host itself ran out of memory and chose this VM: see HOST-KERNEL-ERRORS and the " \
                       "host's memory overcommit"
+        dropped = sorted({h for h, _ in events if by_host[h].kernel_qemu_oom_dropped})
+        if dropped:
+            detail += ". %s older qemu kill(s) on %s were not kept (only the most recent 200 per host are): the " \
+                      "count is a lower bound" % (sum(by_host[h].kernel_qemu_oom_dropped for h in dropped),
+                                                  ", ".join(dropped))
         if target.startswith("host/"):
             detail += ". The VM could not be identified (no pod uid in the kernel line)"
+        elif target.startswith("pod-uid/"):
+            detail += ". The VM could not be identified: pod %s was not found among the current virt-launcher pods " \
+                      "or the containerd log (the VM restarted in a new pod since)" % target[len("pod-uid/"):]
         elif target.startswith("pod/"):
             detail += ". The pod's VM is not among the VMs read (deleted, renamed or a truncated name)"
         severity = "critical" if len(events) >= cfg["vm_qemu_oom_repeat"] else "warning"
         findings.append(Finding("VM-QEMU-OOM", severity, target, detail))
-    return findings, _gap_counts(findings, len(read) < len(hosts))
+    # a host whose qemu kills went past their cap is not fully evaluated: never a pass for it
+    partial = any(h.kernel_qemu_oom_dropped for h in read)
+    return findings, _gap_counts(findings, len(read) < len(hosts) or partial)
 
 
 # --- PCIDEVICE-CLAIM-ORPHANED --------------------------------------------------------------------
@@ -413,7 +426,8 @@ NODE_VM_RULES = [
          "outgrew its own pod limit (guest memory plus overhead), which busy or I/O-heavy guests do; a host-wide kill "
          "means the host ran out of memory and chose this VM, which HOST-KERNEL-ERRORS reports from the host side. "
          "Critical from vm_qemu_oom_repeat kills (2). Extends WIN-RESERVED-MEMORY, which only checks Windows VMs, to "
-         "every guest. Not evaluable without a kernel log in the support bundle.",
+         "every guest. Not evaluable without a kernel log in the support bundle, nor on a host that logged more qemu "
+         "kills than the 200 kept (the oldest were dropped).",
          "For a memory cgroup kill, give the VM more overhead: the harvesterhci.io/reservedMemory annotation or the "
          "additional-guest-memory-overhead-ratio setting. For a host-wide kill, reduce the memory overcommit of the "
          "host or move VMs away (HOST-MEM-OVERCOMMIT, HOST-RESERVED-LOW).",

@@ -39,6 +39,24 @@ def test_no_oom_line_gives_an_empty_list_and_the_cap_keeps_the_most_recent():
     assert len(kills) == 200 and kills[-1]["pid"] == "249" and kills[0]["pid"] == "50"
 
 
+def test_qemu_kills_survive_the_cap_of_other_tasks():
+    # one qemu kill, then 250 kills of a monitoring agent: the qemu kill must not be evicted
+    lines = [OOM_GLOBAL] + [OOM_MEMCG.replace("pid=42", "pid=%d" % i) for i in range(250)]
+    out = parse_kernel_log(_blocks(kernel_log(lines)), "2026-11-26T07:07:50Z")
+    kills = out["kernel_oom_kills"]
+    assert [k["task"] for k in kills].count("qemu-system-x86") == 1
+    assert kills[0]["task"] == "qemu-system-x86"  # oldest first, in log order
+    assert sum(1 for k in kills if k["task"] == "prometheus") == 200
+    assert out["kernel_qemu_oom_dropped"] == 0
+
+
+def test_qemu_kills_beyond_their_own_cap_are_counted_as_dropped():
+    lines = [OOM_GLOBAL.replace("pid=2372443", "pid=%d" % i) for i in range(230)]
+    out = parse_kernel_log(_blocks(kernel_log(lines)), "2026-11-26T07:07:50Z")
+    assert len(out["kernel_oom_kills"]) == 200 and out["kernel_oom_kills"][-1]["pid"] == "229"
+    assert out["kernel_qemu_oom_dropped"] == 30
+
+
 def test_read_only_remounts_keep_the_partition_name():
     lines = ["Nov 09 10:00:00.000001 node-a kernel: EXT4-fs (sda5): Remounting filesystem read-only",
              "Nov 09 10:00:01.000001 node-a kernel: XFS (dm-3): Corruption of in-memory data detected.  Shutting down "

@@ -836,7 +836,8 @@ def _kernel_errors(vms, cluster, cfg):
             ev = (h.kernel_events or {}).get(kind)
             if ev and ev.get("count"):
                 issues.append("%s %s line(s), last %s" % (_n(ev["count"]), label, _day(ev.get("last"))))
-        qemu = sum(1 for k in h.kernel_oom_kills or [] if str(k.get("task") or "").startswith("qemu-system"))
+        qemu = sum(1 for k in h.kernel_oom_kills or [] if str(k.get("task") or "").startswith("qemu-system")) \
+            + (h.kernel_qemu_oom_dropped or 0)
         if qemu:
             issues.append("%d OOM kill(s) chose a VM's qemu (the VMs are named by VM-QEMU-OOM)" % qemu)
         if not issues:

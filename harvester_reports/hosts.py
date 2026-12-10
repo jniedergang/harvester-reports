@@ -27,8 +27,8 @@ BUNDLE_FIELDS = ("cpu_model", "cpu_flags", "sockets", "cores_per_socket", "threa
                  "oem_kernel_args", "ifname_pins", "mgmt_interfaces", "links", "pid1_rss_kib", "mountinfo_lines",
                  "kernel_modules", "module_params",
                  # 0.13.0 lot C (host and VM rules)
-                 "kernel_oom_kills", "runtime_erofs", "launcher_sandboxes", "multipathd_enabled", "multipath_maps",
-                 "systemd_units")
+                 "kernel_oom_kills", "kernel_qemu_oom_dropped", "runtime_erofs", "launcher_sandboxes",
+                 "multipathd_enabled", "multipath_maps", "systemd_units")
 NO_BUNDLE = "no support bundle given (host files come from a bundle: Harvester UI, Support page)"
 NOT_IN_BUNDLE = "this node was not collected in the support bundle"
 NO_NODE = ("no node of this name in %s (removed or renamed since the capture?): host files shown, "

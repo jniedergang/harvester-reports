@@ -338,12 +338,15 @@ class HostRecord:
     kernel_modules: Optional[List[str]] = None
     module_params: Optional[Dict[str, Dict[str, str]]] = None
     # 0.13.0 lot C (None: not in the bundle). kernel_oom_kills: OOM killer summary lines of the kernel log,
-    # the most recent 200 [{"time", "constraint" (memcg, none...), "pod_uid", "task", "pid"}];
+    # the most recent 200 of other tasks plus the most recent 200 of a VM's qemu, in log order [{"time",
+    # "constraint" (memcg, none...), "pod_uid", "task", "pid"}]; kernel_qemu_oom_dropped: qemu kills older
+    # than the 200 kept (VM-QEMU-OOM is then partial);
     # runtime_erofs: EROFS errors on host paths in the containerd and kubelet logs {"count", "first",
     # "last", "sample"}; launcher_sandboxes: virt-launcher pod sandboxes of the containerd log whose qemu
     # was OOM-killed {pod uid: "namespace/pod"}; multipathd_enabled: multipathd linked in a systemd .wants
     # directory; multipath_maps: dm-multipath maps in /dev/mapper; systemd_units: loaded systemd units
     kernel_oom_kills: Optional[List[dict]] = None
+    kernel_qemu_oom_dropped: Optional[int] = None
     runtime_erofs: Optional[dict] = None
     launcher_sandboxes: Optional[Dict[str, str]] = None
     multipathd_enabled: Optional[bool] = None

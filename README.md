@@ -459,7 +459,10 @@ was not read.
   the pod sandboxes of the containerd log (only the sandboxes of killed pods are kept). A memory cgroup kill
   means the VM outgrew its pod limit; a host-wide kill means the host ran out of memory, which
   `HOST-KERNEL-ERRORS` reports from the host side and now cross-links. Critical from `vm_qemu_oom_repeat`
-  kills (2). A node frozen by memory exhaustion without any OOM killer line gives no finding.
+  kills (2). A node frozen by memory exhaustion without any OOM killer line gives no finding. qemu kills are
+  kept in a list of their own (the 200 most recent per host), so the frequent kills of another process cannot
+  push them out; when even that cap dropped qemu kills on a host, the rule is not evaluable there besides its
+  findings. A kill whose pod uid matches no current launcher pod nor sandbox is reported on `pod-uid/<uid>`.
 - `HOST-KERNEL-ERRORS` also reports, as critical, a filesystem the kernel turned read-only (ext4 remount,
   btrfs forced read-only, XFS shutdown, the device kept as named; loop devices, which hold the read-only
   root image, are left out) and read-only file system errors of containerd or the kubelet on the host's

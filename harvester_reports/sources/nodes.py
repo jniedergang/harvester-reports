@@ -879,8 +879,12 @@ RAW_DEVICE_KINDS = ("fs_readonly",)  # devices kept as named, not reduced to the
 # 0.13.0: the OOM killer's summary line of each kill ("oom-kill:constraint=CONSTRAINT_MEMCG,...,
 # task_memcg=/kubepods.slice/.../kubepods-burstable-pod<uid>.slice/...,task=qemu-system-x86,pid=..."):
 # the constraint (memcg: a cgroup hit its own limit; none: the host ran out of memory), the pod uid
-# of the killed task's cgroup and the task name. The most recent OOM_KILLS_MAX are kept per host.
+# of the killed task's cgroup and the task name. The most recent OOM_KILLS_MAX kills of other tasks
+# and, in a list of their own, the most recent OOM_KILLS_MAX kills of a VM's qemu are kept per host: a
+# monitoring agent killed every few minutes must not evict the rare qemu kills (VM-QEMU-OOM). qemu kills
+# beyond their cap are counted (kernel_qemu_oom_dropped) so the rule knows its view is partial.
 OOM_KILL_NEEDLE = b"oom-kill:constraint="
+OOM_QEMU_NEEDLE = b",task=qemu-system"
 OOM_KILLS_MAX = 200
 OOM_CONSTRAINT_RE = re.compile(r"oom-kill:constraint=CONSTRAINT_(\w+)")
 OOM_POD_RE = re.compile(r"task_memcg=[^,]*?pod([0-9a-f]{8}[_-][0-9a-f]{4}[_-][0-9a-f]{4}[_-][0-9a-f]{4}[_-][0-9a-f]{12})")
@@ -1014,7 +1018,9 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
     clocksource = None
     scan = _LineScan(stamp)
     times: collections.deque = collections.deque(maxlen=EVENT_TIMES_MAX)
-    oom_kills: collections.deque = collections.deque(maxlen=OOM_KILLS_MAX)
+    oom_kills: collections.deque = collections.deque(maxlen=OOM_KILLS_MAX)  # (order, kill), other tasks
+    qemu_kills: collections.deque = collections.deque(maxlen=OOM_KILLS_MAX)  # (order, kill), qemu only
+    qemu_total, order = 0, 0
     timed = [needle for kind, needles in EVENTS if kind in TIMED_KERNEL_KINDS for needle in needles]
     for src in (source,) + more_sources:
         first_block, last_line = True, b""
@@ -1035,8 +1041,18 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
                 ts = stamp(_line(block, start).decode("utf-8", "replace"))
                 if ts:
                     times.append(ts)
-            for start in sorted(_walk_back(block, end, OOM_KILL_NEEDLE, OOM_KILLS_MAX)):
-                oom_kills.append(oom_kill_line(_line(block, start).decode("utf-8", "replace"), stamp))
+            qemu_starts = set()
+            for start in _walk_back(block, end, OOM_QEMU_NEEDLE, OOM_KILLS_MAX):
+                if OOM_KILL_NEEDLE in _line(block, start):
+                    qemu_starts.add(start)
+            # every qemu kill of the block is counted, kept or not (the summary line is the only one
+            # carrying ",task=")
+            qemu_total += block.count(OOM_QEMU_NEEDLE, 0, end)
+            others = [x for x in _walk_back(block, end, OOM_KILL_NEEDLE, OOM_KILLS_MAX) if x not in qemu_starts]
+            for start in sorted(qemu_starts.union(others)):
+                order += 1
+                kill = oom_kill_line(_line(block, start).decode("utf-8", "replace"), stamp)
+                (qemu_kills if start in qemu_starts else oom_kills).append((order, kill))
             for kind, needles in EVENTS:
                 for needle in needles:
                     n = block.count(needle, 0, end)
@@ -1068,7 +1084,8 @@ def parse_kernel_log(source, capture: Optional[str] = None, *more_sources) -> di
     out = {"kernel_events": events, "kernel_log_window": [min(window), max(window)] if window else ["", ""],
            "kernel_link_flaps": scan.flaps, "kernel_nic_firmware": scan.firmware_counts(),
            "kernel_link_times": scan.link_times(), "kernel_event_times": sorted(times),
-           "kernel_oom_kills": list(oom_kills)}
+           "kernel_oom_kills": [k for _, k in sorted(list(oom_kills) + list(qemu_kills), key=lambda x: x[0])],
+           "kernel_qemu_oom_dropped": max(0, qemu_total - len(qemu_kills))}
     if clocksource:
         out["clocksource"] = clocksource
     return out
@@ -2370,12 +2387,14 @@ def read_node(tree: NodeTree, capture: Optional[str]) -> Tuple[dict, List[dict]]
                 facts["bundle_parts"].append("kernel log")
         except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
             facts.pop("kernel_events", None)
-            for key in ("kernel_link_flaps", "kernel_link_times", "kernel_event_times", "kernel_oom_kills"):
+            for key in ("kernel_link_flaps", "kernel_link_times", "kernel_event_times", "kernel_oom_kills",
+                        "kernel_qemu_oom_dropped"):
                 facts.pop(key, None)
             err("host_files_unreadable", "kernel log: %s" % exc)
         except Exception as exc:  # a parser bug or an unexpected layout: the other host data is kept
             facts.pop("kernel_events", None)
-            for key in ("kernel_link_flaps", "kernel_link_times", "kernel_event_times", "kernel_oom_kills"):
+            for key in ("kernel_link_flaps", "kernel_link_times", "kernel_event_times", "kernel_oom_kills",
+                        "kernel_qemu_oom_dropped"):
                 facts.pop(key, None)
             err("host_files_unreadable", "kernel log parser failed: %s" % _exc_text(exc))
     runtime = sorted(r for r in tree.files if RUNTIME_LOG_RE.search(r) and tree.files[r][0] <= MAX_KERNEL_LOG)

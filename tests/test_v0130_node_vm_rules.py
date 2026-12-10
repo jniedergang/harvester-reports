@@ -72,6 +72,36 @@ def test_qemu_oom_pass_and_na():
     assert run("VM-QEMU-OOM", [vm], facts(hosts=[host]))[0] == []
 
 
+def test_qemu_oom_is_not_evaluable_when_the_cap_dropped_qemu_kills():
+    vm = VMRecord("ns", "vm1", running=True, launcher_pod_uids=[UID])
+    clean = HostRecord("node-a", kernel_oom_kills=[], kernel_qemu_oom_dropped=12)
+    findings, counts = run("VM-QEMU-OOM", [vm], facts(hosts=[clean]))
+    assert findings == [] and counts == {"pass": 0, "finding": 0, "na": 1}
+    host = HostRecord("node-a", kernel_oom_kills=[kill()], kernel_qemu_oom_dropped=12)
+    findings, counts = run("VM-QEMU-OOM", [vm], facts(hosts=[host]))
+    assert counts["na"] == 1 and "12 older qemu kill(s)" in findings[0].detail
+
+
+def test_qemu_oom_unknown_pod_uid_is_kept_in_the_target_and_explained():
+    other = "11111111-2222-3333-4444-555555555555"
+    host = HostRecord("node-a", kernel_oom_kills=[kill(), kill(pod=other, pid="7"), kill(pod="", pid="9")],
+                      launcher_sandboxes={})
+    findings, _ = run("VM-QEMU-OOM", [], facts(hosts=[host]))
+    by = {f.target: f.detail for f in findings}
+    assert sorted(by) == ["host/node-a", "pod-uid/" + other, "pod-uid/" + UID]
+    assert "no pod uid in the kernel line" in by["host/node-a"]
+    assert "not found among the current virt-launcher pods or the containerd log" in by["pod-uid/" + UID]
+    assert "no pod uid" not in by["pod-uid/" + UID]
+
+
+def test_host_kernel_errors_says_when_qemu_kills_were_dropped():
+    host = HostRecord("node-a", kernel_events={"oom_kill": {"count": 5, "last": "2026-11-07T13:58:57Z"}},
+                      kernel_oom_kills=[kill()], kernel_qemu_oom_dropped=3,
+                      kernel_log_window=["2026-11-01T00:00:00Z", NOW])
+    findings, _ = run("HOST-KERNEL-ERRORS", [], facts(hosts=[host]))
+    assert "4 OOM kill(s) chose a VM's qemu" in findings[0].detail
+
+
 def test_host_kernel_errors_cross_links_the_qemu_kills():
     host = HostRecord("node-a", kernel_events={"oom_kill": {"count": 5, "last": "2026-11-07T13:58:57Z"}},
                       kernel_oom_kills=[kill()], kernel_log_window=["2026-11-01T00:00:00Z", NOW])
