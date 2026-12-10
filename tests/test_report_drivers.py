@@ -70,7 +70,7 @@ def test_per_vm_table_is_in_the_page_without_scripts():
 
 def test_filter_script_covers_the_driver_table():
     html = render_html(_result(_fleet()))
-    script = re.search(r"<script>(.*?)</script>", html, re.S).group(1)
+    script = re.findall(r"<script>(.*?)</script>", html, re.S)[-1]
     assert "'drivers'" in script and "'vms'" in script
 
 

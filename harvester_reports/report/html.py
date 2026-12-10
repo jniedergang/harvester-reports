@@ -12,7 +12,7 @@ from collections import defaultdict
 
 from harvester_reports.config import DEFAULTS
 from harvester_reports.drivers import driver_family, is_vmdp, version_tuple
-from harvester_reports.report.assets import CSS, JS
+from harvester_reports.report.assets import CSS, JS, THEME_BOOT
 from harvester_reports.guest_network import receive_buffers, transmit_buffers
 from harvester_reports.report.tabular import (VM_COLUMNS, driver_rows, guest_nic_rows, host_row, iscsi_summary,
                                               load_per_thread, mtu_summary, vm_row)
@@ -184,9 +184,9 @@ def _kpis(index, ci) -> str:
 
     def tile(n, label, cls):
         if cls in SEVERITIES:  # a link to the Problems tab, pre-filtered on this severity by the script
-            return ("<a class='kpi k-%s' href='#p-problems' data-sev='%s' title='Show the %s findings'><b>%d</b>%s</a>"
+            return ("<a class='kpi k-%s' href='#p-problems' data-sev='%s' title='Show the %s findings'><b>%d</b><i></i>%s</a>"
                     % (cls, cls, cls, n, e(label)))
-        return "<div class='kpi%s'><b>%d</b>%s</div>" % (" k-" + cls if cls else "", n, e(label))
+        return "<div class='kpi%s'><b>%d</b>%s%s</div>" % (" k-" + cls if cls else "", n, "<i></i>" if cls else "", e(label))
     return "<div class='kpis'>%s</div>" % "".join(tile(*item) for item in items)
 
 
@@ -1157,9 +1157,9 @@ def render_html(result) -> str:
     title = e(result.clusters[0].name) if n == 1 else "%d clusters" % n
     parts = ["<!doctype html><html lang='en'><head><meta charset='utf-8'>"
              "<meta name='viewport' content='width=device-width, initial-scale=1'><title>VM audit: %s</title>"
-             "<style>%s</style></head><body>" % (title, CSS)]
-    parts.append("<header><h1>VM and host hardware and performance audit</h1><div class='meta'>%d cluster%s (%s), "
-                 "generated %s, harvester-reports %s</div></header>"
+             "<style>%s</style><script>%s</script></head><body>" % (title, CSS, THEME_BOOT)]
+    parts.append("<header><div><h1>VM and host hardware and performance audit</h1><div class='meta'>%d cluster%s (%s), "
+                 "generated %s, harvester-reports %s</div></div></header>"
                  % (n, "s" if n != 1 else "", ", ".join(e(c.name) for c in result.clusters),
                     e(result.generated_at), e(result.tool_version)))
     parts.append("<nav class='toc' aria-label='Sections'>%s</nav><main>"

@@ -43,7 +43,8 @@ def test_panels_in_order_with_a_link_list_that_works_without_scripts(single):
 def test_one_executable_script_and_one_data_block(single):
     html = render_html(single)
     scripts = re.findall(r"<script\b([^>]*)>", html)
-    assert scripts.count("") == 1
+    assert scripts.count("") == 2  # 0.12.0: the theme of the switch applied in <head>, then the report script
+    assert html.index("<script>") < html.index("</head>") < html.rindex("<script>")
     assert scripts.count(" type='application/json' id='hr-data'") == 1
 
 
@@ -144,12 +145,12 @@ def test_hostile_strings_are_never_rendered_unescaped(hostile):
 
 def test_the_script_never_writes_markup():
     for needle in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "Function("):
-        assert needle not in assets.JS, needle
+        assert needle not in assets.JS + assets.THEME_BOOT, needle
 
 
 def test_assets_stay_small_and_free_of_external_resources():
     size = len(assets.CSS.encode()) + len(assets.JS.encode())
-    assert size < 34 * 1024, size  # 0.9.0: Problems tab and collapsed rules
+    assert size < 64 * 1024, size  # 0.12.0: two themes, help layer, interactive views
     for needle in ("src=", "url(", "@import", "http://", "https://", "\u2014", "\u2192"):
         assert needle not in assets.CSS + assets.JS, needle
 

@@ -88,7 +88,7 @@ def test_per_vm_table_without_scripts():
 
 
 def test_filter_script_covers_the_adapter_table():
-    script = re.search(r"<script>(.*?)</script>", render_html(_result(_fleet())), re.S).group(1)
+    script = re.findall(r"<script>(.*?)</script>", render_html(_result(_fleet())), re.S)[-1]
     assert "'guestnics'" in script
 
 
