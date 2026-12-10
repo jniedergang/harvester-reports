@@ -423,8 +423,9 @@ memory saved (`pages_sharing` x 4 KiB, in MiB), the host panel the counters.
 `HOST-KSM-OFF-OVERCOMMIT` (information) reports a host where ksmtuned is not running while the
 overcommit-config memory ratio is above 100 % or the guest memory of its running VMs exceeds its
 allocatable memory; it is context, not a recommendation to enable KSM blindly (ksmd costs CPU while
-it scans, and merged pages are a known side channel between guests of different tenants), and not
-evaluable without Ksmtuned data. **The live read needs a role update**: `get, list` on `ksmtuneds`
+it scans, and merged pages are a known side channel between guests of different tenants). It is not
+evaluable without Ksmtuned data, nor when the overcommit-config or the guest memory of the host is
+unknown and nothing known shows an overcommit (it passes only when both are known). **The live read needs a role update**: `get, list` on `ksmtuneds`
 in `node.harvesterhci.io` was added to the role of `access create` and to
 `examples/rbac-readonly.yaml`; after upgrading, re-run `access create` or re-apply the example. With
 the older role the kind answers `Forbidden` (listed in the Collection tab) and the rule is not
@@ -432,7 +433,8 @@ evaluable; the rest of the audit is unchanged.
 
 The Hosts tab also draws an event timeline (0.12.0): storage path and iSCSI failures from the
 journal, link downs from the journal or the kernel log, kernel errors and OOM kills from the kernel
-log, and failed migrations (on the VM's current node), one row per host and one lane per kind. To
+log, and failed migrations (on the VM's current node), one row per host and one lane per kind; a
+lane whose source was not read for the host says so instead of staying empty. To
 keep `report.json` bounded, each host keeps at most the 500 most recent times per kind
 (`event_times`), in addition to the counts used by the rules.
 
@@ -614,9 +616,12 @@ without JavaScript and in print, and the script only adds tooltips and clicks:
 - Hosts: capacity meters per host (vCPU per thread, guest memory over allocatable, 15-minute load
   per thread, Longhorn storage used), each with a tick at its threshold and the warning colour only
   above it, and the event timeline.
-- Findings: a rules x hosts heatmap, VMs affected per rule and host (a host rule counts once); a
-  cell opens the Problems tab filtered on that rule and host (`#tab=problems&rule=R&on=HOST`, a
-  link that can be shared).
+- Findings: a rules x hosts heatmap, VMs affected per rule and host (a host rule counts once),
+  reached from a link at the top of the tab and scrolling in its own box so the host row stays in
+  view; a cell opens the Problems tab filtered on that rule and host
+  (`#tab=problems&rule=R&on=HOST`, a link that can be shared).
+
+On a narrow screen the charts keep a minimum width and scroll sideways.
 
 Every rule id, column header, severity badge, stat tile, VM and host name has a tooltip (hover,
 keyboard focus or touch; Escape closes it). The report follows the system's light or dark setting;

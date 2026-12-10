@@ -43,7 +43,8 @@ and the rest of the audit is unchanged.
   (appended).
 - Rule `HOST-KSM-OFF-OVERCOMMIT` (info): KSM not running on a host while the overcommit-config
   memory ratio is above 100 % or the guest memory of its running VMs exceeds its allocatable memory;
-  `na` without Ksmtuned data.
+  `na` without Ksmtuned data, and `na` too when the ratio or the guest memory is unknown and
+  nothing known shows an overcommit.
 
 ### Changed
 
@@ -53,7 +54,9 @@ and the rest of the audit is unchanged.
   in-place resize of the compute container's memory request is a stopgap that the next migration
   reverts.
 - Colours go through tokens (light and dark); the heatmap ramp and the event kind colours were
-  checked with a palette validator for both themes.
+  checked with a palette validator for both themes. Severity badges and marks use the new
+  critical red `#c62d2d` (and its own dark step), so a critical badge looks slightly different
+  from 0.11.0 reports.
 
 ## [0.11.0] - 2026-12-09
 
