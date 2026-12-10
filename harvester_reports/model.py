@@ -424,6 +424,18 @@ class ClusterFacts:
         """The slim objects of a 0.13.0 kind, [] when read with none, None when not read."""
         return self.__dict__.get("_kinds", {}).get(kind)
 
+    def setting_status(self, source: str, name: str) -> Optional[dict]:
+        """The status of a Harvester ("harvester") or Longhorn ("longhorn") setting for the rules:
+        {"applied": True | False | None (Longhorn status.applied), "conditions": [{"type", "status",
+        "reason", "message", "time"}]} (Harvester status.conditions); {} when the setting is absent from a
+        list that was read; None when that list was not read. Not serialised (0.13.0, lot B)."""
+        values = self.__dict__.get("_setting_status", {}).get(source)
+        return None if values is None else values.get(name, {})
+
+    def set_setting_status(self, source: str, values: Dict[str, dict]) -> None:
+        """Record the setting statuses of a source as read (tests and the model)."""
+        self.__dict__.setdefault("_setting_status", {})[source] = dict(values)
+
     def kind_collected(self, kind: str) -> bool:
         return kind in self.__dict__.get("_kinds", {})
 
@@ -770,6 +782,13 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
         c.upgrade = upgrade_summary(c.kind_items("HarvesterUpgrade"))
     if "LonghornVolume" in snap.collected:  # count_above volumes of the known issues
         c.kinds_count["LonghornVolume"] = len(snap.objects.get("LonghornVolume", []))
+        # lot B rules (migration and robustness fields): slim volumes, held like the 0.13.0 kinds
+        c.set_kind("LonghornVolume", [slim_longhorn_volume(v) for v in snap.objects.get("LonghornVolume", [])
+                                      if isinstance(v, dict)])
+    for source, kind in (("harvester", "Setting"), ("longhorn", "LonghornSetting")):
+        if kind in snap.objects:
+            c.set_setting_status(source, {str((x.get("metadata") or {}).get("name")): setting_status_of(x)
+                                          for x in snap.objects.get(kind, []) if isinstance(x, dict)})
     if "Event" in snap.collected:
         raw = [_event(e) for e in snap.objects.get("Event", [])]
         raw.sort(key=lambda x: (x["last"], x["count"]), reverse=True)
@@ -812,6 +831,36 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
             except ValueError:
                 pass  # unreadable: left at None, the per-VM reserved-memory logic applies
     return c
+
+
+def _blank(value) -> str:
+    """A string field of a bundle object: "" for None and for the "null" text some bundles write."""
+    text = "" if value is None else str(value)
+    return "" if text == "null" else text
+
+
+def slim_longhorn_volume(v: dict) -> dict:
+    """volumes.longhorn.io for the lot B rules: name, migration request and state, access mode,
+    robustness and node, in the Kubernetes shape of the 0.13.0 kinds."""
+    meta, spec, st = v.get("metadata") or {}, v.get("spec") or {}, v.get("status") or {}
+    return {"metadata": {"name": _blank(meta.get("name")), "namespace": _blank(meta.get("namespace"))},
+            "spec": {"migrationNodeID": _blank(spec.get("migrationNodeID")),
+                     "accessMode": _blank(spec.get("accessMode")), "migratable": spec.get("migratable") is True},
+            "status": {k: _blank(st.get(k)) for k in ("currentMigrationNodeID", "currentNodeID", "state",
+                                                      "robustness")}}
+
+
+def setting_status_of(s: dict) -> dict:
+    """The status of one setting object: Longhorn status.applied, Harvester status.conditions."""
+    st = s.get("status") if isinstance(s.get("status"), dict) else {}
+    applied = st.get("applied")
+    conds = []
+    for cond in st.get("conditions") or []:
+        if isinstance(cond, dict):
+            conds.append({"type": _blank(cond.get("type")), "status": _blank(cond.get("status")),
+                          "reason": _blank(cond.get("reason")), "message": _blank(cond.get("message"))[:300],
+                          "time": _blank(cond.get("lastUpdateTime") or cond.get("lastTransitionTime"))})
+    return {"applied": applied if isinstance(applied, bool) else None, "conditions": conds[:20]}
 
 
 def _event(e: dict) -> dict:

@@ -225,10 +225,12 @@ def slim_volume_attachment(o: dict) -> dict:
 
 
 def slim_backing_image(o: dict) -> dict:
-    """backingimages.longhorn.io: the disks it should be on (keys only) and each copy's state and message."""
+    """backingimages.longhorn.io: the source type (download, upload...), the disks it should be on (keys
+    only) and each copy's state and message."""
     spec, st = _d(o.get("spec")), _d(o.get("status"))
     return {"metadata": _meta(o),
-            "spec": {"diskFileSpecMap": sorted(str(k) for k in _d(spec.get("diskFileSpecMap")))[:LIST_MAX]},
+            "spec": {"sourceType": _s(spec.get("sourceType")),
+                     "diskFileSpecMap": sorted(str(k) for k in _d(spec.get("diskFileSpecMap")))[:LIST_MAX]},
             "status": {"diskFileStatusMap": {str(k): {"state": _s(_d(v).get("state")),
                                                       "message": _s(_d(v).get("message"))}
                                              for k, v in list(_d(st.get("diskFileStatusMap")).items())[:LIST_MAX]}}}
@@ -238,14 +240,26 @@ def _count(value) -> int:
     return len(value) if isinstance(value, (dict, list)) else 0
 
 
+INSTANCE_NAMES_MAX = 5000  # instance names kept per instance manager (a busy node runs several hundred)
+
+
+def _names(value) -> List[str]:
+    return sorted(str(k) for k in _d(value))[:INSTANCE_NAMES_MAX]
+
+
 def slim_instance_manager(o: dict) -> dict:
-    """instancemanagers.longhorn.io: node, type, state and how many engine and replica instances it runs."""
+    """instancemanagers.longhorn.io: node, type, image, state, how many engine and replica instances it
+    runs and their names (the keys of instanceEngines and instanceReplicas, which are the Engine and
+    Replica object names: LONGHORN-ORPHAN-INSTANCE looks for a running process without its object)."""
     spec, st = _d(o.get("spec")), _d(o.get("status"))
-    return {"metadata": _meta(o), "spec": {"nodeID": _s(spec.get("nodeID")), "type": _s(spec.get("type"))},
+    return {"metadata": _meta(o), "spec": {"nodeID": _s(spec.get("nodeID")), "type": _s(spec.get("type")),
+                                           "image": _s(spec.get("image"))},
             "status": {"currentState": _s(st.get("currentState")),
                        "instanceEngines": _count(st.get("instanceEngines")),
                        "instanceReplicas": _count(st.get("instanceReplicas")),
-                       "instances": _count(st.get("instances"))}}
+                       "instances": _count(st.get("instances")),
+                       "instanceEngineNames": _names(st.get("instanceEngines")),
+                       "instanceReplicaNames": _names(st.get("instanceReplicas"))}}
 
 
 def slim_orphan(o: dict) -> dict:

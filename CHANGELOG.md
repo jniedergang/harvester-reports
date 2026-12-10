@@ -53,6 +53,35 @@ audit is unchanged.
   `warning_events_dropped`; the rules still see every event during an audit. A cold-boot bundle wrote
   2.7 MB of events before.
 
+### Added: Longhorn integrity rules (lot B)
+
+- `LONGHORN-MULTIPLE-ACTIVE-ENGINES` (critical): more than one engine with `spec.active` for a volume.
+- `LONGHORN-ORPHAN-INSTANCE` (warning, critical on a cordoned node or during an upgrade): engine or replica
+  processes without their object (instance manager process names against Engine and Replica objects, and the
+  Orphan objects of type `engine-instance` and `replica-instance`); critical variant, the PodDisruptionBudget of an
+  instance manager on a cordoned node that holds only orphans, a manual attachment, or an instance manager of a
+  previous Longhorn version.
+- `LONGHORN-STUCK-MIGRATION` (critical): `status.currentMigrationNodeID` set while no migration is requested.
+- `LONGHORN-STALE-ATTACHMENT-TICKET` (warning, critical when the CSI ticket is unsatisfied): a `longhorn-api`
+  ticket on another node than the VM's CSI ticket.
+- `LONGHORN-BACKING-IMAGE-UNHEALTHY` (critical when a VM disk uses the image, warning otherwise): no ready copy on
+  any disk; uploaded images flagged as not fetchable again.
+- `LONGHORN-STORAGE-NETWORK-NOT-APPLIED` (warning): Longhorn `status.applied` false on `storage-network` or either
+  name of the RWX network setting, or the Harvester `storage-network` / `rwx-network` `configured` condition not
+  True, with its age.
+- `BACKUP-TARGET-UNAVAILABLE` (warning): a configured backup target reported unavailable (message without URL).
+- `LONGHORN-REBUILD-STALLED` (warning, critical during an upgrade): a replica in ERR or a running replica outside
+  the engine replica map while the replacement is stopped, or a rebuild in error.
+- `LONGHORN-SHAREMANAGER-UNHEALTHY` (warning): a NetworkFilesystem wanted Enabled but Disabled, Disabling, Unknown
+  or without an endpoint.
+- `LONGHORN-IM-RESTARTS` (warning, critical on several nodes): recent instance manager restarts (reboots left out)
+  and liveness probe failures.
+- The first six are upgrade blockers. Each finding names the first `longhorn_detail_max_volumes` (10) volumes and
+  counts the rest; new thresholds `longhorn_detail_max_volumes` and `longhorn_im_restart_recent_days` (7).
+- Longhorn volumes are now kept (slim: migration fields, access mode, robustness) for the rules, and the status of
+  the Harvester and Longhorn settings (`status.applied`, `status.conditions`); instance managers keep their image
+  and instance names, backing images their source type. None of it is written to `report.json`.
+
 ## [0.12.0] - 2026-12-10
 
 **Upgrading: re-apply the read-only role** (`kubectl apply -f examples/rbac-readonly.yaml`, or

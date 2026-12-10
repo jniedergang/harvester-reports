@@ -483,6 +483,35 @@ Both kinds are read-only additions to the role of `access create` and to
 re-apply the example) to grant them; `access check` tests them; without them both rules are not
 evaluable.
 
+## Longhorn integrity
+
+Since 0.13.0 ten rules check the Longhorn objects themselves (engines, replicas, volume attachments,
+backing images, instance managers, orphans, backup targets, settings, and Harvester's RWX exports)
+for states that are known upstream to stall a volume or a node drain. They are cluster-level rules:
+each signal gives one finding whose detail names the first `longhorn_detail_max_volumes` (10) volumes
+and counts the rest, so a cluster with hundreds of degraded volumes keeps a short report. A kind
+that was not read leaves its rule not evaluable, never passed, and a report read back from JSON has
+no Longhorn objects, so these rules are not evaluable on a merge of old reports. A bundle is one
+point in time: the rules key on states that do not occur in a healthy transition (an inactive
+migration engine, a rebuild in progress, a Disabled RWX export with no consumer and the Enabling
+state are left out), and the rule texts say which transient state could still show.
+
+- `LONGHORN-MULTIPLE-ACTIVE-ENGINES`, `LONGHORN-ORPHAN-INSTANCE`, `LONGHORN-STUCK-MIGRATION`,
+  `LONGHORN-STALE-ATTACHMENT-TICKET`, `LONGHORN-BACKING-IMAGE-UNHEALTHY` and
+  `LONGHORN-REBUILD-STALLED` are listed in the Upgrade tab: each can stall a drain or an upgrade.
+- `LONGHORN-ORPHAN-INSTANCE` compares the processes each instance manager runs with the Engine and
+  Replica objects (any Longhorn version) and reads the Orphan objects of type `engine-instance` and
+  `replica-instance` (Longhorn 1.9 and later). Its critical variant is the instance manager
+  PodDisruptionBudget that `PDB-BLOCKS-DRAIN` leaves out as expected: reported only on a cordoned
+  node, and only when that node holds orphaned instances, a manual `longhorn-api` attachment, or an
+  instance manager left from a previous Longhorn version.
+- `LONGHORN-STORAGE-NETWORK-NOT-APPLIED` reads Longhorn `status.applied` of `storage-network` and of
+  both names of the RWX network setting (`storage-network-for-rwx-volume-enabled`, renamed
+  `endpoint-network-for-rwx-volume`), and the `configured` condition of the Harvester
+  `storage-network` and `rwx-network` settings, with its age.
+- `BACKUP-TARGET-UNAVAILABLE` shows the condition message without any URL (the scheme only), like the
+  rest of the report.
+
 ## Optional inputs
 
 - `--drivers-csv FILE`: a CSV with columns `namespace,vm,driver_name,driver_version` and an
@@ -522,7 +551,9 @@ evaluable.
   sizing, large VM thresholds, the host checks thresholds, the memory above which single-stream migration is reported, the
   minimum Windows shutdown grace period, latest known VMDP driver versions, the maximum backup
   age, snapshot age and count, the maximum age of a failed migration still counted, the lowest
-  acceptable Longhorn minimal available storage percentage, metric warning thresholds); see
+  acceptable Longhorn minimal available storage percentage, metric warning thresholds, the number of
+  volumes a Longhorn integrity finding names (`longhorn_detail_max_volumes`, 10) and the window of
+  `LONGHORN-IM-RESTARTS` (`longhorn_im_restart_recent_days`, 7)); see
   `examples/config.yaml` and the `DEFAULTS` dictionary in `harvester_reports/config.py` for every
   key.
 
@@ -667,6 +698,7 @@ needs a guest or VM restart.
 |----|-------|----------|-----------|
 | `AGENT-MISSING` | Guest agent not connected | warning | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `BACKUP-COVERAGE` | VM disks without a recent backup | warning | [link](https://docs.harvesterhci.io/v1.8/vm/backup-restore) |
+| `BACKUP-TARGET-UNAVAILABLE` | Backup target unavailable | warning | [link](https://docs.harvesterhci.io/v1.8/vm/backup-restore) |
 | `CLUSTER-MITIGATION-SKEW` | CPU vulnerability status differs between hosts of the same CPU model | info | [link](https://docs.kernel.org/admin-guide/hw-vuln/index.html) |
 | `CLUSTER-N1-HEADROOM` | Not enough room to absorb the loss of the busiest node | warning | [link](https://docs.harvesterhci.io/v1.8/host/) |
 | `CLUSTER-OS-IMAGE-SKEW` | OS image differs between nodes | warning | [link](https://docs.harvesterhci.io/v1.8/upgrade/index) |
@@ -725,8 +757,17 @@ needs a guest or VM restart.
 | `KI-KVM-NESTED-ENABLED` | Nested virtualization enabled in the KVM module | info | [link](https://github.com/harvester/harvesterhci.io/pull/113) |
 | `KI-LH-PROXY-BACKING-IMAGE` | Backing image downloads fail with an HTTP proxy on Harvester 1.7 | critical | [link](https://github.com/longhorn/longhorn/issues/12779) |
 | `LARGE-VM-PLACEMENT` | Large VM without dedicated CPU placement | info | [link](https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/) |
+| `LONGHORN-BACKING-IMAGE-UNHEALTHY` | Longhorn backing image without a ready copy | warning | [link](https://github.com/harvester/harvester/issues/10453) |
 | `LONGHORN-DISK-PRESSURE` | Longhorn disk short of free space or not schedulable | warning | [link](https://longhorn.io/docs/1.9.0/references/settings/) |
+| `LONGHORN-IM-RESTARTS` | Longhorn instance manager restarts | warning | [link](https://github.com/longhorn/longhorn/issues/9851) |
+| `LONGHORN-MULTIPLE-ACTIVE-ENGINES` | Longhorn volume with more than one active engine | critical | [link](https://github.com/longhorn/longhorn/issues/6642) |
+| `LONGHORN-ORPHAN-INSTANCE` | Orphaned Longhorn engine or replica process | warning | [link](https://github.com/longhorn/longhorn/issues/6764) |
+| `LONGHORN-REBUILD-STALLED` | Longhorn replica rebuild stalled | warning | [link](https://github.com/longhorn/longhorn/issues/13914) |
 | `LONGHORN-REDUNDANCY` | Longhorn volume or setting with weak redundancy | warning | [link](https://longhorn.io/docs/latest/references/settings/) |
+| `LONGHORN-SHAREMANAGER-UNHEALTHY` | RWX export wanted but not served | warning | [link](https://github.com/harvester/harvester/issues/12081) |
+| `LONGHORN-STALE-ATTACHMENT-TICKET` | Manual Longhorn attachment on another node than the VM | warning | [link](https://github.com/harvester/harvester/issues/6264) |
+| `LONGHORN-STORAGE-NETWORK-NOT-APPLIED` | Storage network setting not applied | warning | [link](https://longhorn.io/docs/1.10.0/advanced-resources/deploy/storage-network/) |
+| `LONGHORN-STUCK-MIGRATION` | Longhorn volume stuck in a migration | critical | [link](https://github.com/longhorn/longhorn/issues/11479) |
 | `MET-CPU-THROTTLE` | Compute container CPU throttling (measured) | warning | |
 | `MET-RX-DROPS` | Packets dropped towards the guest (measured) | info | |
 | `MET-VCPU-DELAY` | vCPU waiting for host CPU (measured) | warning | |
