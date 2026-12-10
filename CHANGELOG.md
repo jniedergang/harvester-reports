@@ -7,6 +7,54 @@ follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI o
 (removed or renamed CSV columns or JSON keys); MINOR for new rules, options, CSV columns appended at
 the end and new JSON keys; PATCH for fixes.
 
+## [0.12.0] - unreleased
+
+**Upgrading: re-apply the read-only role** (`kubectl apply -f examples/rbac-readonly.yaml`, or
+`harvester-reports access create` again). It gains `get, list` on `ksmtuneds.node.harvesterhci.io`;
+with the older role the KSM data is missing (a Forbidden in the Collection tab, the KSM rule `na`)
+and the rest of the audit is unchanged.
+
+### Added
+
+- Visual views, drawn in Python as SVG and HTML/CSS so they are present without JavaScript and in
+  print, each with a table equivalent: a visual summary (findings by severity as a segmented bar,
+  findings by theme as ranked bars, both opening the Problems tab filtered) and a cluster map (one
+  bar per host, one segment per running VM sized by memory or vCPU and coloured by its worst
+  finding, with the host capacity mark) in the Summary tab; capacity meters per host (vCPU per
+  thread, guest memory over allocatable, 15-minute load per thread, Longhorn storage used, each with
+  its threshold tick) and an event timeline in the Hosts tab; a rules x hosts heatmap in the
+  Findings tab, whose cells open the Problems tab filtered on the rule and the host (shareable link,
+  `on=` in the address).
+- Event timeline: storage path and iSCSI failures (journal), link downs (journal or kernel log),
+  kernel errors and OOM kills (kernel log) and failed migrations, one row per host, one lane and
+  one shape per kind, marks grouped per few pixels with their count in the tooltip.
+- `HostRecord.event_times` (additive, `None` when no journal or kernel log was read): the sorted
+  times of those events, at most 500 per host and kind (the most recent), so `report.json` grows by
+  about 60 KiB per host at most.
+- Dark theme: follows the system setting, with a switch in the header (remembered in the browser);
+  every colour has its own dark step, print is always light.
+- Help layer: a tooltip on every rule id (title, severity, scope, first sentence of the rationale),
+  column header (meaning, unit, source), severity badge, stat tile, VM and host name, opened on
+  hover, keyboard focus or touch, closed with Escape.
+- KSM per node from the Harvester `Ksmtuned` objects (`ksmtuneds.node.harvesterhci.io`, read in
+  bundle and live modes, an optional kind): `HostRecord` fields `ksm_run`, `ksm_mode`, `ksm_phase`,
+  `ksm_shared`, `ksm_sharing`, `ksm_unshared`, `ksm_full_scans`; a KSM row in the host panel; "KSM"
+  and "KSM saved MiB" columns in the Hosts tab; `hosts.csv` gains `ksm` and `ksm_saved_mib`
+  (appended).
+- Rule `HOST-KSM-OFF-OVERCOMMIT` (info): KSM not running on a host while the overcommit-config
+  memory ratio is above 100 % or the guest memory of its running VMs exceeds its allocatable memory;
+  `na` without Ksmtuned data.
+
+### Changed
+
+- `VM-OVERCOMMIT-STALE` fix text, confirmed in a lab (Harvester 1.8.2, KubeVirt 1.7.4): after
+  touching the limits, stop and start the VM or use Restart (the restart subresource recreates the
+  VMI); a live migration, a Soft Reboot or a reboot inside the guest keeps the old requests; an
+  in-place resize of the compute container's memory request is a stopgap that the next migration
+  reverts.
+- Colours go through tokens (light and dark); the heatmap ramp and the event kind colours were
+  checked with a palette validator for both themes.
+
 ## [0.11.0] - 2026-12-09
 
 ### Added

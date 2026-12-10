@@ -1,7 +1,7 @@
 # harvester-reports 0.12.0: interactive visual views, help everywhere, dark mode, KSM, design
 
 Date: 2026-12-10. Status: approved (maintainer decisions of 10/12/2026 on a mockup with synthetic data;
-the mockup builder is kept outside the repository).
+the mockup builder is kept outside the repository); implemented in 0.12.0 (see Implementation notes).
 
 ## Why
 
@@ -92,3 +92,26 @@ self-explanation: a rule id, a column name or a figure should explain itself whe
   preference; print media is light; page readable without JS (charts present as SVG).
 - Colour checks re-run with the validator for both themes when a colour changes.
 - Screenshots regenerated in light and dark; looked at before release.
+
+## Implementation notes (0.12.0)
+
+- Code: `report/views.py` (the five views and their table twins), `report/help.py` (column, severity,
+  status and tile help, rule and name tooltips), tokens and the tooltip layer in `report/assets.py`.
+  Every view is markup written in Python; the script adds tooltips (one `#hr-tip` element,
+  `role=tooltip`, `aria-describedby`), clicks (`data-mark`), the measure switch and the theme
+  switch, and builds nodes with `createElement` / `textContent` only.
+- Heatmap ramp: the first ramp failed the ordinal checks of the palette validator (light end too
+  close to the surface, steps too close). It was replaced, per theme, by a one-hue ramp in OKLCH
+  (light `#66c093` to `#00421e`, dark `#005e37` to `#94eebf`) that passes in both themes, with the
+  cell ink chosen per step for contrast.
+- Timeline: the fourth kind (failed migrations) uses the neutral grey with a triangle instead of a
+  fourth categorical hue (the design names three hues plus a shape each); migrations are drawn on
+  the VM's current node, the only node known. Events are grouped per 8 pixels; the window is the
+  union of the journal and kernel log windows and the event times. The 500 times per kind are
+  stored in `HostRecord.event_times` as `storage`, `link` and `kernel` (failed migrations come from
+  the VMs); link downs per interface follow the same source choice as the flap counts.
+- Problems filters from the views: `on=` (host of a heatmap cell, `~` for a VM without host) and
+  `theme=` in the address; opening the Problems tab from its tab clears them.
+- KSM: kind `Ksmtuned`, optional in live mode (absent API: no error; Forbidden: recorded); memory
+  saved is `sharing` x 4 KiB. The rule's `pass` for `run` means ksmtuned runs (it starts KSM below its
+  threshold), not that KSM is merging at that moment.

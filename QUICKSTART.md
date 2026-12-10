@@ -85,7 +85,8 @@ python3 harvester-reports.pyz access check --kubeconfig ./audit.yaml
 
 After upgrading the tool, run `access create` again: new versions may read new kinds (0.4.0
 added migrations, PVCs, StorageClasses, backups, VLAN configs, Longhorn and the virt-launcher
-pods), and an older role answers `Forbidden` for them; `access check` shows which.
+pods, 0.12.0 the per-node KSM objects `ksmtuneds.node.harvesterhci.io`), and an older role
+answers `Forbidden` for them; `access check` shows which.
 
 A missing permission does not stop the audit: the rules that need it are reported as "not
 evaluable" and the report's Collection tab lists what could not be read.

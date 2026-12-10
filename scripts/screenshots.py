@@ -113,7 +113,7 @@ def main():
     for name, result in pages.items():
         with open(os.path.join(tmp, name + ".html"), "w", encoding="utf-8") as fh:
             fh.write(render_html(result))
-    shots = [  # (file, page, hash, full page)
+    shots = [  # (file, page, hash, full page[, colour scheme, element selector])
         ("report-problems.png", "demo", "", False),
         ("report-summary.png", "demo", "#tab=summary", False),
         ("report-findings.png", "demo", "#tab=findings&rule=HW-EMULATED-NIC", False),
@@ -124,6 +124,11 @@ def main():
         ("report-drivers.png", "demo", "#tab=drivers", True),
         ("report-cluster.png", "demo", "#tab=cluster", False),
         ("report-collection.png", "forbidden", "#tab=collection", True),
+        # 0.12.0 views (an element only when a selector is given) and the dark theme
+        ("report-heatmap.png", "demo", "#tab=findings", False, "light", ".view:has(table.heat)"),
+        ("report-capacity-timeline.png", "demo", "#tab=hosts", False, "light", "[data-scope='0']:has(svg.timeline)"),
+        ("report-summary-dark.png", "demo", "#tab=summary", False, "dark", None),
+        ("report-hosts-dark.png", "demo", "#tab=hosts", False, "dark", None),
     ]
     try:
         with sync_playwright() as pw:
@@ -137,13 +142,19 @@ def main():
                 page.locator(".win").screenshot(path=os.path.join(OUT, png))
                 page.close()
                 print("wrote docs/images/" + png)
-            page = browser.new_context(viewport=VIEWPORT).new_page()
-            for png, name, fragment, full in shots:
+            contexts = {scheme: browser.new_context(viewport=VIEWPORT, color_scheme=scheme) for scheme in ("light", "dark")}
+            pages_by_scheme = {scheme: ctx.new_page() for scheme, ctx in contexts.items()}
+            for png, name, fragment, full, *rest in shots:
+                scheme, selector = (rest + ["light", None])[:2]
+                page = pages_by_scheme[scheme]
                 page.goto("file://%s/%s.html%s" % (tmp, name, fragment))
                 page.wait_for_timeout(300)
                 if "rule=" in fragment:
                     page.evaluate("window.scrollTo(0, 0)")
-                page.screenshot(path=os.path.join(OUT, png), full_page=full)
+                if selector:
+                    page.locator(selector).first.screenshot(path=os.path.join(OUT, png))
+                else:
+                    page.screenshot(path=os.path.join(OUT, png), full_page=full)
                 print("wrote docs/images/" + png)
             browser.close()
     finally:

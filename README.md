@@ -13,7 +13,7 @@ self-contained HTML report, plus JSON and CSV files for scripting.
 
 ![Problems tab: every finding in one sortable table, most severe first, with severity, kind and theme filters](docs/images/report-problems.png)
 
-![Summary tab: key figures linking to the Problems tab, collection status and the rules that affect the most VMs](docs/images/report-summary.png)
+![Summary tab: key figures, findings by severity and by theme opening the Problems tab, then the cluster map of hosts and VMs](docs/images/report-summary.png)
 
 ![Findings tab: rules with findings first, one expanded with its rationale, fix and affected targets](docs/images/report-findings.png)
 
@@ -23,8 +23,12 @@ self-contained HTML report, plus JSON and CSV files for scripting.
 
 ![Hosts tab: one row per node, and the host side panel with each value's source and capture date](docs/images/report-host-panel.png)
 
+![Hosts tab views: capacity meters per host with their threshold ticks, and the event timeline of storage, link and kernel events](docs/images/report-capacity-timeline.png)
+
 More screenshots: [Hosts](docs/images/report-hosts.png), [Guest drivers](docs/images/report-drivers.png),
-[Cluster](docs/images/report-cluster.png), [Collection](docs/images/report-collection.png).
+[Cluster](docs/images/report-cluster.png), [Collection](docs/images/report-collection.png),
+[rules x hosts heatmap](docs/images/report-heatmap.png), and the dark theme:
+[Summary](docs/images/report-summary-dark.png), [Hosts](docs/images/report-hosts-dark.png).
 
 See [QUICKSTART.md](QUICKSTART.md) for a six-step walkthrough.
 
@@ -411,6 +415,27 @@ recommendation (mitigations are a security and performance trade-off), and `CLUS
 left out, not evaluable when no two hosts share a model). The skew rules pass on a single-node
 cluster and are not evaluable with fewer than two readable nodes.
 
+KSM (0.12.0) comes from the Harvester `Ksmtuned` object of each node
+(`ksmtuneds.node.harvesterhci.io`, cluster scoped, present in support bundles under
+`yamls/cluster/node.harvesterhci.io/v1beta1/ksmtuneds.yaml`): the run strategy (`stop`, `run`,
+`prune`), the mode, the ksmd phase and its page counters. The Hosts tab shows the state and the
+memory saved (`pages_sharing` x 4 KiB, in MiB), the host panel the counters.
+`HOST-KSM-OFF-OVERCOMMIT` (information) reports a host where ksmtuned is not running while the
+overcommit-config memory ratio is above 100 % or the guest memory of its running VMs exceeds its
+allocatable memory; it is context, not a recommendation to enable KSM blindly (ksmd costs CPU while
+it scans, and merged pages are a known side channel between guests of different tenants), and not
+evaluable without Ksmtuned data. **The live read needs a role update**: `get, list` on `ksmtuneds`
+in `node.harvesterhci.io` was added to the role of `access create` and to
+`examples/rbac-readonly.yaml`; after upgrading, re-run `access create` or re-apply the example. With
+the older role the kind answers `Forbidden` (listed in the Collection tab) and the rule is not
+evaluable; the rest of the audit is unchanged.
+
+The Hosts tab also draws an event timeline (0.12.0): storage path and iSCSI failures from the
+journal, link downs from the journal or the kernel log, kernel errors and OOM kills from the kernel
+log, and failed migrations (on the VM's current node), one row per host and one lane per kind. To
+keep `report.json` bounded, each host keeps at most the 500 most recent times per kind
+(`event_times`), in addition to the counts used by the rules.
+
 ## Events and PodDisruptionBudgets
 
 Since 0.9.0 the audit reads the Kubernetes Warning events (core `events`, listed live with the
@@ -575,6 +600,27 @@ target, and the rule's fix on expanding a row. The Summary severity figures open
 (`#tab=problems&sev=critical`). The Findings tab lists the rules with findings first and collapses
 the rules with nothing found behind "Show rules without findings (N)" (all are shown in print and
 without JavaScript). `findings.csv` uses the same order as the Problems tab.
+
+Visual views (0.12.0) sit next to the tables they summarise, each with a table equivalent below it
+("... as a table"); they are drawn when the report is written (SVG and HTML), so they are present
+without JavaScript and in print, and the script only adds tooltips and clicks:
+
+- Summary: findings by severity as a segmented bar and by theme as ranked bars (each opens the
+  Problems tab filtered), and a cluster map: one bar per host, one segment per running VM sized by
+  memory (or vCPU, with the switch above it) and coloured by its worst finding, a dashed mark at
+  the host capacity (allocatable memory; threads x the overcommit-config cpu ratio for vCPU) and a
+  label on a host above it. A click on a segment opens the VM panel; stopped VMs are listed under
+  the map.
+- Hosts: capacity meters per host (vCPU per thread, guest memory over allocatable, 15-minute load
+  per thread, Longhorn storage used), each with a tick at its threshold and the warning colour only
+  above it, and the event timeline.
+- Findings: a rules x hosts heatmap, VMs affected per rule and host (a host rule counts once); a
+  cell opens the Problems tab filtered on that rule and host (`#tab=problems&rule=R&on=HOST`, a
+  link that can be shared).
+
+Every rule id, column header, severity badge, stat tile, VM and host name has a tooltip (hover,
+keyboard focus or touch; Escape closes it). The report follows the system's light or dark setting;
+the button at the top right switches it and the browser remembers the choice. Print is always light.
 
 Each rule is evaluated against every VM (or once against the whole fleet) and lands in one of
 three states: **pass** (compliant, including when a VM is out of the rule's scope), **finding**
