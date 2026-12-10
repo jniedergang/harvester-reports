@@ -175,7 +175,11 @@ def test_live_reads_launcher_pods_by_label_and_strips_them():
         return json.dumps({"items": []})
     snap = load_live(guest=False, runner=runner)
     pod_calls = [c for c in calls if c[1] == "pods"]
-    assert pod_calls == [["get", "pods", "-l", "kubevirt.io=virt-launcher", "-A", "-o", "json"]]
+    # 0.13.0: a second list excludes the virt-launcher pods (system pods, trimmed and kept for the
+    # system namespaces only)
+    assert pod_calls == [["get", "pods", "-l", "kubevirt.io=virt-launcher", "-A", "-o", "json"],
+                         ["get", "pods", "-l", "kubevirt.io!=virt-launcher", "-A", "-o", "json"]]
+    assert snap.objects["SystemPod"] == []  # namespace ns is not a system namespace
     assert len(snap.objects["LauncherPod"]) == 1 and "secret" not in json.dumps(snap.objects["LauncherPod"])
     assert not [e for e in snap.errors if e.get("kind") == "LonghornVolume"]  # optional API absent
     assert "LonghornVolume" not in snap.collected and "LonghornSetting" in snap.collected

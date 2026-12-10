@@ -21,8 +21,10 @@ rules:
   resources: [virtualmachineinstances/guestosinfo]
   verbs: [get]
 - apiGroups: [""]
-  # pods: listed only with the label selector kubevirt.io=virt-launcher, and only their scheduling
-  # fields are kept (RBAC cannot restrict a list by label: see the README least-privilege note)
+  # pods: listed with the label selector kubevirt.io=virt-launcher (only their scheduling fields are
+  # kept) and, since 0.13.0, with kubevirt.io!=virt-launcher for the pods of the system namespaces
+  # (status, restarts, owner and node only); RBAC cannot restrict a list by label: see the README
+  # least-privilege note
   # events: only type=Warning ones are listed, reduced to reason, object, count, times and message
   resources: [nodes, persistentvolumeclaims, pods, events]
   verbs: [get, list]
@@ -47,6 +49,38 @@ rules:
 # 0.12.0: KSM state per node (Harvester ksmtuned), shown on the Hosts tab
 - apiGroups: ["node.harvesterhci.io"]
   resources: [ksmtuneds]
+  verbs: [get, list]
+# 0.13.0: upgrade readiness, Longhorn integrity and known issues; every object is trimmed at read
+# time to the fields the rules use (never a credential: a backup target keeps its URL scheme only)
+- apiGroups: [""]
+  resources: [resourcequotas]
+  verbs: [get, list]
+- apiGroups: ["harvesterhci.io"]
+  resources: [upgrades, networkfilesystems, addons, blockdevices]
+  verbs: [get, list]
+- apiGroups: ["upgrade.cattle.io"]
+  resources: [plans]
+  verbs: [get, list]
+- apiGroups: ["cluster.x-k8s.io"]
+  resources: [machines, clusters]
+  verbs: [get, list]
+- apiGroups: ["fleet.cattle.io"]
+  resources: [clusters, bundles]
+  verbs: [get, list]
+- apiGroups: ["apiextensions.k8s.io"]
+  resources: [customresourcedefinitions]
+  verbs: [get, list]
+- apiGroups: ["longhorn.io"]
+  resources: [engines, replicas, volumeattachments, backingimages, instancemanagers, orphans, backuptargets]
+  verbs: [get, list]
+- apiGroups: ["devices.harvesterhci.io"]
+  resources: [pcideviceclaims]
+  verbs: [get, list]
+- apiGroups: ["helm.cattle.io"]
+  resources: [helmcharts]
+  verbs: [get, list]
+- apiGroups: ["networking.k8s.io"]
+  resources: [ingressclasses]
   verbs: [get, list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

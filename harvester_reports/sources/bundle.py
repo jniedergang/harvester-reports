@@ -6,7 +6,8 @@ import zipfile
 
 from harvester_reports.config import YAML_REQUIRED
 from harvester_reports.errors import SourceError, make_error, read_error_reason
-from harvester_reports.snapshot import Snapshot, slim_event, slim_launcher_pod, slim_pdb
+from harvester_reports.snapshot import (SLIM_KINDS, Snapshot, is_system_namespace, slim_event, slim_items,
+                                       slim_launcher_pod, slim_pdb)
 
 # (file name in a bundle, api group directory) -> kind
 FILES = {
@@ -34,7 +35,38 @@ FILES = {
     ("poddisruptionbudgets.yaml", "policy"): "PodDisruptionBudget",
     # 0.12.0: KSM per node (cluster/node.harvesterhci.io/v1beta1/ksmtuneds.yaml)
     ("ksmtuneds.yaml", "node.harvesterhci.io"): "Ksmtuned",
+    # 0.13.0 (snapshot.SLIM_KINDS): the paths checked in real bundles, for example
+    # namespaced/harvester-system/harvesterhci.io/v1beta1/upgrades.yaml,
+    # namespaced/cattle-system/upgrade.cattle.io/v1/plans.yaml,
+    # namespaced/fleet-local/cluster.x-k8s.io/v1beta2/machines.yaml,
+    # cluster/apiextensions.k8s.io/v1/customresourcedefinitions.yaml. The group keeps apart the files
+    # of the same name in other groups (clusters.yaml of management.cattle.io, addons.yaml of
+    # k3s.cattle.io, volumeattachments.yaml of storage.k8s.io, machines.yaml of bmc.tinkerbell.org).
+    ("upgrades.yaml", "harvesterhci.io"): "HarvesterUpgrade",
+    ("plans.yaml", "upgrade.cattle.io"): "UpgradePlan",
+    ("machines.yaml", "cluster.x-k8s.io"): "CapiMachine",
+    ("clusters.yaml", "cluster.x-k8s.io"): "CapiCluster",
+    ("clusters.yaml", "fleet.cattle.io"): "FleetCluster",
+    ("bundles.yaml", "fleet.cattle.io"): "FleetBundle",
+    ("customresourcedefinitions.yaml", "apiextensions.k8s.io"): "CustomResourceDefinition",
+    ("engines.yaml", "longhorn.io"): "LonghornEngine",
+    ("replicas.yaml", "longhorn.io"): "LonghornReplica",
+    ("volumeattachments.yaml", "longhorn.io"): "LonghornVolumeAttachment",
+    ("backingimages.yaml", "longhorn.io"): "LonghornBackingImage",
+    ("instancemanagers.yaml", "longhorn.io"): "LonghornInstanceManager",
+    ("orphans.yaml", "longhorn.io"): "LonghornOrphan",
+    ("backuptargets.yaml", "longhorn.io"): "LonghornBackupTarget",
+    ("networkfilesystems.yaml", "harvesterhci.io"): "NetworkFilesystem",
+    ("addons.yaml", "harvesterhci.io"): "Addon",
+    ("pcideviceclaims.yaml", "devices.harvesterhci.io"): "PciDeviceClaim",
+    ("blockdevices.yaml", "harvesterhci.io"): "BlockDevice",
+    ("resourcequotas.yaml", "v1"): "ResourceQuota",
+    ("helmcharts.yaml", "helm.cattle.io"): "HelmChart",
+    ("ingressclasses.yaml", "networking.k8s.io"): "IngressClass",
 }
+# kinds read from a file of another kind: the pods of the system namespaces (pods.yaml, read for the
+# virt-launcher pods too); a bundle without any pods file has none of them
+DERIVED = {"SystemPod": ("pods.yaml", "v1")}
 FILE_NAMES = {name for name, _ in FILES}
 STAMP_RE = re.compile(r"(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)Z")
 # metadata.yaml at the root of a bundle (support bundle kit): bundlecreatedat: "2026-03-17T13:56:01Z"
@@ -48,8 +80,21 @@ PDB_ERROR_RE = re.compile(r"/apis/policy/v1(?:beta1)?/namespaces/([^/\s:]+)/podd
 # metadata.managedFields of a list item in block style: about half of the lines of a bundle file,
 # never used; removed before parsing to halve the YAML load time
 MANAGED_FIELDS_RE = re.compile(r"^    managedFields:\n(?:(?: {5,}|    - ).*\n|\n)*", re.M)
-POD_KEEP = {("metadata", "name"), ("metadata", "namespace"), ("metadata", "labels"),
-            ("spec", "nodeName"), ("spec", "nodeSelector"), ("spec", "affinity"), ("status", "phase")}
+POD_KEEP = {"metadata": ("name", "namespace", "labels"), "spec": ("nodeName", "nodeSelector", "affinity"),
+            "status": ("phase",)}
+# 0.13.0 kinds: the blocks of each list item kept before parsing (top key -> second-level keys, None
+# for the whole block), a superset of what the slimmer keeps; parsing only these is several times
+# faster on the large Longhorn files and makes the CRD file readable at all (its schemas hold YAML
+# tags the safe loader refuses)
+META_KEEP = ("name", "namespace", "labels", "annotations", "creationTimestamp")
+SLIM_KEEP_DEFAULT = {"metadata": META_KEEP, "spec": None, "status": None}
+SLIM_KEEP = {
+    "CustomResourceDefinition": {"metadata": ("name", "labels", "annotations")},
+    "FleetBundle": {"metadata": META_KEEP, "spec": ("helm",), "status": ("summary",)},
+    "SystemPod": {"metadata": ("name", "namespace", "labels", "ownerReferences"), "spec": ("nodeName",),
+                  "status": ("phase", "conditions", "containerStatuses")},
+    "HelmChart": {"metadata": META_KEEP}, "IngressClass": {"metadata": META_KEEP},
+}
 
 
 def _find_yamls(root: str):
@@ -76,21 +121,55 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 
 
-def _slim_item_text(lines):
-    """Keep only the POD_KEEP blocks of one list item written in block style (2-space indent)."""
+def _slim_item_text(lines, keep=None):
+    """Keep only the blocks of one list item written in block style (2-space indent) that keep names:
+    top key -> second-level keys (None: the whole block); POD_KEEP by default."""
+    keep = POD_KEEP if keep is None else keep
     kept, top, sub = [], None, None
     for line in lines:
         ind = _indent(line)
         if line.strip() and ind == 2:
             top, sub = line.strip().rstrip(":").split(":")[0], None
-            if top in ("metadata", "spec", "status"):
+            if top in keep:
                 kept.append(line[2:].split(":")[0] + ":")
             continue
         if line.strip() and ind == 4 and not line.lstrip().startswith("- "):
             sub = line.strip().split(":")[0]
-        if (top, sub) in POD_KEEP:
+        if top in keep and (keep[top] is None or sub in keep[top]):
             kept.append(line[2:])
     return "\n".join(kept)
+
+
+def _item_chunks(text):
+    """The list items of a bundle file in the usual block style (each as lines with the 2-space
+    indent of a list item), or None when the layout is another one."""
+    head, sep, body = text.partition("\nitems:\n")
+    if not sep or not body.startswith("- "):
+        return None
+    out = []
+    for chunk in ("\n" + body).split("\n- ")[1:]:
+        lines = chunk.split("\n")
+        end = next((i for i, l in enumerate(lines[1:], 1) if l and not l.startswith(" ")), len(lines))
+        out.append(["  " + lines[0]] + lines[1:end])
+    return out
+
+
+def _slim_kind_items(kind, text, yaml, loader):
+    """The objects of a 0.13.0 kind: only the SLIM_KEEP blocks of each item are parsed (one parse for
+    the whole file), then the slimmer applies; a file in another layout is parsed in full."""
+    chunks = _item_chunks(text)
+    if chunks is None:
+        return slim_items(kind, (yaml.load(MANAGED_FIELDS_RE.sub("", text), Loader=loader) or {}).get("items"))
+    keep = SLIM_KEEP.get(kind, SLIM_KEEP_DEFAULT)
+    parts = []
+    for item in chunks:
+        slim = _slim_item_text(item, keep)
+        if slim:
+            lines = slim.split("\n")
+            parts.append("\n".join(["- " + lines[0]] + ["  " + l for l in lines[1:]]))
+    if not parts:
+        return []
+    return slim_items(kind, (yaml.load("items:\n" + "\n".join(parts) + "\n", Loader=loader) or {}).get("items"))
 
 
 def _launcher_pods(text: str, yaml, loader):
@@ -115,6 +194,14 @@ def _launcher_pods(text: str, yaml, loader):
                 and (pod.get("status") or {}).get("phase") == "Running":
             pods.append(slim_launcher_pod(pod))
     return pods
+
+
+def _add_system_pods(snap, text, yaml, loader, relf):
+    try:
+        snap.add("SystemPod", _slim_kind_items("SystemPod", text, yaml, loader))
+    except yaml.YAMLError as exc:
+        snap.errors.append(make_error("bundle_file_unreadable", "cannot read %s: %s" % (relf, read_error_reason(exc)),
+                                      kind="SystemPod", target=relf))
 
 
 def _collected_at(path: str):
@@ -187,8 +274,14 @@ def _load_dir(root: str, groups=None, stamp_source=None, namespaces=None) -> Sna
             try:
                 with open(path, encoding="utf-8") as fh:
                     text = fh.read()
+                parts = os.path.relpath(path, yamls).split(os.sep)
+                ns = parts[1] if parts[0] == "namespaced" and len(parts) > 1 else ""
                 if kind == "LauncherPod":
                     items = _launcher_pods(text, yaml, loader)
+                    if is_system_namespace(ns):
+                        _add_system_pods(snap, text, yaml, loader, os.path.relpath(path, yamls).replace(os.sep, "/"))
+                elif kind in SLIM_KINDS:
+                    items = _slim_kind_items(kind, text, yaml, loader)
                 else:
                     items = (yaml.load(MANAGED_FIELDS_RE.sub("", text), Loader=loader) or {}).get("items") or []
             except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
@@ -208,7 +301,7 @@ def _load_dir(root: str, groups=None, stamp_source=None, namespaces=None) -> Sna
                     pdb_files.add(parts[1])
             snap.add(kind, items)
     # a bundle omits empty lists: a kind whose API group was collected but has no file has no object
-    for (_, group), kind in FILES.items():
+    for (_, group), kind in list(FILES.items()) + [(v, k) for k, v in DERIVED.items()]:
         if group in seen_groups and kind not in snap.collected and kind not in {e.get("kind") for e in snap.errors}:
             snap.collected.add(kind)
     if "PodDisruptionBudget" in snap.collected:

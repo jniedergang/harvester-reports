@@ -13,7 +13,22 @@ KINDS = (
     "Event", "PodDisruptionBudget",
     # 0.12.0: KSM per node (Harvester ksmtuned)
     "Ksmtuned",
+    # 0.13.0: upgrade, Rancher and Longhorn objects, all optional and trimmed at read time (SLIMMERS)
+    "HarvesterUpgrade", "UpgradePlan", "CapiMachine", "CapiCluster", "FleetCluster", "FleetBundle",
+    "CustomResourceDefinition", "LonghornEngine", "LonghornReplica", "LonghornVolumeAttachment",
+    "LonghornBackingImage", "LonghornInstanceManager", "LonghornOrphan", "LonghornBackupTarget",
+    "NetworkFilesystem", "Addon", "PciDeviceClaim", "BlockDevice", "ResourceQuota", "HelmChart", "IngressClass",
+    "SystemPod",
 )
+# 0.13.0 kinds: every object is reduced by its slimmer (below) as soon as it is read, live or from a
+# bundle, so that only the fields the rules use are ever held. Each slim object keeps the Kubernetes
+# shape (metadata / spec / status) with only the listed keys, so that a dotted path such as
+# "spec.enabled" means the same thing on the slim object as on the cluster.
+SLIM_KINDS = KINDS[KINDS.index("HarvesterUpgrade"):]
+# namespaces whose pods are read as SystemPod (exact names, or prefixes ending with "-")
+SYSTEM_NAMESPACES = ("harvester-system", "longhorn-system", "kube-system", "cattle-", "fleet-")
+MESSAGE_MAX = 300  # characters kept of a condition or status message
+LIST_MAX = 50  # entries kept of a list inside one object (conditions, non-ready resources...)
 EVENT_MESSAGE_MAX = 300  # characters of an event message kept
 
 # Only these fields of a virt-launcher pod are kept (never its containers, env or volumes).
@@ -70,6 +85,301 @@ def slim_pdb(pdb: dict) -> dict:
             "spec": {k: spec[k] for k in ("selector", "minAvailable", "maxUnavailable") if k in spec},
             "status": {k: status[k] for k in ("disruptionsAllowed", "expectedPods", "currentHealthy", "desiredHealthy")
                        if k in status}}
+
+
+def is_system_namespace(ns: str) -> bool:
+    return any(ns == p or (p.endswith("-") and ns.startswith(p)) for p in SYSTEM_NAMESPACES)
+
+
+def _d(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _l(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _s(value, limit: int = MESSAGE_MAX) -> str:
+    return "" if value is None else str(value)[:limit]
+
+
+def _meta(obj: dict, labels=(), annotations=(), annotation_prefixes=(), created: bool = False) -> dict:
+    meta = _d(obj.get("metadata"))
+    out = {"name": _s(meta.get("name")), "namespace": _s(meta.get("namespace"))}
+    lab, ann = _d(meta.get("labels")), _d(meta.get("annotations"))
+    if labels:
+        out["labels"] = {k: _s(lab[k]) for k in labels if k in lab}
+    if annotations or annotation_prefixes:
+        out["annotations"] = {str(k): _s(v) for k, v in ann.items()
+                              if k in annotations or any(str(k).startswith(p) for p in annotation_prefixes)}
+    if created:
+        out["creationTimestamp"] = _s(meta.get("creationTimestamp"))
+    return out
+
+
+def _conditions(conds) -> List[dict]:
+    return [{"type": _s(c.get("type")), "status": _s(c.get("status")), "reason": _s(c.get("reason")),
+             "message": _s(c.get("message")), "lastTransitionTime": _s(c.get("lastTransitionTime"))}
+            for c in _l(conds)[:LIST_MAX] if isinstance(c, dict)]
+
+
+def _pick(src: dict, keys) -> dict:
+    return {k: src[k] for k in keys if k in src}
+
+
+def slim_upgrade(o: dict) -> dict:
+    """upgrades.harvesterhci.io: labels latestUpgrade, upgradeState, upgradeCleanup; spec.version;
+    status conditions, per-node state, previous version."""
+    st = _d(o.get("status"))
+    nodes = {str(n): {"state": _s(_d(v).get("state")), "reason": _s(_d(v).get("reason")),
+                      "message": _s(_d(v).get("message"))} for n, v in list(_d(st.get("nodeStatuses")).items())[:500]}
+    return {"metadata": _meta(o, labels=("harvesterhci.io/latestUpgrade", "harvesterhci.io/upgradeState",
+                                         "harvesterhci.io/upgradeCleanup"), created=True),
+            "spec": {"version": _s(_d(o.get("spec")).get("version"))},
+            "status": {"conditions": _conditions(st.get("conditions")), "nodeStatuses": nodes,
+                       "previousVersion": _s(st.get("previousVersion"))}}
+
+
+def slim_plan(o: dict) -> dict:
+    """plans.upgrade.cattle.io: spec.version or upgrade image, conditions, nodes applying, latest version and hash."""
+    spec, st = _d(o.get("spec")), _d(o.get("status"))
+    return {"metadata": _meta(o),
+            "spec": {"version": _s(spec.get("version")), "image": _s(_d(spec.get("upgrade")).get("image"))},
+            "status": {"conditions": _conditions(st.get("conditions")),
+                       "applying": [_s(x) for x in _l(st.get("applying"))[:500]],
+                       "latestVersion": _s(st.get("latestVersion")), "latestHash": _s(st.get("latestHash"))}}
+
+
+def slim_machine(o: dict) -> dict:
+    """machines.cluster.x-k8s.io: nodeRef name, phase, conditions (v1beta2, else the deprecated v1beta1 ones)."""
+    st = _d(o.get("status"))
+    conds = st.get("conditions") or _d(_d(st.get("deprecated")).get("v1beta1")).get("conditions")
+    return {"metadata": _meta(o),
+            "status": {"nodeRef": {"name": _s(_d(st.get("nodeRef")).get("name"))}, "phase": _s(st.get("phase")),
+                       "conditions": _conditions(conds)}}
+
+
+def slim_cluster(o: dict) -> dict:
+    """clusters.cluster.x-k8s.io and clusters.fleet.cattle.io: spec.paused and the conditions."""
+    st = _d(o.get("status"))
+    return {"metadata": _meta(o), "spec": {"paused": _d(o.get("spec")).get("paused") is True},
+            "status": {"conditions": _conditions(st.get("conditions"))}}
+
+
+BUNDLE_SUMMARY_KEYS = ("desiredReady", "ready", "notReady", "modified", "waitApplied", "errApplied", "outOfSync",
+                       "pending", "unknown")
+
+
+def slim_fleet_bundle(o: dict) -> dict:
+    """bundles.fleet.cattle.io: status.summary counters and non-ready resources; whether spec.helm is set."""
+    summary = _d(_d(o.get("status")).get("summary"))
+    out = {k: summary[k] for k in BUNDLE_SUMMARY_KEYS if isinstance(summary.get(k), int)}
+    out["nonReadyResources"] = [{"name": _s(r.get("name")), "bundleState": _s(r.get("bundleState"))}
+                                for r in _l(summary.get("nonReadyResources"))[:LIST_MAX] if isinstance(r, dict)]
+    return {"metadata": _meta(o), "spec": {"helm": bool(_d(o.get("spec")).get("helm"))},
+            "status": {"summary": out}}
+
+
+def slim_crd(o: dict) -> dict:
+    """customresourcedefinitions: the name and the Helm ownership label and annotation only."""
+    return {"metadata": _meta(o, labels=("app.kubernetes.io/managed-by",),
+                              annotations=("meta.helm.sh/release-name",))}
+
+
+def slim_engine(o: dict) -> dict:
+    """engines.longhorn.io: volume, node, active, size, state, expansion error, replica modes, rebuild
+    status and the replica names of spec.replicaAddressMap (keys only, the addresses are dropped)."""
+    spec, st = _d(o.get("spec")), _d(o.get("status"))
+    rebuild = {str(k): {"state": _s(_d(v).get("state")), "isRebuilding": _d(v).get("isRebuilding") is True,
+                        "progress": _d(v).get("progress") if isinstance(_d(v).get("progress"), int) else None,
+                        "error": _s(_d(v).get("error"))} for k, v in list(_d(st.get("rebuildStatus")).items())[:LIST_MAX]}
+    return {"metadata": _meta(o),
+            "spec": {"volumeName": _s(spec.get("volumeName")), "nodeID": _s(spec.get("nodeID")),
+                     "active": spec.get("active") is True, "volumeSize": _s(spec.get("volumeSize")),
+                     "replicaAddressMap": sorted(str(k) for k in _d(spec.get("replicaAddressMap")))[:LIST_MAX]},
+            "status": {"currentState": _s(st.get("currentState")), "currentSize": _s(st.get("currentSize")),
+                       "lastExpansionError": _s(st.get("lastExpansionError")),
+                       "lastExpansionFailedAt": _s(st.get("lastExpansionFailedAt")),
+                       "replicaModeMap": {str(k): _s(v) for k, v in list(_d(st.get("replicaModeMap")).items())[:LIST_MAX]},
+                       "rebuildStatus": rebuild}}
+
+
+def slim_replica(o: dict) -> dict:
+    """replicas.longhorn.io: volume, node, disk, failedAt and state."""
+    spec, st = _d(o.get("spec")), _d(o.get("status"))
+    return {"metadata": _meta(o),
+            "spec": {k: _s(spec.get(k)) for k in ("volumeName", "nodeID", "diskID", "failedAt")},
+            "status": {"currentState": _s(st.get("currentState"))}}
+
+
+def slim_volume_attachment(o: dict) -> dict:
+    """volumeattachments.longhorn.io: the tickets (id, type, node) and whether each is satisfied."""
+    spec, st = _d(o.get("spec")), _d(o.get("status"))
+    tickets = {str(k): {"id": _s(_d(v).get("id")), "type": _s(_d(v).get("type")), "nodeID": _s(_d(v).get("nodeID"))}
+               for k, v in list(_d(spec.get("attachmentTickets")).items())[:LIST_MAX]}
+    statuses = {str(k): {"satisfied": _d(v).get("satisfied") is True,
+                         "conditions": _conditions(_d(v).get("conditions"))}
+                for k, v in list(_d(st.get("attachmentTicketStatuses")).items())[:LIST_MAX]}
+    return {"metadata": _meta(o), "spec": {"attachmentTickets": tickets},
+            "status": {"attachmentTicketStatuses": statuses}}
+
+
+def slim_backing_image(o: dict) -> dict:
+    """backingimages.longhorn.io: the disks it should be on (keys only) and each copy's state and message."""
+    spec, st = _d(o.get("spec")), _d(o.get("status"))
+    return {"metadata": _meta(o),
+            "spec": {"diskFileSpecMap": sorted(str(k) for k in _d(spec.get("diskFileSpecMap")))[:LIST_MAX]},
+            "status": {"diskFileStatusMap": {str(k): {"state": _s(_d(v).get("state")),
+                                                      "message": _s(_d(v).get("message"))}
+                                             for k, v in list(_d(st.get("diskFileStatusMap")).items())[:LIST_MAX]}}}
+
+
+def _count(value) -> int:
+    return len(value) if isinstance(value, (dict, list)) else 0
+
+
+def slim_instance_manager(o: dict) -> dict:
+    """instancemanagers.longhorn.io: node, type, state and how many engine and replica instances it runs."""
+    spec, st = _d(o.get("spec")), _d(o.get("status"))
+    return {"metadata": _meta(o), "spec": {"nodeID": _s(spec.get("nodeID")), "type": _s(spec.get("type"))},
+            "status": {"currentState": _s(st.get("currentState")),
+                       "instanceEngines": _count(st.get("instanceEngines")),
+                       "instanceReplicas": _count(st.get("instanceReplicas")),
+                       "instances": _count(st.get("instances"))}}
+
+
+def slim_orphan(o: dict) -> dict:
+    """orphans.longhorn.io: orphan type and node."""
+    spec = _d(o.get("spec"))
+    return {"metadata": _meta(o), "spec": {"orphanType": _s(spec.get("orphanType")), "nodeID": _s(spec.get("nodeID"))}}
+
+
+def url_scheme(url) -> str:
+    """The scheme of a URL ("s3", "nfs"...), "" when none: never the rest (host, bucket, credentials)."""
+    text = str(url or "").strip()
+    head, sep, _ = text.partition("://")
+    return head.lower()[:16] if sep and head.isalnum() else ""
+
+
+def slim_backup_target(o: dict) -> dict:
+    """backuptargets.longhorn.io: the URL scheme only (never the URL), availability, conditions, last sync."""
+    spec, st = _d(o.get("spec")), _d(o.get("status"))
+    return {"metadata": _meta(o), "spec": {"backupTargetScheme": url_scheme(spec.get("backupTargetURL")),
+                                           "backupTargetSet": bool(str(spec.get("backupTargetURL") or "").strip())},
+            "status": {"available": st.get("available") is True, "conditions": _conditions(st.get("conditions")),
+                       "lastSyncedAt": _s(st.get("lastSyncedAt"))}}
+
+
+def slim_network_filesystem(o: dict) -> dict:
+    """networkfilesystems.harvesterhci.io: desired and current state, whether an endpoint is set
+    (upstream spells the preferred nodes key perferredNodes)."""
+    spec, st = _d(o.get("spec")), _d(o.get("status"))
+    return {"metadata": _meta(o),
+            "spec": {"desiredState": _s(spec.get("desiredState")),
+                     "perferredNodes": [_s(x) for x in _l(spec.get("perferredNodes"))[:LIST_MAX]]},
+            "status": {"state": _s(st.get("state")), "endpointSet": bool(str(st.get("endpoint") or "").strip())}}
+
+
+def slim_addon(o: dict) -> dict:
+    """addons.harvesterhci.io: enabled, version, chart and status."""
+    spec, st = _d(o.get("spec")), _d(o.get("status"))
+    return {"metadata": _meta(o),
+            "spec": {"enabled": spec.get("enabled") is True, "version": _s(spec.get("version")),
+                     "chart": _s(spec.get("chart"))},
+            "status": {"status": _s(st.get("status"))}}
+
+
+def slim_pci_claim(o: dict) -> dict:
+    """pcideviceclaims.devices.harvesterhci.io: user, node and whether passthrough is enabled."""
+    spec, st = _d(o.get("spec")), _d(o.get("status"))
+    return {"metadata": _meta(o), "spec": {"userName": _s(spec.get("userName")), "nodeName": _s(spec.get("nodeName"))},
+            "status": {"passthroughEnabled": st.get("passthroughEnabled") is True}}
+
+
+def slim_block_device(o: dict) -> dict:
+    """blockdevices.harvesterhci.io: node, drive type, device path and whether it is provisioned."""
+    spec, st = _d(o.get("spec")), _d(o.get("status"))
+    dev = _d(st.get("deviceStatus"))
+    provision = spec.get("provision")
+    if not isinstance(provision, bool):
+        provision = _d(spec.get("fileSystem")).get("provisioned") is True
+    return {"metadata": _meta(o), "spec": {"nodeName": _s(spec.get("nodeName")), "provisioned": provision},
+            "status": {"deviceStatus": {"devPath": _s(dev.get("devPath")),
+                                        "details": {"driveType": _s(_d(dev.get("details")).get("driveType"))}},
+                       "provisionPhase": _s(st.get("provisionPhase"))}}
+
+
+QUOTA_KEYS = ("limits.cpu", "limits.memory", "requests.cpu", "requests.memory", "cpu", "memory")
+
+
+def slim_resource_quota(o: dict) -> dict:
+    """resourcequotas: hard and used cpu and memory (limits and requests), harvesterhci.io/migrating* annotations."""
+    spec, st = _d(o.get("spec")), _d(o.get("status"))
+    return {"metadata": _meta(o, annotation_prefixes=("harvesterhci.io/migrating",)),
+            "spec": {"hard": {k: _s(v) for k, v in _pick(_d(spec.get("hard")), QUOTA_KEYS).items()}},
+            "status": {"used": {k: _s(v) for k, v in _pick(_d(st.get("used")), QUOTA_KEYS).items()}}}
+
+
+def slim_name(o: dict) -> dict:
+    """helmcharts.helm.cattle.io (kube-system) and ingressclasses: the name only."""
+    return {"metadata": _meta(o)}
+
+
+SYSTEM_POD_LABELS = ("app", "longhorn.io/component", "kubevirt.io")
+
+
+def slim_system_pod(o: dict) -> dict:
+    """A pod of a system namespace: node, phase, Ready condition, per container restarts and last
+    termination, owner, and the labels app, longhorn.io/component and kubevirt.io."""
+    meta, spec, st = _d(o.get("metadata")), _d(o.get("spec")), _d(o.get("status"))
+    ready = next((c for c in _l(st.get("conditions")) if isinstance(c, dict) and c.get("type") == "Ready"), None)
+    containers = []
+    for c in _l(st.get("containerStatuses"))[:LIST_MAX]:
+        if not isinstance(c, dict):
+            continue
+        term = _d(_d(c.get("lastState")).get("terminated"))
+        containers.append({"name": _s(c.get("name")), "ready": c.get("ready") is True,
+                           "restartCount": c.get("restartCount") if isinstance(c.get("restartCount"), int) else 0,
+                           "lastState": {"terminated": {"reason": _s(term.get("reason")),
+                                                        "finishedAt": _s(term.get("finishedAt"))}} if term else {}})
+    owner = next((r for r in _l(meta.get("ownerReferences")) if isinstance(r, dict)), {})
+    out = _meta(o, labels=SYSTEM_POD_LABELS)
+    out["ownerReferences"] = [{"kind": _s(owner.get("kind")), "name": _s(owner.get("name"))}] if owner else []
+    return {"metadata": out, "spec": {"nodeName": _s(spec.get("nodeName"))},
+            "status": {"phase": _s(st.get("phase")),
+                       "ready": None if ready is None else {"status": _s(ready.get("status")),
+                                                            "reason": _s(ready.get("reason"))},
+                       "containerStatuses": containers}}
+
+
+SLIMMERS = {
+    "HarvesterUpgrade": slim_upgrade, "UpgradePlan": slim_plan, "CapiMachine": slim_machine,
+    "CapiCluster": slim_cluster, "FleetCluster": slim_cluster, "FleetBundle": slim_fleet_bundle,
+    "CustomResourceDefinition": slim_crd, "LonghornEngine": slim_engine, "LonghornReplica": slim_replica,
+    "LonghornVolumeAttachment": slim_volume_attachment, "LonghornBackingImage": slim_backing_image,
+    "LonghornInstanceManager": slim_instance_manager, "LonghornOrphan": slim_orphan,
+    "LonghornBackupTarget": slim_backup_target, "NetworkFilesystem": slim_network_filesystem, "Addon": slim_addon,
+    "PciDeviceClaim": slim_pci_claim, "BlockDevice": slim_block_device, "ResourceQuota": slim_resource_quota,
+    "HelmChart": slim_name, "IngressClass": slim_name, "SystemPod": slim_system_pod,
+}
+
+
+def keep_item(kind: str, obj: dict) -> bool:
+    """Objects of a listed kind that are kept at all: system pods of the system namespaces only (never
+    a virt-launcher pod), Helm charts of kube-system only."""
+    ns = str(_d(obj.get("metadata")).get("namespace") or "")
+    if kind == "SystemPod":
+        labels = _d(_d(obj.get("metadata")).get("labels"))
+        return is_system_namespace(ns) and labels.get("kubevirt.io") != "virt-launcher"
+    if kind == "HelmChart":
+        return ns == "kube-system"
+    return True
+
+
+def slim_items(kind: str, items) -> List[dict]:
+    """The kept objects of a 0.13.0 kind, each reduced by its slimmer; an object that is not a mapping is dropped."""
+    fn = SLIMMERS[kind]
+    return [fn(o) for o in items or [] if isinstance(o, dict) and keep_item(kind, o)]
 
 
 @dataclass

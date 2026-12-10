@@ -6,7 +6,7 @@ from decimal import ROUND_CEILING, Decimal, DecimalException
 from typing import Dict, List, Optional, Set, Tuple
 
 from harvester_reports.errors import make_error
-from harvester_reports.snapshot import Snapshot
+from harvester_reports.snapshot import SLIM_KINDS, Snapshot
 
 UNITS = {
     "Ki": 1 / 1024 ** 2, "Mi": 1 / 1024, "Gi": 1, "Ti": 1024, "Pi": 1024 ** 2, "Ei": 1024 ** 3,
@@ -365,6 +365,27 @@ class ClusterFacts:
     # dropped: aggregated entries left out by the cap. None when the events were not read.
     warning_events_total: Optional[int] = None
     warning_events_dropped: Optional[int] = None
+    # 0.13.0 kinds (snapshot.SLIM_KINDS) read, even when empty, and their number of objects. The slim
+    # objects themselves are held for the rules during an audit (kind_items) and are not serialised:
+    # report.json keeps only these counts.
+    kinds_count: Dict[str, int] = field(default_factory=dict)
+
+    # --- 0.13.0 accessors for the rules ---------------------------------------------------------
+    # Every 0.13.0 kind is a list of slim dicts in the Kubernetes shape (metadata / spec / status,
+    # only the keys of snapshot.slim_<kind>). A rule must treat None (kind not read: API absent,
+    # Forbidden, or a report read back from JSON) as "not evaluable", never as "no object".
+
+    def set_kind(self, kind: str, items: List[dict]) -> None:
+        """Record the slim objects of a kind as read (tests and the model)."""
+        self.__dict__.setdefault("_kinds", {})[kind] = list(items)
+        self.kinds_count[kind] = len(items)
+
+    def kind_items(self, kind: str) -> Optional[List[dict]]:
+        """The slim objects of a 0.13.0 kind, [] when read with none, None when not read."""
+        return self.__dict__.get("_kinds", {}).get(kind)
+
+    def kind_collected(self, kind: str) -> bool:
+        return kind in self.__dict__.get("_kinds", {})
 
     def all_warning_events(self) -> Optional[List[dict]]:
         """The Warning events the rules read: every event as collected (one dict per event, not
@@ -631,6 +652,9 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
                               "vlan_config": str(st.get("vlanConfig") or ""),
                               "ready": None if ready is None else ready.get("status") == "True"})
     c.cluster_networks = sorted(cn["metadata"]["name"] for cn in snap.objects.get("ClusterNetwork", []))
+    for kind in SLIM_KINDS:
+        if kind in snap.collected or kind in snap.objects:
+            c.set_kind(kind, snap.objects.get(kind, []))
     if "Event" in snap.collected:
         raw = [_event(e) for e in snap.objects.get("Event", [])]
         raw.sort(key=lambda x: (x["last"], x["count"]), reverse=True)

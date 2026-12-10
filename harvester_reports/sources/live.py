@@ -10,7 +10,7 @@ from typing import Callable, List, Optional
 
 from harvester_reports.drivers import parse_guest_devices
 from harvester_reports.errors import ConfigError, SourceError, make_error
-from harvester_reports.snapshot import Snapshot, slim_event, slim_launcher_pod, slim_pdb
+from harvester_reports.snapshot import SLIM_KINDS, Snapshot, slim_event, slim_items, slim_launcher_pod, slim_pdb
 
 # kind -> kubectl resource name
 RESOURCES = {
@@ -38,13 +38,40 @@ RESOURCES = {
     "PodDisruptionBudget": "poddisruptionbudgets.policy",
     # 0.12.0: KSM per node
     "Ksmtuned": "ksmtuneds.node.harvesterhci.io",
+    # 0.13.0: upgrade, Rancher, Longhorn and Harvester objects for the upgrade and integrity rules;
+    # every one is optional and trimmed at read time (snapshot.SLIMMERS)
+    "HarvesterUpgrade": "upgrades.harvesterhci.io",
+    "UpgradePlan": "plans.upgrade.cattle.io",
+    "CapiMachine": "machines.cluster.x-k8s.io",
+    "CapiCluster": "clusters.cluster.x-k8s.io",
+    "FleetCluster": "clusters.fleet.cattle.io",
+    "FleetBundle": "bundles.fleet.cattle.io",
+    "CustomResourceDefinition": "customresourcedefinitions.apiextensions.k8s.io",
+    "LonghornEngine": "engines.longhorn.io",
+    "LonghornReplica": "replicas.longhorn.io",
+    "LonghornVolumeAttachment": "volumeattachments.longhorn.io",
+    "LonghornBackingImage": "backingimages.longhorn.io",
+    "LonghornInstanceManager": "instancemanagers.longhorn.io",
+    "LonghornOrphan": "orphans.longhorn.io",
+    "LonghornBackupTarget": "backuptargets.longhorn.io",
+    "NetworkFilesystem": "networkfilesystems.harvesterhci.io",
+    "Addon": "addons.harvesterhci.io",
+    "PciDeviceClaim": "pcideviceclaims.devices.harvesterhci.io",
+    "BlockDevice": "blockdevices.harvesterhci.io",
+    "ResourceQuota": "resourcequotas",
+    "HelmChart": "helmcharts.helm.cattle.io",
+    "IngressClass": "ingressclasses.networking.k8s.io",
+    "SystemPod": "pods",
 }
 # kind -> field selector: only Warning events are listed
 FIELD_SELECTORS = {"Event": "type=Warning"}
 # kind -> label selector: only virt-launcher pods are listed, and only their scheduling fields kept
-SELECTORS = {"LauncherPod": "kubevirt.io=virt-launcher"}
+# 0.13.0: system pods are every pod but the virt-launcher ones, kept for the system namespaces only
+SELECTORS = {"LauncherPod": "kubevirt.io=virt-launcher", "SystemPod": "kubevirt.io!=virt-launcher"}
+# kind -> the one namespace listed (instead of all namespaces)
+NAMESPACED = {"HelmChart": "kube-system"}
 # kinds whose API may not exist on a cluster (Longhorn not installed, older Harvester): absence is not an error
-OPTIONAL = ("LonghornVolume", "LonghornSetting", "LonghornNode", "VlanStatus", "Ksmtuned")
+OPTIONAL = ("LonghornVolume", "LonghornSetting", "LonghornNode", "VlanStatus", "Ksmtuned") + tuple(SLIM_KINDS)
 NO_RESOURCE = "the server doesn't have a resource type"
 GUEST_PATH = "/apis/subresources.kubevirt.io/v1/namespaces/%s/virtualmachineinstances/%s/%s"
 KUBECTL_NOT_FOUND = "kubectl not found in PATH: install kubectl or use --bundle"
@@ -144,6 +171,8 @@ def _read(runner: Callable[[List[str]], str], guest: bool) -> Snapshot:
                     collected_at=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     for kind, resource in RESOURCES.items():
         args = ["get", resource, "-A", "-o", "json"]
+        if kind in NAMESPACED:
+            args[2:3] = ["-n", NAMESPACED[kind]]
         if kind in SELECTORS:
             args[2:2] = ["-l", SELECTORS[kind]]
         if kind in FIELD_SELECTORS:
@@ -161,6 +190,8 @@ def _read(runner: Callable[[List[str]], str], guest: bool) -> Snapshot:
             items = [slim_event(e) for e in items if e.get("type") == "Warning"]
         elif kind == "PodDisruptionBudget":
             items = [slim_pdb(p) for p in items]
+        elif kind in SLIM_KINDS:
+            items = slim_items(kind, items)
         snap.add(kind, items)
     if not snap.objects:
         first = snap.errors[0]
