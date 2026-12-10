@@ -123,29 +123,40 @@ def _conditions(conds) -> List[dict]:
             for c in _l(conds)[:LIST_MAX] if isinstance(c, dict)]
 
 
+def _conditions_updated(conds) -> List[dict]:
+    """_conditions plus lastUpdateTime: wrangler-managed objects (Harvester upgrades, upgrade plans) set
+    only that time on their conditions."""
+    out = _conditions(conds)
+    raw = [c for c in _l(conds)[:LIST_MAX] if isinstance(c, dict)]
+    for slim, c in zip(out, raw):
+        slim["lastUpdateTime"] = _s(c.get("lastUpdateTime"))
+    return out
+
+
 def _pick(src: dict, keys) -> dict:
     return {k: src[k] for k in keys if k in src}
 
 
 def slim_upgrade(o: dict) -> dict:
     """upgrades.harvesterhci.io: labels latestUpgrade, upgradeState, upgradeCleanup; spec.version;
-    status conditions, per-node state, previous version."""
+    status conditions (with lastUpdateTime), per-node state, previous version."""
     st = _d(o.get("status"))
     nodes = {str(n): {"state": _s(_d(v).get("state")), "reason": _s(_d(v).get("reason")),
                       "message": _s(_d(v).get("message"))} for n, v in list(_d(st.get("nodeStatuses")).items())[:500]}
     return {"metadata": _meta(o, labels=("harvesterhci.io/latestUpgrade", "harvesterhci.io/upgradeState",
                                          "harvesterhci.io/upgradeCleanup"), created=True),
             "spec": {"version": _s(_d(o.get("spec")).get("version"))},
-            "status": {"conditions": _conditions(st.get("conditions")), "nodeStatuses": nodes,
+            "status": {"conditions": _conditions_updated(st.get("conditions")), "nodeStatuses": nodes,
                        "previousVersion": _s(st.get("previousVersion"))}}
 
 
 def slim_plan(o: dict) -> dict:
-    """plans.upgrade.cattle.io: spec.version or upgrade image, conditions, nodes applying, latest version and hash."""
+    """plans.upgrade.cattle.io: the Harvester upgrade labels, spec.version or upgrade image, conditions (with
+    lastUpdateTime), nodes applying, latest version and hash."""
     spec, st = _d(o.get("spec")), _d(o.get("status"))
-    return {"metadata": _meta(o),
+    return {"metadata": _meta(o, labels=("harvesterhci.io/upgrade", "harvesterhci.io/upgradeComponent")),
             "spec": {"version": _s(spec.get("version")), "image": _s(_d(spec.get("upgrade")).get("image"))},
-            "status": {"conditions": _conditions(st.get("conditions")),
+            "status": {"conditions": _conditions_updated(st.get("conditions")),
                        "applying": [_s(x) for x in _l(st.get("applying"))[:500]],
                        "latestVersion": _s(st.get("latestVersion")), "latestHash": _s(st.get("latestHash"))}}
 
