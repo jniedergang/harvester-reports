@@ -7,7 +7,7 @@ follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI o
 (removed or renamed CSV columns or JSON keys); MINOR for new rules, options, CSV columns appended at
 the end and new JSON keys; PATCH for fixes.
 
-## [0.13.0] - unreleased
+## [0.13.0] - 2026-12-10
 
 **Upgrading: re-apply the read-only role** (`kubectl apply -f examples/rbac-readonly.yaml`, or
 `harvester-reports access create` again). It gains `get, list` on `upgrades.harvesterhci.io`,
