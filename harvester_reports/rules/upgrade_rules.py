@@ -337,7 +337,6 @@ def _expansion_error(vms, cluster, cfg):
     for vol in sorted(by_volume):
         bad = [e for e in by_volume[vol] if _txt(e["status"].get("lastExpansionError")).strip()]
         if not bad:
-            c["pass"] += 1
             continue
         e = max(bad, key=lambda x: _txt(x["status"].get("lastExpansionFailedAt")))
         want, have = _int(e["spec"].get("volumeSize")), _int(e["status"].get("currentSize"))
@@ -350,6 +349,8 @@ def _expansion_error(vms, cluster, cfg):
         c["finding"] += 1
         findings.append(Finding("LONGHORN-EXPANSION-ERROR", "critical" if shrink or running else "warning",
                                 "volume/" + vol, detail))
+    if not findings:
+        c["pass"] = 1  # one cluster-level pass, like the other cluster rules
     return findings, c
 
 
@@ -483,7 +484,8 @@ def _ingress_leftover(vms, cluster, cfg):
                    + ["IngressClass nginx"] * ("nginx" in class_names))
     traefik = "rke2-traefik" in chart_names or "traefik" in class_names
     if not nginx or not traefik:
-        return [], counts(p=1)
+        # with one side not read, the leftover could be on that side
+        return [], counts(n=1) if charts is None or classes is None else counts(p=1)
     running = upgrade_in_progress(cluster)
     return [Finding("INGRESS-NGINX-LEFTOVER", "warning" if running else "critical", "ingress/rke2-ingress-nginx",
                     "Harvester %s runs Traefik but %s is still present: both controllers bind ports 80 and 443%s"
@@ -584,13 +586,17 @@ UPGRADE_RULES = [
     Rule("SYSTEM-PODS-UNHEALTHY", "System pods not Ready", "warning", "cluster",
          "Pods of the system namespaces whose Ready condition is False for a reason other than PodCompleted, "
          "the predicate of the official Pod-Status pre-check. One finding per namespace; critical when a "
-         "core component is among them (Longhorn instance manager or manager, Harvester, KubeVirt virt-*).",
+         "core component is among them (Longhorn instance manager or manager, Harvester, KubeVirt virt-*). "
+         "Like the pre-check, it has no age gate (a pod rolling out at capture time counts) and does not see a "
+         "pod with no Ready condition at all (Pending, unschedulable): look at those by hand.",
          "Find why each pod is not Ready (events, logs, restarts) and fix it before the upgrade.",
          False, [PRECHECK], check_fleet=_system_pods, upgrade_blocker=True),
     Rule("INGRESS-NGINX-LEFTOVER", "ingress-nginx left next to Traefik", "critical", "cluster",
          "From Harvester 1.9.0 the RKE2 ingress controller is Traefik. An rke2-ingress-nginx chart or nginx "
          "ingress class still present next to Traefik means the switch did not finish: both controllers "
-         "want ports 80 and 443 and the UI can become unreachable. A warning while an upgrade is in progress.",
+         "want ports 80 and 443 and the UI can become unreachable. A warning while an upgrade is in progress. "
+         "Not evaluable when one of the HelmChart or IngressClass lists was not read and the other shows no "
+         "leftover.",
          "Finish the removal of rke2-ingress-nginx (its HelmChart, DaemonSet and ingress class) as the "
          "upgrade would.",
          False, [GH + "issues/10067", GH + "pull/10074", GH + "issues/12363"],

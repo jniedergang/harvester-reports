@@ -360,6 +360,9 @@ def test_empty_or_null_error_passes_and_not_read_is_na():
         == ([], {"pass": 1, "finding": 0, "na": 0})
     assert run("LONGHORN-EXPANSION-ERROR", facts())[1]["na"] == 1
     assert run("LONGHORN-EXPANSION-ERROR", facts(LonghornEngine=[]))[1]["pass"] == 1  # no volume at all
+    # one cluster-level pass, like the other cluster rules, however many volumes
+    many = [obj("LonghornEngine", spec=dict(obj("LonghornEngine")["spec"], volumeName="v%d" % i)) for i in range(5)]
+    assert run("LONGHORN-EXPANSION-ERROR", facts(LonghornEngine=many))[1] == {"pass": 1, "finding": 0, "na": 0}
 
 
 # --- CRD-ORPHANED-KNOWN ------------------------------------------------------------------------
@@ -482,8 +485,11 @@ def test_nginx_before_19_or_alone_passes_and_unknown_is_na():
     both = dict(HelmChart=[_chart("rke2-ingress-nginx"), _chart("rke2-traefik")], IngressClass=[_class("nginx")])
     assert run("INGRESS-NGINX-LEFTOVER", facts("v1.8.2", **both))[1]["pass"] == 1
     # an upgrade-toolkit upgrade keeps nginx without Traefik (issue 12363): not a leftover
-    assert run("INGRESS-NGINX-LEFTOVER", facts("v1.9.1", IngressClass=[_class("nginx")]))[1]["pass"] == 1
-    assert run("INGRESS-NGINX-LEFTOVER", facts("v1.9.1", HelmChart=[_chart("rke2-traefik")]))[1]["pass"] == 1
+    assert run("INGRESS-NGINX-LEFTOVER", facts("v1.9.1", IngressClass=[_class("nginx")], HelmChart=[]))[1]["pass"] == 1
+    assert run("INGRESS-NGINX-LEFTOVER", facts("v1.9.1", HelmChart=[_chart("rke2-traefik")], IngressClass=[]))[1]["pass"] == 1
+    # one side not read and the other shows no leftover: the unread side could hold it, not a pass
+    assert run("INGRESS-NGINX-LEFTOVER", facts("v1.9.1", IngressClass=[_class("nginx")]))[1]["na"] == 1
+    assert run("INGRESS-NGINX-LEFTOVER", facts("v1.9.1", HelmChart=[_chart("rke2-traefik")]))[1]["na"] == 1
     assert run("INGRESS-NGINX-LEFTOVER", facts("v1.9-head", **both))[1]["na"] == 1
     assert run("INGRESS-NGINX-LEFTOVER", facts("v1.9.1"))[1]["na"] == 1
 
