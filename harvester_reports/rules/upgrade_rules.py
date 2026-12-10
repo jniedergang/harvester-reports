@@ -33,9 +33,11 @@ def _names(items, limit=DETAIL_ITEMS) -> str:
     return head + (" and %d more" % (len(items) - limit) if len(items) > limit else "")
 
 
-def _age(delta) -> str:
+def _age(delta, floor=False) -> str:
+    """Hours below two days, else days; rounded, or rounded down for a lower bound ("at least")."""
     hours = delta.total_seconds() / 3600
-    return "%.0f hours" % hours if hours < 48 else "%.0f days" % (hours / 24)
+    value, unit = (hours, "hours") if hours < 48 else (hours / 24, "days")
+    return "%d %s" % (int(value), unit) if floor else "%.0f %s" % (value, unit)
 
 
 def _cond_times(obj):
@@ -151,7 +153,7 @@ def _upgrade_stalled(vms, cluster, cfg):
     if paused:
         changed = parse_time(u["metadata"].get("pauseMapChanged"))
         age = "paused for at least %s (node pause map last changed %s)" % (
-            _age(ref - changed), changed.strftime("%Y-%m-%d %H:%M")) if changed else "pause age unknown"
+            _age(ref - changed, floor=True), changed.strftime("%Y-%m-%d %H:%M")) if changed else "pause age unknown"
         parts.append("held by node(s) paused by the administrator: %s, %s; the upgrade cannot finish until they "
                      "are unpaused" % (_names(paused), age))
     if active and (stalled or stuck_plans):

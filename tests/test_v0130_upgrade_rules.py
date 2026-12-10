@@ -134,6 +134,9 @@ def test_paused_only_upgrade_is_critical_and_names_the_pause_age():
 
 def test_paused_upgrade_is_critical_whatever_the_age_and_without_timestamp():
     nodes = {"a": {"state": "Succeeded"}, "b": dict(PAUSED)}
+    # a lower bound is rounded down: 4.6 days paused reads "at least 4 days"
+    (f,), _ = run("UPGRADE-STALLED", facts(HarvesterUpgrade=[paused_upgrade(nodes, changed="2026-12-02T18:00:00Z")]))
+    assert "at least 4 days" in f.detail
     # paused one hour ago, the upgrade moved 1 hour ago: still critical (a pause during an upgrade is abnormal)
     (f,), _ = run("UPGRADE-STALLED", facts(HarvesterUpgrade=[paused_upgrade(nodes, changed=RECENT, updated=RECENT)]))
     assert f.severity == "critical" and "1 hours" in f.detail
