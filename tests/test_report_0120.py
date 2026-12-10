@@ -339,3 +339,10 @@ def test_a_vm_on_a_node_without_host_data_is_in_the_no_host_column_on_both_sides
     cells = sorted(re.findall(r"data-prule='R-X' data-phost='([^']*)'", page))
     nodes = sorted(re.findall(r"data-rule='R-X'[^>]*data-node='([^']*)'", page))
     assert cells == nodes == ["h1", "~"]
+
+
+def test_interactive_charts_are_named_groups_not_images(demo_html):
+    """Children of role=img are presentational: the charts with links or clickable marks are groups."""
+    for opening in re.findall(r"<(?:svg|div) class='(?:map|timeline|segbar)'[^>]*>", demo_html):
+        assert "role='group'" in opening and "aria-label='" in opening, opening
+    assert "role='img'" not in demo_html

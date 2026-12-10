@@ -101,7 +101,7 @@ def visual_summary(index, ci) -> str:
                 _th("Severity"), _th("Findings", typ="num"),
                 "".join("<tr><td>%s</td><td>%d</td></tr>" % (s, sev[s]) for s in SEVS),
                 "".join("<tr><td>theme %s</td><td>%d</td></tr>" % (e(t), n) for t, n in sorted(themes.items())))
-    return ("<div class='vsum'><h4>Findings by severity</h4><div class='segbar' role='img' aria-label='%s'>%s</div>"
+    return ("<div class='vsum'><h4>Findings by severity</h4><div class='segbar' role='group' aria-label='%s'>%s</div>"
             "<div class='legend'>%s</div><h4>Findings by theme</h4><div class='ranked'>%s</div>%s</div>"
             % (e(", ".join("%s %d" % (s, sev[s]) for s in SEVS)), "".join(parts), legend, bars, table))
 
@@ -128,7 +128,7 @@ def _map_svg(index, ci, cluster, rows, measure) -> str:
     k = (MAP_WIDTH - left - MAP_RIGHT) / top if top else 0
     height = MAP_TOP + len(rows) * (MAP_ROW + MAP_GAP) + 4
     unit = "GiB" if measure == "mem" else "vCPU"
-    out = ["<svg class='map' viewBox='0 0 %d %d' role='img' aria-label='Cluster map by %s: one bar per host, one segment "
+    out = ["<svg class='map' viewBox='0 0 %d %d' role='group' aria-label='Cluster map by %s: one bar per host, one segment "
            "per running VM'>" % (MAP_WIDTH, height, "memory" if measure == "mem" else "vCPU")]
     for i, (hi, h, vms, cap) in enumerate(rows):
         y = MAP_TOP + i * (MAP_ROW + MAP_GAP)
@@ -432,7 +432,7 @@ def event_timeline(index, ci) -> str:
     row_h = TL_LANE * len(EVENT_KINDS)
     height = TL_TOP + len(rows) * (row_h + TL_GAP) + TL_AXIS
     axis_y = height - TL_AXIS + 4
-    out = ["<svg class='timeline' viewBox='0 0 %d %d' role='img' aria-label='Event timeline: one row per host, one lane "
+    out = ["<svg class='timeline' viewBox='0 0 %d %d' role='group' aria-label='Event timeline: one row per host, one lane "
            "per event kind, time from left to right (UTC)'>" % (TL_WIDTH, height)]
     for t, label in _ticks(start, end):
         x = left + (t - start) * plot / float(end - start)
