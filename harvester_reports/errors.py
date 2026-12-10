@@ -22,6 +22,8 @@ ERROR_CODES = (
     "host_files_unsafe",       # an archive member with an absolute path or "..", refused
     "host_files_too_large",    # a node archive or file above its size cap, skipped
     "host_files_no_match",     # no node of the cluster matches a host of the bundle (combined mode)
+    # 0.13.0
+    "known_issues_invalid",    # a known issues entry is invalid (skipped), or the table could not be loaded
 )
 
 

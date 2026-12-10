@@ -26,4 +26,4 @@ def test_stable_codes():
                                 "guest_drivers_failed", "exec_forbidden",
                                 "bundle_no_yamls", "bundle_file_unreadable", "vm_parse_failed",
                                 "metrics_failed", "metrics_timeout", "host_files_unreadable", "host_files_unsafe",
-                                "host_files_too_large", "host_files_no_match"}
+                                "host_files_too_large", "host_files_no_match", "known_issues_invalid"}

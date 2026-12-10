@@ -701,6 +701,9 @@ needs a guest or VM restart.
 | `HW-EMULATED-DISK` | Emulated disk bus | critical | [link](https://kubevirt.io/user-guide/compute/virtual_hardware/) |
 | `HW-EMULATED-NIC` | Emulated network card | critical | [link](https://kubevirt.io/user-guide/network/interfaces_and_networks/) |
 | `INVTSC-WINDOWS` | Invariant TSC required on a Windows VM | warning | [link](https://bugzilla.redhat.com/show_bug.cgi?id=2100054) |
+| `KI-CVE-2025-1974-INGRESS-NGINX` | ingress-nginx admission controller vulnerable to CVE-2025-1974 | critical | [link](https://github.com/harvester/harvester/issues/7941) |
+| `KI-KVM-NESTED-ENABLED` | Nested virtualization enabled in the KVM module | info | [link](https://github.com/harvester/harvesterhci.io/pull/113) |
+| `KI-LH-PROXY-BACKING-IMAGE` | Backing image downloads fail with an HTTP proxy on Harvester 1.7 | critical | [link](https://github.com/longhorn/longhorn/issues/12779) |
 | `LARGE-VM-PLACEMENT` | Large VM without dedicated CPU placement | info | [link](https://kubevirt.io/user-guide/compute/dedicated_cpu_resources/) |
 | `LONGHORN-DISK-PRESSURE` | Longhorn disk short of free space or not schedulable | warning | [link](https://longhorn.io/docs/1.9.0/references/settings/) |
 | `LONGHORN-REDUNDANCY` | Longhorn volume or setting with weak redundancy | warning | [link](https://longhorn.io/docs/latest/references/settings/) |
@@ -963,6 +966,7 @@ Partial errors (the audit goes on, the affected rules become "not evaluable") ar
 | `host_files_unsafe` | an archive member with an absolute path or `..` was refused, or a host file of a bundle directory is not a regular file (symlink, FIFO, device) |
 | `host_files_too_large` | a node archive or file above its size cap was skipped, or a supportconfig archive stopped at its member count or decompressed-size budget (what was read is kept) |
 | `host_files_no_match` | with a kubeconfig and a bundle, no node of the cluster matches a host of the bundle |
+| `known_issues_invalid` | an entry of the known issues table is invalid or duplicated and was skipped (the message names it), or PyYAML is missing and the table was not loaded |
 
 Stability: the names and signatures above, the `to_dict` layout and the error codes follow
 semantic versioning from 0.2.0. Everything else in the package is internal.

@@ -242,7 +242,10 @@ def _summary(index) -> str:
         out.append(_table([("cluster", ""), ("source", ""), ("Harvester", "ver"), ("VMs", "num"), ("critical", "num"),
                            ("warning", "num"), ("info", "num"), ("collection", "")], rows, cls="compact", ctx="clusters"))
     out.append(_top_rules(index, None))
-    out.append("<p class='note'>Generated %s by harvester-reports %s.</p></div>" % (e(r.generated_at), e(r.tool_version)))
+    tables = sorted({known_issues_text(c.cluster.known_issues) for c in r.clusters if c.cluster.known_issues})
+    out.append("<p class='note'>Generated %s by harvester-reports %s.%s</p></div>" % (
+        e(r.generated_at), e(r.tool_version),
+        " Known issues table: %s" % "; ".join(tables) if tables else ""))
     if index.multi:
         for ci, c in enumerate(r.clusters):
             out.append("<section class='cluster' data-scope='%d' data-only='1'><h3>Cluster %s</h3>%s%s%s%s%s</section>"
@@ -1112,6 +1115,7 @@ def _collection_block(c, vm_items) -> str:
             msg = "" if collected else "report written before 0.4.0"
         rows.append("<tr><td>%s</td><td><code>%s</code></td><td><span class='st %s'>%s</span></td><td>%s</td></tr>"
                     % (e(kind), e(resource), status.replace(" ", "-"), status, e(msg)))
+    out.append("<h3>Known issues table</h3><p>%s</p>" % known_issues_text(f.known_issues))
     out.append("<h3>Kinds</h3>")
     out.append(_table([("kind", ""), ("resource", ""), ("status", ""), ("message", "")], rows))
     if f.event_namespaces is not None:
@@ -1153,6 +1157,18 @@ def _collection_block(c, vm_items) -> str:
                 e(ns), sum(codes.values()), ", ".join("%s (%d)" % (e(k), v) for k, v in sorted(codes.items())))
             for ns, codes in sorted(per_ns.items())], cls="compact"))
     return "".join(out)
+
+
+def known_issues_text(info) -> str:
+    """The known issues table an audit used (escaped markup)."""
+    if not info:
+        return "not recorded (report written before 0.13.0, or the table could not be loaded)"
+    where = "built-in" if info.get("source") == "built-in" else "file <code>%s</code>" % e(info.get("file", ""))
+    return "%s, version <code>%s</code>: %s%s." % (
+        where, e(info.get("version") or "none"), "%d entr%s" % (int(info.get("entries") or 0),
+                                                              "y" if info.get("entries") == 1 else "ies"),
+        ", %d invalid entr%s skipped (see the errors above)" % (int(info["skipped"]), "y" if info["skipped"] == 1 else "ies")
+        if info.get("skipped") else "")
 
 
 def _collection_section(index) -> str:

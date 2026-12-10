@@ -32,6 +32,8 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--prometheus-token-file", help="file containing a bearer token")
     a.add_argument("--window", default="24h", help="metrics window, e.g. 24h")
     a.add_argument("--config", help="YAML file overriding thresholds")
+    a.add_argument("--known-issues", help="YAML table that replaces the built-in known issues table "
+                   "(docs/known-issues.md); an invalid entry is reported and skipped")
     a.add_argument("--cluster-name", help="name shown in the report (default: cluster); also used, when "
                                           "given, to filter a cluster column in --drivers-csv and --guest-nics-csv")
     a.add_argument("--out", required=True, help="output directory")
@@ -126,7 +128,7 @@ def _audit(args) -> int:
                        config=args.config, context=args.context, guest=not args.no_guest,
                        drivers_csv=args.drivers_csv, guest_nics_csv=args.guest_nics_csv, prometheus_url=args.prometheus, prometheus_token=token,
                        window=args.window, collect_guest_drivers=args.collect_guest_drivers,
-                       progress=DriverProgress())
+                       progress=DriverProgress(), known_issues=args.known_issues)
     for w in caught:
         print("warning: %s" % w.message, file=sys.stderr)
     write_reports(args.out, result)

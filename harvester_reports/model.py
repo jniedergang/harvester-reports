@@ -382,7 +382,7 @@ class ClusterFacts:
     # dropped: aggregated entries left out by the cap. None when the events were not read.
     warning_events_total: Optional[int] = None
     warning_events_dropped: Optional[int] = None
-    # 0.13.0 kinds (snapshot.SLIM_KINDS) read, even when empty, and their number of objects. The slim
+    # 0.13.0 kinds (snapshot.SLIM_KINDS, and LonghornVolume) read, even when empty, and their number of objects. The slim
     # objects themselves are held for the rules during an audit (kind_items) and are not serialised:
     # report.json keeps only these counts.
     kinds_count: Dict[str, int] = field(default_factory=dict)
@@ -390,11 +390,27 @@ class ClusterFacts:
     # {"set": bool, "readable": bool, "not_after": ISO UTC or ""}; None when the settings were not read.
     # Only the expiry is kept, never the certificate or its key.
     ssl_certificate: Optional[dict] = None
+    # 0.13.0: the known issues table used ({"source": built-in | file, "file", "version", "schema", "entries",
+    # "skipped"}); None in a report written before, or when it could not be loaded
+    known_issues: Optional[dict] = None
 
     # --- 0.13.0 accessors for the rules ---------------------------------------------------------
     # Every 0.13.0 kind is a list of slim dicts in the Kubernetes shape (metadata / spec / status,
     # only the keys of snapshot.slim_<kind>). A rule must treat None (kind not read: API absent,
     # Forbidden, or a report read back from JSON) as "not evaluable", never as "no object".
+
+    def setting(self, source: str, name: str) -> Optional[str]:
+        """The value of a Harvester ("harvester") or Longhorn ("longhorn") setting for the rules:
+        its value, else its default, "" when absent from a list that was read; None when that list
+        was not read. Credential-bearing settings (SENSITIVE_SETTINGS) read as "<set>" or "" only.
+        Not serialised."""
+        values = self.__dict__.get("_settings", {}).get(source)
+        return None if values is None else values.get(name, "")
+
+    def set_settings(self, source: str, values: Dict[str, str]) -> None:
+        """Record the setting values of a source as read (tests and the model)."""
+        self.__dict__.setdefault("_settings", {})[source] = {
+            k: sanitize_setting(source, k, v) for k, v in values.items()}
 
     def set_kind(self, kind: str, items: List[dict]) -> None:
         """Record the slim objects of a kind as read (tests and the model)."""
@@ -631,6 +647,35 @@ def _backup_target_set(value: str) -> bool:
     return bool(str(value or "").strip())
 
 
+# settings whose value may carry a credential, a key or a private address: the rules see only
+# whether they are set ("<set>" or "")
+SENSITIVE_SETTINGS = {
+    "harvester": ("backup-target", "http-proxy", "ssl-certificates", "additional-ca", "containerd-registry",
+                  "cluster-registration-url", "ssl-parameters"),
+    "longhorn": ("backup-target", "backup-target-credential-secret"),
+}
+SETTING_VALUE_MAX = 256
+SET = "<set>"
+
+
+def sanitize_setting(source: str, name: str, value) -> str:
+    """A setting value as the rules may see it (see SENSITIVE_SETTINGS); http-proxy is set when its
+    httpProxy or httpsProxy is (a noProxy list alone proxies nothing)."""
+    text = "" if value is None else str(value)
+    if name not in SENSITIVE_SETTINGS.get(source, ()):
+        return text[:SETTING_VALUE_MAX]
+    if source == "harvester" and name == "http-proxy":
+        conf = _json_or_none(text)
+        if isinstance(conf, dict):
+            return SET if any(str(conf.get(k) or "").strip() for k in ("httpProxy", "httpsProxy")) else ""
+    if source == "harvester" and name == "backup-target":
+        return SET if _backup_target_set(text) else ""
+    conf = _json_or_none(text)
+    if isinstance(conf, dict):
+        return SET if any(str(v or "").strip() for v in conf.values()) else ""
+    return SET if text.strip() else ""
+
+
 def ssl_certificate_expiry(value: str) -> dict:
     """{"set", "readable", "not_after"} of the ssl-certificates setting value (JSON with
     publicCertificate, ca and privateKey): only publicCertificate is read, and only its expiry kept."""
@@ -686,9 +731,17 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
                               "vlan_config": str(st.get("vlanConfig") or ""),
                               "ready": None if ready is None else ready.get("status") == "True"})
     c.cluster_networks = sorted(cn["metadata"]["name"] for cn in snap.objects.get("ClusterNetwork", []))
+    if "Setting" in snap.objects:
+        c.set_settings("harvester", {str(x["metadata"]["name"]): x.get("value") or x.get("default") or ""
+                                     for x in snap.objects.get("Setting", [])})
+    if "LonghornSetting" in snap.objects:
+        c.set_settings("longhorn", {str(x["metadata"]["name"]): "" if x.get("value") is None else x.get("value")
+                                    for x in snap.objects.get("LonghornSetting", [])})
     for kind in SLIM_KINDS:
         if kind in snap.collected or kind in snap.objects:
             c.set_kind(kind, snap.objects.get(kind, []))
+    if "LonghornVolume" in snap.collected:  # count_above volumes of the known issues
+        c.kinds_count["LonghornVolume"] = len(snap.objects.get("LonghornVolume", []))
     if "Event" in snap.collected:
         raw = [_event(e) for e in snap.objects.get("Event", [])]
         raw.sort(key=lambda x: (x["last"], x["count"]), reverse=True)

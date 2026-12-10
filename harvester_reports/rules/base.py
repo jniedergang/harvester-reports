@@ -30,6 +30,8 @@ class Rule:
     references: List[str] = field(default_factory=list)
     check: Optional[Callable] = None        # (VMRecord, config) -> Result
     check_fleet: Optional[Callable] = None  # (vms, cluster, config) -> (List[Finding], counts dict)
+    # 0.13.0: a finding of this rule can block or stall an upgrade (a node drain): listed in the Upgrade tab
+    upgrade_blocker: bool = False
 
 
 def all_rules() -> List[Rule]:

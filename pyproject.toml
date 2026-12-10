@@ -16,5 +16,8 @@ harvester-reports = "harvester_reports.cli:main"
 [tool.setuptools.packages.find]
 include = ["harvester_reports*"]
 
+[tool.setuptools.package-data]
+harvester_reports = ["data/*.yaml"]
+
 [tool.setuptools.dynamic]
 version = {attr = "harvester_reports.__version__"}

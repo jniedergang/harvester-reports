@@ -179,11 +179,16 @@ def _from_legacy(d: dict) -> AuditResult:
                        rules=rules_catalog(), clusters=[cluster])
 
 
-def rules_catalog() -> List[dict]:
-    """The rules of the running version, as plain dicts (the report needs rationale and fix too)."""
-    from harvester_reports.rules.base import all_rules
+def rules_catalog(rules=None) -> List[dict]:
+    """The rules of the running version (or the given Rule list), as plain dicts (the report needs
+    rationale and fix too). Without a list: the built-in rules and the built-in known issues."""
+    if rules is None:
+        from harvester_reports.known_issues import builtin_rules
+        from harvester_reports.rules.base import all_rules
+        rules = all_rules() + builtin_rules()
     return [{"id": r.id, "severity": r.severity, "title": r.title, "scope": r.scope, "restart": r.restart,
-             "references": list(r.references), "rationale": r.rationale, "fix": r.fix} for r in all_rules()]
+             "references": list(r.references), "rationale": r.rationale, "fix": r.fix,
+             "upgrade_blocker": bool(getattr(r, "upgrade_blocker", False))} for r in rules]
 
 
 def _now() -> str:
@@ -229,14 +234,16 @@ def _load_guest_nics(path, cluster_name=None):
 def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=None, guest=True,
           drivers_csv=None, prometheus_url=None, prometheus_token=None, window="24h",
           progress: Progress = None, timeout: float = 60, collect_guest_drivers: bool = False,
-          guest_nics_csv=None) -> AuditResult:
+          guest_nics_csv=None, known_issues=None) -> AuditResult:
     """Audit one cluster, live (kubeconfig path, read-only kubectl) or from a support bundle, or
     both: with a kubeconfig and a bundle, the current state comes from the API (and Prometheus) and
     the host files (supportconfig, OEM files, kernel log) from the bundle.
     collect_guest_drivers (live only) asks the guest agent of each running VM for its PCI device
     drivers, through one exec in the virt-launcher pod (needs create on pods/exec).
     guest_nics_csv (0.10.0): the network adapter settings written in the guests by
-    scripts/collect-guest-drivers.ps1 -NicOutFile (live or bundle)."""
+    scripts/collect-guest-drivers.ps1 -NicOutFile (live or bundle).
+    known_issues (0.13.0): a YAML file that replaces the built-in known issues table; an invalid entry
+    is reported (error code known_issues_invalid) and skipped."""
     from harvester_reports.drivers import apply_drivers
     from harvester_reports.guest_network import apply_guest_nics
     from harvester_reports.metrics import collect_host_metrics, collect_metrics
@@ -252,6 +259,7 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
                           "guest agent connection; use a drivers CSV instead")
     notify = progress or (lambda step, message: None)
     cfg = _resolve_config(config)
+    table = _known_issues_table(known_issues)
     name = cluster_name or "cluster"
 
     if bundle is not None and not os.path.exists(os.fspath(bundle)):
@@ -290,17 +298,39 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
         facts.errors.extend(collect_metrics(vms, prometheus_url, prometheus_token, window, timeout=timeout))
         facts.errors.extend(collect_host_metrics(facts.hosts, prometheus_url, prometheus_token, window,
                                                  timeout=timeout))
+    from harvester_reports.rules.base import all_rules
+    rules = all_rules()
+    if table is not None:
+        facts.known_issues = table.info()
+        facts.errors.extend(copy.deepcopy(table.errors))
+        rules = rules + table.rules()
+    else:
+        facts.errors.append(make_error("known_issues_invalid", "known issues table not loaded: PyYAML is not "
+                                       "installed (pip install pyyaml)", kind="KnownIssues"))
     notify("rules", "running the rules on %d VMs" % len(vms))
-    findings, counts = run_rules(vms, facts, cfg)
+    findings, counts = run_rules(vms, facts, cfg, rules)
     cluster = ClusterAudit(name=name, source=snap.source, harvester_version=facts.version, vms=vms,
                            cluster=facts, findings=findings, counts=counts, errors=copy.deepcopy(facts.errors))
-    result = AuditResult(tool_version=__version__, generated_at=_now(), rules=rules_catalog(), clusters=[cluster])
+    result = AuditResult(tool_version=__version__, generated_at=_now(), rules=rules_catalog(rules), clusters=[cluster])
     notify("done", "%d VMs, %d findings" % (len(vms), len(findings)))
     return result
 
 
+def _known_issues_table(path):
+    """The known issues table of an audit: the built-in one, or the file that replaces it (ConfigError
+    when that file cannot be read); None when PyYAML is missing for the built-in table."""
+    from harvester_reports.known_issues import load_table
+    try:
+        return load_table(os.fspath(path) if path is not None else None)
+    except ConfigError:
+        if path is not None:
+            raise
+        return None
+
+
 def merge(results: Iterable[AuditResult]) -> AuditResult:
     """One result with the clusters of all inputs; cluster names must be unique."""
+    results = list(results)
     clusters, stamps, seen = [], [], set()
     for r in results:
         stamps.append(r.generated_at)
@@ -311,4 +341,12 @@ def merge(results: Iterable[AuditResult]) -> AuditResult:
             clusters.append(copy.deepcopy(c))
     if not stamps:
         raise ConfigError("nothing to merge")
-    return AuditResult(tool_version=__version__, generated_at=max(stamps), rules=rules_catalog(), clusters=clusters)
+    # the rules of this version, plus the known issues of the inputs (each may have used another table)
+    rules = rules_catalog()
+    ids = {r["id"] for r in rules}
+    for r in results:
+        for rule in r.rules:
+            if rule.get("scope") == "known issue" and rule["id"] not in ids:
+                ids.add(rule["id"])
+                rules.append(dict(rule))
+    return AuditResult(tool_version=__version__, generated_at=max(stamps), rules=rules, clusters=clusters)

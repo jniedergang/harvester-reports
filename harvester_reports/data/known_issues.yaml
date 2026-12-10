@@ -1,0 +1,61 @@
+# harvester-reports built-in known issues table. Schema: docs/known-issues.md.
+# An entry is kept only when its affected range and its fix are confirmed upstream.
+# Replace the whole table with `harvester-reports audit --known-issues FILE`.
+schema: 1
+version: "2026.12.10"
+entries:
+- id: KI-CVE-2025-1974-INGRESS-NGINX
+  severity: critical
+  title: ingress-nginx admission controller vulnerable to CVE-2025-1974
+  description: >-
+    The rke2-ingress-nginx controller shipped before Harvester 1.5.0 is vulnerable to CVE-2025-1974
+    (IngressNightmare): anything that can reach its admission webhook from the pod network can run code in the
+    controller and read the cluster's secrets. The mitigation is to disable the admission webhook, which the tool
+    cannot see: check it before dismissing the finding.
+  versions:
+    harvester: ["<1.5.0"]
+  condition:
+    any:
+    - kind_present: {kind: HelmChart, name: rke2-ingress-nginx}
+    - kind_present: {kind: IngressClass, name: nginx}
+  refs:
+  - https://github.com/harvester/harvester/issues/7941
+  - https://github.com/harvester/harvester/issues/7956
+  fixed_in: v1.5.0
+  fix: >-
+    Until then, disable the ingress-nginx admission webhook with a HelmChartConfig for rke2-ingress-nginx
+    (controller.admissionWebhooks.enabled false), as described in the referenced issue. After the upgrade to
+    1.5.0, re-enable the admission webhook.
+- id: KI-LH-PROXY-BACKING-IMAGE
+  severity: critical
+  title: Backing image downloads fail with an HTTP proxy on Harvester 1.7
+  description: >-
+    On Harvester 1.7 with the http-proxy setting set, Longhorn backing image downloads (VM images) fail with
+    "failed to wait for sync service running in 5 second": new images stay unready and VMs that need them do not
+    start.
+  versions:
+    harvester: [">=1.7.0 <1.8.0"]
+  condition:
+    setting: {name: http-proxy, non_empty: true}
+  refs:
+  - https://github.com/longhorn/longhorn/issues/12779
+  - https://github.com/harvester/harvester/issues/10195
+  fixed_in: v1.8.0
+  fix: >-
+    Add the cluster and pod networks and the Longhorn backing image manager addresses to noProxy, or upload the
+    images instead of downloading them, as described in the referenced issues.
+  upgrade_blocker: false
+- id: KI-KVM-NESTED-ENABLED
+  severity: info
+  title: Nested virtualization enabled in the KVM module
+  description: >-
+    The kvm_intel or kvm_amd module runs with nested=Y (the kernel default): a guest can run its own hypervisor.
+    This is context for the kernel CVEs that only a guest using nested virtualization can exploit; Harvester keeps
+    the default.
+  condition:
+    host_module_param: {module: [kvm_intel, kvm_amd], param: nested, equals: "Y", default: "Y"}
+  refs:
+  - https://github.com/harvester/harvesterhci.io/pull/113
+  fix: >-
+    If no VM needs nested virtualization, disable it with the kernel argument kvm_intel.nested=0 (or
+    kvm_amd.nested=0) through the OEM kernel arguments, then reboot the node; otherwise keep the kernel up to date.

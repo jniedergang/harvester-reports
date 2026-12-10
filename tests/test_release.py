@@ -141,6 +141,7 @@ def test_wheel_contains_only_the_package(tmp_path):
     assert "harvester_reports" in top
     assert all(t == "harvester_reports" or t.endswith(".dist-info") for t in top), top
     assert "harvester_reports/api.py" in names and "harvester_reports/report/html.py" in names
+    assert "harvester_reports/data/known_issues.yaml" in names  # the built-in known issues table
 
 
 @pytest.mark.skipif(not _can_build_wheels(), reason="pip or setuptools missing")

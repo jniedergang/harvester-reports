@@ -7,6 +7,7 @@ import pytest
 
 import harvester_reports
 from harvester_reports import AuditResult, ClusterAudit, ConfigError, SourceError, audit, merge
+from harvester_reports.known_issues import builtin_rules
 from harvester_reports.model import ClusterFacts
 from harvester_reports.rules.base import all_rules
 
@@ -18,7 +19,7 @@ def test_audit_on_the_fixture_bundle():
     assert isinstance(result, AuditResult)
     assert result.tool_version == harvester_reports.__version__
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", result.generated_at)
-    assert [r["id"] for r in result.rules] == [r.id for r in all_rules()]
+    assert [r["id"] for r in result.rules] == [r.id for r in all_rules() + builtin_rules()]
     assert {"id", "severity", "title", "scope", "restart", "references"} <= set(result.rules[0])
     (c,) = result.clusters
     assert isinstance(c, ClusterAudit)
@@ -202,7 +203,7 @@ def test_from_dict_reads_a_0_1_0_report():
     legacy, fresh = _legacy_report()
     old = AuditResult.from_dict(legacy)
     assert old.tool_version == "0.1.0" and old.generated_at == "2026-01-01T00:00:00Z"
-    assert [r["id"] for r in old.rules] == [r.id for r in all_rules()]
+    assert [r["id"] for r in old.rules] == [r.id for r in all_rules() + builtin_rules()]
     (c,) = old.clusters
     assert c.name == "old" and c.source == "bundle"
     assert c.vms == fresh.clusters[0].vms
@@ -227,7 +228,7 @@ def test_from_dict_reads_a_real_0_1_0_report_fixture():
     assert c.name == "legacy" and c.source == "bundle"
     assert {v.name for v in c.vms} == {"win-dc01", "win-legacy", "linux-app"}
     assert c.harvester_version == "v1.8.2"
-    assert [r["id"] for r in old.rules] == [r.id for r in all_rules()]
+    assert [r["id"] for r in old.rules] == [r.id for r in all_rules() + builtin_rules()]
     json.dumps(old.to_dict(), allow_nan=False)
     merged = merge([old, audit(bundle=FIXTURE, cluster_name="current")])
     assert [c.name for c in merged.clusters] == ["legacy", "current"]
@@ -242,7 +243,7 @@ def test_merge_two_results():
     assert [c.name for c in m.clusters] == ["a", "b"]
     assert m.generated_at == "2026-02-01T00:00:00Z"
     assert m.tool_version == harvester_reports.__version__
-    assert [r["id"] for r in m.rules] == [r.id for r in all_rules()]
+    assert [r["id"] for r in m.rules] == [r.id for r in all_rules() + builtin_rules()]
     assert merge(iter([a])).clusters[0].name == "a"
 
 
