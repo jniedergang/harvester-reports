@@ -386,6 +386,10 @@ class ClusterFacts:
     # objects themselves are held for the rules during an audit (kind_items) and are not serialised:
     # report.json keeps only these counts.
     kinds_count: Dict[str, int] = field(default_factory=dict)
+    # 0.13.0: the certificate of the ssl-certificates Harvester setting (the UI and API endpoint):
+    # {"set": bool, "readable": bool, "not_after": ISO UTC or ""}; None when the settings were not read.
+    # Only the expiry is kept, never the certificate or its key.
+    ssl_certificate: Optional[dict] = None
 
     # --- 0.13.0 accessors for the rules ---------------------------------------------------------
     # Every 0.13.0 kind is a list of slim dicts in the Kubernetes shape (metadata / spec / status,
@@ -627,6 +631,19 @@ def _backup_target_set(value: str) -> bool:
     return bool(str(value or "").strip())
 
 
+def ssl_certificate_expiry(value: str) -> dict:
+    """{"set", "readable", "not_after"} of the ssl-certificates setting value (JSON with
+    publicCertificate, ca and privateKey): only publicCertificate is read, and only its expiry kept."""
+    from harvester_reports.der import not_after
+    conf = _json_or_none(value)
+    cert = str(conf.get("publicCertificate") or "") if isinstance(conf, dict) else ""
+    if not cert.strip():
+        return {"set": False, "readable": False, "not_after": ""}
+    when = not_after(cert)
+    return {"set": True, "readable": when is not None,
+            "not_after": when.strftime("%Y-%m-%dT%H:%M:%SZ") if when else ""}
+
+
 def _int_or(value, default):
     try:
         return int(value)
@@ -686,6 +703,7 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
         if s["metadata"]["name"] in LONGHORN_SETTINGS_KEPT:
             c.longhorn_settings[s["metadata"]["name"]] = str(s.get("value") if s.get("value") is not None else "")
     if c.settings_read:
+        c.ssl_certificate = {"set": False, "readable": False, "not_after": ""}
         c.migration_network = ""
         c.backup_target_set = False
     for s in snap.objects.get("Setting", []):
@@ -701,6 +719,8 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
                 pass
         if name == "server-version":
             c.version = value
+        if name == "ssl-certificates":
+            c.ssl_certificate = ssl_certificate_expiry(s.get("value") or "")
         if name == "vm-migration-network":
             c.migration_network = value
         if name == "default-vm-termination-grace-period-seconds" and str(value).strip().isdigit():
