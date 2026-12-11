@@ -1,6 +1,6 @@
 # harvester-reports 0.14.0: VM state and chosen VM metadata in findings, 0.13 backlog, design
 
-Date: 2026-12-11. Status: approved (maintainer decisions 47 to 51 of 11/12/2026).
+Date: 2026-12-11. Status: approved (maintainer decisions 47 to 54 of 11/12/2026).
 
 ## Why
 
@@ -39,7 +39,30 @@ Decision 51 B: one 0.14.0 release with these two features and the 0.13 backlog.
 - **Merge:** the union of the keys of the merged reports, in first-seen order, empty cells where a report lacks a key.
 - **Live mode:** nothing new to read, VMs are already read in full.
 
-## 3. 0.13 backlog
+## 3. Bundle without resources (decision 53 A)
+
+A support bundle generated too soon after a cold boot can hold no `yamls/` at all: the collector skips every
+resource when API discovery fails (for instance a stale aggregated API), and says so in `bundleGenerationError.log`.
+Today the audit stops with "no yamls/ directory found".
+
+- The audit runs in a degraded mode: host data (node archives) and logs are read, every rule that needs cluster
+  resources is na, and the VM list is empty.
+- A banner at the top of the report, and an entry in the Collection tab, say that the bundle holds no resources,
+  quote the first distinct lines of `bundleGenerationError.log` (bounded), and advise generating a new bundle a few
+  minutes later.
+- `report.json`: an additive cluster field `bundle_incomplete` (true, with the bounded error lines). The CLI exits
+  as for a normal audit; the summary line names the degraded mode.
+- A bundle with `yamls/` and a generation error log (common, harmless lines about review APIs) keeps the normal
+  mode; the Collection tab lists the distinct error lines, bounded.
+
+## 4. Longhorn CSI as a core component (decision 54 A)
+
+SYSTEM-PODS-UNHEALTHY treats the Longhorn CSI pods (csi-attacher, csi-provisioner, csi-resizer, csi-snapshotter,
+longhorn-csi-plugin, longhorn-driver-deployer) as core components: critical, since volumes can no longer be attached.
+The age gate of nit N5 (default 5 minutes, configurable) keeps a pod being rolled out at capture time out of the
+count, unless it has already restarted.
+
+## 5. 0.13 backlog
 
 - **LONGHORN-REBUILD-STALLED:** the detail gives the per-node count of replicas stopped while desired running (the
   figure upstream engineering quotes), next to the volume counts.
@@ -50,14 +73,13 @@ Decision 51 B: one 0.14.0 release with these two features and the 0.13 backlog.
   - N1: live mode lists system pods per namespace and reads CRDs with only names and the two ownership keys;
   - N3: LONGHORN-EXPANSION-ERROR counts one pass per cluster;
   - N4: INGRESS-NGINX-LEFTOVER is na when one of its two sources is unread and the other shows nothing;
-  - N5: SYSTEM-PODS-UNHEALTHY ignores pods younger than a configurable age (rollout at capture time).
+  - N5: SYSTEM-PODS-UNHEALTHY ignores pods younger than a configurable age (rollout at capture time), see section 4.
 - **report.json size** driven by VM records: measure on the largest real bundle, then trim per-VM fields that no
   rule nor view reads.
 - **Rules left out of 0.13.0** (decision 44 A), each shipped only when its data exists, else left out again with the
   reason:
   - LONGHORN-DISK-MISSING: keep the Longhorn disk condition reason and transition time in the host record, and
-    ignore a disk not ready shortly after the node boot (the documented false positive). The cold-boot bundle
-    (decision 47 A) is the negative case.
+    ignore a disk not ready shortly after the node boot (the documented false positive).
   - LONGHORN-HOTPLUG-ORPHAN: needs the `hp-volume-*` pods of VM namespaces, a new collected kind (read-only role
     change).
   - HOST-NIC-NAME-UNPINNED: no bundle seen so far has a NIC inventory; stays out unless one does.
@@ -73,4 +95,6 @@ Decision 51 B: one 0.14.0 release with these two features and the 0.13 backlog.
   absent, invalid key, more than three), report.json additive fields, merge of reports with different keys; one test
   per backlog item.
 - Browser: the "Running VMs only" filter, the new columns sortable, both themes, readable without JavaScript.
-- Real bundles, outside the repository, counts only; the cold-boot lab bundle for LONGHORN-DISK-MISSING.
+- Real bundles, outside the repository, counts only; the two cold-boot lab bundles (one without resources, one
+  with the Longhorn CSI crash loop). The cold-boot bundle showed every Longhorn disk Ready, so it is not the negative
+  case LONGHORN-DISK-MISSING needs.
