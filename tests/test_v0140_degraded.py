@@ -97,8 +97,21 @@ def test_generation_errors_are_bounded_and_truncated(tmp_path):
 
 
 def test_degraded_without_generation_log(tmp_path):
-    snap = load_bundle(incomplete_bundle(tmp_path, log=False), host_files=False)
+    root = incomplete_bundle(tmp_path, log=False)
+    with open(os.path.join(root, "metadata.yaml"), "w") as fh:  # a real bundle always has it
+        fh.write('bundlecreatedat: "2026-11-30T09:15:00Z"\n')
+    snap = load_bundle(root, host_files=False)
     assert snap.bundle_incomplete is True and snap.generation_errors == []
+
+
+def test_nodes_alone_is_not_a_bundle(tmp_path):
+    """Review nit N3: a tree or zip with nodes/ but neither metadata.yaml nor bundleGenerationError.log (a wrong
+    archive) still fails instead of giving an empty degraded report."""
+    root = incomplete_bundle(tmp_path, log=False)
+    for path in (root, zipped(root, tmp_path)):
+        with pytest.raises(SourceError) as exc:
+            load_bundle(path, host_files=False)
+        assert exc.value.code == "bundle_no_yamls"
 
 
 def test_report_json_carries_the_degraded_fields_and_reads_back(tmp_path):

@@ -48,7 +48,13 @@ works, and lists the system pods over all namespaces as before.
   yamls/ directory found": host files and logs are read and the host checks run, every rule that needs
   cluster objects is not evaluable, the VM list is empty. A banner above the tabs and the Collection tab
   say so and quote the first distinct lines of `bundleGenerationError.log`; the CLI summary adds a
-  "degraded mode" line; `report.json` gains `cluster.bundle_incomplete` (additive).
+  "degraded mode" line; `report.json` gains `cluster.bundle_incomplete` (additive). The archive must hold
+  the `metadata.yaml` or `bundleGenerationError.log` every support bundle has; any other directory or zip
+  without `yamls/` still fails with `bundle_no_yamls`.
+- **Library users:** `audit(bundle=...)` on a bundle without `yamls/` now returns an `AuditResult` (0 VMs,
+  `cluster.bundle_incomplete=True`) instead of raising `SourceError(code="bundle_no_yamls")`; test
+  `result.clusters[0].cluster.bundle_incomplete` (or each `ClusterAudit.cluster.bundle_incomplete` of a
+  merge) to tell it from an audit of an empty cluster.
 - For every bundle, the Collection tab lists the distinct lines of `bundleGenerationError.log` (the
   first 20, each cut at 300 characters), also in `report.json` (`cluster.bundle_generation_errors`,
   `cluster.bundle_generation_errors_total`).

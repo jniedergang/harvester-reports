@@ -290,7 +290,11 @@ logs are read and the host checks run, every rule that needs cluster objects is 
 the VM list is empty. A banner above the tabs and the Collection tab say so, quote the first distinct
 lines of `bundleGenerationError.log`, and advise generating a new bundle a few minutes later; the CLI
 summary adds a "degraded mode" line, and `report.json` sets `cluster.bundle_incomplete`. The exit code
-is the one of any audit that read no VM (1). For any bundle, the Collection tab lists the distinct
+is the one of any audit that read no VM (1). The archive must still hold the `metadata.yaml` or
+`bundleGenerationError.log` that every support bundle has: any other directory or zip without `yamls/`
+fails with `bundle_no_yamls`. Library users: `audit(bundle=...)` on such a bundle returns a result
+instead of raising `SourceError` (`bundle_no_yamls`, as before 0.14.0); test
+`result.clusters[0].cluster.bundle_incomplete` to tell it from an audit of an empty cluster. For any bundle, the Collection tab lists the distinct
 lines of `bundleGenerationError.log` (the first 20, each cut at 300 characters; lines about review
 APIs are common and harmless), also in `report.json` (`cluster.bundle_generation_errors`, and
 `cluster.bundle_generation_errors_total` for the number of distinct lines).
@@ -1206,8 +1210,8 @@ text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
   repeated per cluster.
 
 Exceptions all derive from `HarvesterReportsError` and carry an optional `code`:
-`SourceError` when the source cannot be read at all (`kubectl` missing, bundle missing or
-without `yamls/`, every resource failing in live mode) and `ConfigError` for invalid arguments,
+`SourceError` when the source cannot be read at all (`kubectl` missing, bundle missing or not a
+support bundle, every resource failing in live mode) and `ConfigError` for invalid arguments,
 configuration or input files. Messages never contain kubeconfig content, tokens or file
 contents.
 
@@ -1221,7 +1225,7 @@ Partial errors (the audit goes on, the affected rules become "not evaluable") ar
 | `read_failed` | a resource list could not be read |
 | `read_timeout` | a kubectl call timed out |
 | `guest_info_failed` | the guest OS information of one VM could not be read |
-| `bundle_no_yamls` | the bundle path is missing or has no `yamls/` directory (raised as `SourceError`) |
+| `bundle_no_yamls` | the bundle path is missing, or has no `yamls/` directory and no `metadata.yaml` nor `bundleGenerationError.log` (raised as `SourceError`; a bundle with these files but no `yamls/` is audited in a degraded mode since 0.14.0) |
 | `bundle_file_unreadable` | one bundle file could not be read or parsed |
 | `vm_parse_failed` | one VM object could not be normalised |
 | `metrics_failed` | a Prometheus query failed |

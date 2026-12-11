@@ -313,10 +313,10 @@ def _generation_errors(base: str):
 
 def _bundle_base(root: str):
     """The top directory of a bundle without yamls/: root or its single child holding
-    bundleGenerationError.log, metadata.yaml or nodes/; None when it does not look like a bundle."""
+    bundleGenerationError.log or metadata.yaml (a support bundle always writes them; nodes/ alone may be any
+    archive); None when it does not look like a bundle."""
     def looks(d):
-        return any(os.path.exists(os.path.join(d, n)) for n in (GENERATION_ERRORS, METADATA)) \
-            or os.path.isdir(os.path.join(d, "nodes"))
+        return any(os.path.exists(os.path.join(d, n)) for n in (GENERATION_ERRORS, METADATA))
     if looks(root):
         return root
     try:
@@ -327,11 +327,11 @@ def _bundle_base(root: str):
     return found[0] if len(found) == 1 else None
 
 
-def _incomplete_snapshot(root: str, stamp_source=None, has_nodes=False) -> Snapshot:
+def _incomplete_snapshot(root: str, stamp_source=None) -> Snapshot:
     """A bundle without yamls/ (the collector skipped every resource, for instance when API discovery
     failed): no object at all, only its capture time and generation errors; the host files are read
     as for any bundle. SourceError when root does not look like a bundle."""
-    base = _bundle_base(root) or (root if has_nodes else None)
+    base = _bundle_base(root)
     if base is None:
         raise SourceError("no yamls/ directory found in the bundle", code="bundle_no_yamls")
     snap = Snapshot(source="bundle")
@@ -341,7 +341,7 @@ def _incomplete_snapshot(root: str, stamp_source=None, has_nodes=False) -> Snaps
     return snap
 
 
-def _load_dir(root: str, groups=None, stamp_source=None, namespaces=None, has_nodes=False) -> Snapshot:
+def _load_dir(root: str, groups=None, stamp_source=None, namespaces=None) -> Snapshot:
     try:
         import yaml
     except ImportError:
@@ -350,7 +350,7 @@ def _load_dir(root: str, groups=None, stamp_source=None, namespaces=None, has_no
     snap = Snapshot(source="bundle")
     yamls = _find_yamls(root)
     if yamls is None:
-        return _incomplete_snapshot(root, stamp_source, has_nodes)
+        return _incomplete_snapshot(root, stamp_source)
     snap.collected_at = _collected_at(stamp_source or yamls) or _metadata_time(yamls)
     snap.generation_errors, snap.generation_errors_total = _generation_errors(os.path.dirname(yamls))
     seen_groups = set(groups or ())
@@ -441,9 +441,7 @@ def load_bundle(path: str, host_files: bool = True) -> Snapshot:
                             or (os.path.basename(member) in (METADATA, GENERATION_ERRORS) and member.count("/") <= 1)):
                         zf.extract(member, tmp)
             stamp = next((n for n in names if STAMP_RE.search(n)), None) or os.path.basename(path)
-            has_nodes = any("nodes" in n.split("/")[:2] for n in names)
-            snap = _load_dir(tmp, groups=_zip_groups(names), stamp_source=stamp, namespaces=_collected_namespaces(names),
-                             has_nodes=has_nodes)
+            snap = _load_dir(tmp, groups=_zip_groups(names), stamp_source=stamp, namespaces=_collected_namespaces(names))
     else:
         snap = _load_dir(path)
     if host_files:
