@@ -93,6 +93,8 @@ DEFAULTS = {
     "host_mountinfo_lines_warn": 5000,  # HOST-SYSTEMD-LEAK: lines of the host mount table
     "host_systemd_units_critical_percent": 80,  # HOST-MULTIPATH-RISK: loaded units against systemd's 131072
     "vmi_desync_minutes": 10,  # VMI-STATE-DESYNC: age of a stuck deletion or an orphan launcher pod
+    # 0.14.0
+    "system_pods_min_age_minutes": 5,  # SYSTEM-PODS-UNHEALTHY: a younger pod without restart is left out (rollout)
 }
 
 

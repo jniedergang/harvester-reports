@@ -425,6 +425,9 @@ def _dev_build(vms, cluster, cfg):
 
 CORE_KUBEVIRT = ("virt-api", "virt-controller", "virt-handler", "virt-operator")
 HARVESTER_OWNER_RE = re.compile(r"^harvester(-webhook)?-[0-9a-f]{6,10}$")
+# 0.14.0: without them no volume can be attached, provisioned, expanded or snapshotted
+LONGHORN_CSI_APPS = ("csi-attacher", "csi-provisioner", "csi-resizer", "csi-snapshotter", "longhorn-csi-plugin",
+                     "longhorn-driver-deployer")
 
 
 def _core(pod) -> bool:
@@ -433,22 +436,38 @@ def _core(pod) -> bool:
     owner = (meta.get("ownerReferences") or [{}])[0].get("name", "")
     if labels.get("longhorn.io/component") == "instance-manager" or labels.get("app") == "longhorn-manager":
         return True
+    if meta.get("namespace") == "longhorn-system" and labels.get("app") in LONGHORN_CSI_APPS:
+        return True
     if labels.get("kubevirt.io") in CORE_KUBEVIRT:
         return True
     return meta.get("namespace") == "harvester-system" and bool(HARVESTER_OWNER_RE.match(owner))
+
+
+def _restarts(pod) -> int:
+    return sum(x.get("restartCount", 0) for x in pod["status"].get("containerStatuses") or [])
+
+
+def _rolling_out(pod, now, min_age) -> bool:
+    """A pod created less than min_age before the capture that never restarted: being rolled out at
+    capture time, left out (N5). Unknown creation time: counted."""
+    created = parse_time(pod["metadata"].get("creationTimestamp"))
+    return created is not None and now - created < min_age and not _restarts(pod)
 
 
 def _system_pods(vms, cluster, cfg):
     pods = cluster.kind_items("SystemPod")
     if not pods:
         return [], counts(n=1)  # not read; a cluster without any system pod means they were not collected
+    now = reference_time(cluster)
+    min_age = datetime.timedelta(minutes=cfg.get("system_pods_min_age_minutes", 5))
     by_ns, bad = defaultdict(int), defaultdict(list)
     for p in pods:
         ns = p["metadata"].get("namespace", "")
         by_ns[ns] += 1
         ready = p["status"].get("ready") or {}
         # the official pre-check predicate: Ready False with a reason other than PodCompleted
-        if ready.get("status") == "False" and ready.get("reason") != "PodCompleted":
+        if ready.get("status") == "False" and ready.get("reason") != "PodCompleted" \
+                and not _rolling_out(p, now, min_age):
             bad[ns].append(p)
     findings, c = [], counts()
     for ns in sorted(by_ns):
@@ -457,7 +476,7 @@ def _system_pods(vms, cluster, cfg):
             continue
         items = []
         for p in sorted(bad[ns], key=lambda x: (not _core(x), x["metadata"].get("name", ""))):
-            restarts = sum(x.get("restartCount", 0) for x in p["status"].get("containerStatuses") or [])
+            restarts = _restarts(p)
             items.append("%s (%s%s%s)" % (p["metadata"].get("name", ""), p["status"].get("ready", {}).get("reason") or
                                           p["status"].get("phase") or "not ready",
                                           ", %d restarts" % restarts if restarts else "",
@@ -588,9 +607,11 @@ UPGRADE_RULES = [
     Rule("SYSTEM-PODS-UNHEALTHY", "System pods not Ready", "warning", "cluster",
          "Pods of the system namespaces whose Ready condition is False for a reason other than PodCompleted, "
          "the predicate of the official Pod-Status pre-check. One finding per namespace; critical when a "
-         "core component is among them (Longhorn instance manager or manager, Harvester, KubeVirt virt-*). "
-         "Like the pre-check, it has no age gate (a pod rolling out at capture time counts) and does not see a "
-         "pod with no Ready condition at all (Pending, unschedulable): look at those by hand.",
+         "core component is among them (Longhorn instance manager, manager or CSI pods, Harvester, KubeVirt "
+         "virt-*): without the Longhorn CSI pods no volume can be attached. A pod younger than "
+         "system_pods_min_age_minutes (5) that never restarted is left out (rolled out at capture time). Like "
+         "the pre-check, it does not see a pod with no Ready condition at all (Pending, unschedulable): look "
+         "at those by hand.",
          "Find why each pod is not Ready (events, logs, restarts) and fix it before the upgrade.",
          False, [PRECHECK], check_fleet=_system_pods, upgrade_blocker=True),
     Rule("INGRESS-NGINX-LEFTOVER", "ingress-nginx left next to Traefik", "critical", "cluster",

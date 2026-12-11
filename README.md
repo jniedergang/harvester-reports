@@ -603,8 +603,11 @@ capture time of the data.
   build): Harvester refuses an upgrade from it to a release. A pre-release (`-rc`) is not one.
 - `SYSTEM-PODS-UNHEALTHY`: pods of the system namespaces with Ready False for a reason other than
   PodCompleted (the Pod-Status pre-check), one finding per namespace with the first five pods;
-  critical when a core component is among them (Longhorn instance manager or manager, Harvester,
-  KubeVirt `virt-*`).
+  critical when a core component is among them (Longhorn instance manager, manager or CSI pods
+  `csi-attacher`, `csi-provisioner`, `csi-resizer`, `csi-snapshotter`, `longhorn-csi-plugin`,
+  `longhorn-driver-deployer`, Harvester, KubeVirt `virt-*`). A pod younger than
+  `system_pods_min_age_minutes` (5) that never restarted is left out: it is being rolled out at
+  capture time.
 - `INGRESS-NGINX-LEFTOVER`: on Harvester 1.9.0 or later, the `rke2-ingress-nginx` HelmChart or the
   `nginx` ingress class still present next to Traefik; a warning while an upgrade is in progress.
   nginx alone (an upgrade-toolkit upgrade does not switch) is not reported.
@@ -653,8 +656,9 @@ capture time of the data.
   age, snapshot age and count, the maximum age of a failed migration still counted, the lowest
   acceptable Longhorn minimal available storage percentage, metric warning thresholds, the number of
   volumes a Longhorn integrity finding names (`longhorn_detail_max_volumes`, 10), the window of
-  `LONGHORN-IM-RESTARTS` (`longhorn_im_restart_recent_days`, 7) and the upgrade readiness
-  thresholds); see
+  `LONGHORN-IM-RESTARTS` (`longhorn_im_restart_recent_days`, 7), the age under which a system pod
+  that never restarted is left out of `SYSTEM-PODS-UNHEALTHY` (`system_pods_min_age_minutes`, 5) and the
+  upgrade readiness thresholds); see
   `examples/config.yaml` and the `DEFAULTS` dictionary in `harvester_reports/config.py` for every
   key.
 

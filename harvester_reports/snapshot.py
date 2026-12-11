@@ -376,7 +376,7 @@ SYSTEM_POD_LABELS = ("app", "longhorn.io/component", "kubevirt.io")
 
 def slim_system_pod(o: dict) -> dict:
     """A pod of a system namespace: node, phase, Ready condition, per container restarts and last
-    termination, owner, and the labels app, longhorn.io/component and kubevirt.io."""
+    termination, owner, creation time, and the labels app, longhorn.io/component and kubevirt.io."""
     meta, spec, st = _d(o.get("metadata")), _d(o.get("spec")), _d(o.get("status"))
     ready = next((c for c in _l(st.get("conditions")) if isinstance(c, dict) and c.get("type") == "Ready"), None)
     containers = []
@@ -389,7 +389,7 @@ def slim_system_pod(o: dict) -> dict:
                            "lastState": {"terminated": {"reason": _s(term.get("reason")),
                                                         "finishedAt": _s(term.get("finishedAt"))}} if term else {}})
     owner = next((r for r in _l(meta.get("ownerReferences")) if isinstance(r, dict)), {})
-    out = _meta(o, labels=SYSTEM_POD_LABELS)
+    out = _meta(o, labels=SYSTEM_POD_LABELS, created=True)  # 0.14.0: creation time, for the age gate
     out["ownerReferences"] = [{"kind": _s(owner.get("kind")), "name": _s(owner.get("name"))}] if owner else []
     return {"metadata": out, "spec": {"nodeName": _s(spec.get("nodeName"))},
             "status": {"phase": _s(st.get("phase")),

@@ -20,6 +20,11 @@ the end and new JSON keys; PATCH for fixes.
 - For every bundle, the Collection tab lists the distinct lines of `bundleGenerationError.log` (the
   first 20, each cut at 300 characters), also in `report.json` (`cluster.bundle_generation_errors`,
   `cluster.bundle_generation_errors_total`).
+- `SYSTEM-PODS-UNHEALTHY` treats the Longhorn CSI pods (`csi-attacher`, `csi-provisioner`, `csi-resizer`,
+  `csi-snapshotter`, `longhorn-csi-plugin`, `longhorn-driver-deployer`) as core components: critical, since
+  no volume can be attached without them (the CSI crash loop seen after a cold boot). A pod younger than
+  `system_pods_min_age_minutes` (new, 5) that never restarted is left out, being rolled out at capture
+  time; system pods now keep their creation time.
 
 ## [0.13.0] - 2026-12-10
 
