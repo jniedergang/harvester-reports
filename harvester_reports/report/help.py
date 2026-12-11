@@ -194,6 +194,15 @@ KPI_HELP = {
     "checks not evaluable": "Checks that could not be evaluated (missing or unreadable data), summed over the rules; "
                             "listed per rule in Findings",
 }
+# 0.14.0: banners and blocks that are not table columns
+BANNER_HELP = {
+    "bundle_incomplete": "The support bundle has no yamls/ directory: its collector skipped every Kubernetes "
+                         "resource (often API discovery failing right after a cold boot). Host files and logs were "
+                         "read; every check that needs cluster objects is not evaluable.",
+    "generation_errors": "Distinct lines of bundleGenerationError.log, written by the support bundle collector for "
+                         "each list or log it could not read (first lines only). Lines about review APIs are common "
+                         "and harmless.",
+}
 SENTENCE_MAX = 220
 _SENTENCE = re.compile(r"^(.+?[.!?])(?:\s+(?=[A-Z])|$)", re.S)
 

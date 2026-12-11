@@ -7,6 +7,20 @@ follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI o
 (removed or renamed CSV columns or JSON keys); MINOR for new rules, options, CSV columns appended at
 the end and new JSON keys; PATCH for fixes.
 
+## [0.14.0] - unreleased
+
+### Sources and rules (lot S)
+
+- A support bundle without `yamls/` (its collector skipped every resource, for instance when API
+  discovery failed right after a cold boot) is audited in a degraded mode instead of stopping with "no
+  yamls/ directory found": host files and logs are read and the host checks run, every rule that needs
+  cluster objects is not evaluable, the VM list is empty. A banner above the tabs and the Collection tab
+  say so and quote the first distinct lines of `bundleGenerationError.log`; the CLI summary adds a
+  "degraded mode" line; `report.json` gains `cluster.bundle_incomplete` (additive).
+- For every bundle, the Collection tab lists the distinct lines of `bundleGenerationError.log` (the
+  first 20, each cut at 300 characters), also in `report.json` (`cluster.bundle_generation_errors`,
+  `cluster.bundle_generation_errors_total`).
+
 ## [0.13.0] - 2026-12-10
 
 **Upgrading: re-apply the read-only role** (`kubectl apply -f examples/rbac-readonly.yaml`, or

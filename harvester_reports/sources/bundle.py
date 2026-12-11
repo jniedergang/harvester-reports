@@ -76,6 +76,9 @@ CREATED_RE = re.compile(r"^bundle_?created_?at:\s*[\"']?(\d{4}-\d\d-\d\dT\d\d:\d
 # "Failed to get /apis/policy/v1/namespaces/<ns>/poddisruptionbudgets: <reason>"
 GENERATION_ERRORS = "bundleGenerationError.log"
 PDB_ERROR_RE = re.compile(r"/apis/policy/v1(?:beta1)?/namespaces/([^/\s:]+)/poddisruptionbudgets\b")
+# 0.14.0: the distinct lines of bundleGenerationError.log kept for the report (first ones, in file order)
+GENERATION_ERRORS_MAX = 20
+GENERATION_ERROR_LINE_MAX = 300
 # metadata, spec and status keys kept from a virt-launcher pod (see slim_launcher_pod)
 # metadata.managedFields of a list item in block style: about half of the lines of a bundle file,
 # never used; removed before parsing to halve the YAML load time
@@ -214,8 +217,12 @@ def _collected_at(path: str):
 
 def _metadata_time(yamls: str):
     """bundlecreatedat of the metadata.yaml next to yamls/ (a renamed bundle keeps it)."""
+    return _metadata_time_in(os.path.dirname(yamls))
+
+
+def _metadata_time_in(base: str):
     try:
-        with open(os.path.join(os.path.dirname(yamls), METADATA), encoding="utf-8") as fh:
+        with open(os.path.join(base, METADATA), encoding="utf-8") as fh:
             m = CREATED_RE.search(fh.read(65536))
     except (OSError, UnicodeDecodeError):
         return None
@@ -243,7 +250,55 @@ def _pdb_unreadable(yamls: str):
         return set()
 
 
-def _load_dir(root: str, groups=None, stamp_source=None, namespaces=None) -> Snapshot:
+def _generation_errors(base: str):
+    """The first GENERATION_ERRORS_MAX distinct lines of bundleGenerationError.log in base (each cut to
+    GENERATION_ERROR_LINE_MAX characters) and the number of distinct lines; ([], 0) without the file."""
+    seen, kept = set(), []
+    try:
+        with open(os.path.join(base, GENERATION_ERRORS), encoding="utf-8", errors="replace") as fh:
+            text = fh.read(16 * 1024 * 1024)
+    except OSError:
+        return [], 0
+    for line in text.splitlines():
+        line = line.strip()
+        if line and line not in seen:
+            seen.add(line)
+            if len(kept) < GENERATION_ERRORS_MAX:
+                kept.append(line[:GENERATION_ERROR_LINE_MAX])
+    return kept, len(seen)
+
+
+def _bundle_base(root: str):
+    """The top directory of a bundle without yamls/: root or its single child holding
+    bundleGenerationError.log, metadata.yaml or nodes/; None when it does not look like a bundle."""
+    def looks(d):
+        return any(os.path.exists(os.path.join(d, n)) for n in (GENERATION_ERRORS, METADATA)) \
+            or os.path.isdir(os.path.join(d, "nodes"))
+    if looks(root):
+        return root
+    try:
+        children = [os.path.join(root, n) for n in os.listdir(root) if os.path.isdir(os.path.join(root, n))]
+    except OSError:
+        return None
+    found = [d for d in children if looks(d)]
+    return found[0] if len(found) == 1 else None
+
+
+def _incomplete_snapshot(root: str, stamp_source=None, has_nodes=False) -> Snapshot:
+    """A bundle without yamls/ (the collector skipped every resource, for instance when API discovery
+    failed): no object at all, only its capture time and generation errors; the host files are read
+    as for any bundle. SourceError when root does not look like a bundle."""
+    base = _bundle_base(root) or (root if has_nodes else None)
+    if base is None:
+        raise SourceError("no yamls/ directory found in the bundle", code="bundle_no_yamls")
+    snap = Snapshot(source="bundle")
+    snap.bundle_incomplete = True
+    snap.collected_at = _collected_at(stamp_source or base) or _metadata_time_in(base)
+    snap.generation_errors, snap.generation_errors_total = _generation_errors(base)
+    return snap
+
+
+def _load_dir(root: str, groups=None, stamp_source=None, namespaces=None, has_nodes=False) -> Snapshot:
     try:
         import yaml
     except ImportError:
@@ -252,8 +307,9 @@ def _load_dir(root: str, groups=None, stamp_source=None, namespaces=None) -> Sna
     snap = Snapshot(source="bundle")
     yamls = _find_yamls(root)
     if yamls is None:
-        raise SourceError("no yamls/ directory found in the bundle", code="bundle_no_yamls")
+        return _incomplete_snapshot(root, stamp_source, has_nodes)
     snap.collected_at = _collected_at(stamp_source or yamls) or _metadata_time(yamls)
+    snap.generation_errors, snap.generation_errors_total = _generation_errors(os.path.dirname(yamls))
     seen_groups = set(groups or ())
     snap.event_namespaces = set()
     pdb_files = set()
@@ -341,7 +397,9 @@ def load_bundle(path: str, host_files: bool = True) -> Snapshot:
                             or (os.path.basename(member) in (METADATA, GENERATION_ERRORS) and member.count("/") <= 1)):
                         zf.extract(member, tmp)
             stamp = next((n for n in names if STAMP_RE.search(n)), None) or os.path.basename(path)
-            snap = _load_dir(tmp, groups=_zip_groups(names), stamp_source=stamp, namespaces=_collected_namespaces(names))
+            has_nodes = any("nodes" in n.split("/")[:2] for n in names)
+            snap = _load_dir(tmp, groups=_zip_groups(names), stamp_source=stamp, namespaces=_collected_namespaces(names),
+                             has_nodes=has_nodes)
     else:
         snap = _load_dir(path)
     if host_files:

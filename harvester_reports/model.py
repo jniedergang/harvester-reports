@@ -421,6 +421,12 @@ class ClusterFacts:
     upgrade: Optional[dict] = None
     # 0.13.0 lot C: virt-launcher pods whose VMI no longer exists (VMI-STATE-DESYNC), None when not read
     orphan_launcher_pods: Optional[List[dict]] = None
+    # 0.14.0: the support bundle holds no Kubernetes object (no yamls/): host checks only, every rule that
+    # needs cluster resources is na; the distinct lines of bundleGenerationError.log (first ones) and their
+    # number, None for a live read or a report written before 0.14.0
+    bundle_incomplete: bool = False
+    bundle_generation_errors: Optional[List[str]] = None
+    bundle_generation_errors_total: Optional[int] = None
 
     # --- 0.13.0 accessors for the rules ---------------------------------------------------------
     # Every 0.13.0 kind is a list of slim dicts in the Kubernetes shape (metadata / spec / status,
@@ -772,6 +778,9 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
                       settings_read="Setting" in snap.objects)
     c.collected = sorted(snap.collected | set(snap.objects))
     c.collected_at = snap.collected_at
+    c.bundle_incomplete = bool(getattr(snap, "bundle_incomplete", False))
+    c.bundle_generation_errors = getattr(snap, "generation_errors", None)
+    c.bundle_generation_errors_total = getattr(snap, "generation_errors_total", None)
     for n in snap.objects.get("Node", []):
         c.nodes.append(_node(n))
     for nad in snap.objects.get("NetworkAttachmentDefinition", []):

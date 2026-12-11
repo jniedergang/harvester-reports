@@ -278,6 +278,18 @@ guest agent connection and no live metrics, so only the rules that need those (C
 vCPU delay, RX drops) are reported as "not evaluable" instead of pass or finding. Guest drivers
 cannot be queried from a bundle: the report says so, and `--drivers-csv` supplies them.
 
+A bundle generated too soon after a cold boot can hold no `yamls/` directory at all: its collector
+skips every resource when API discovery fails (a stale aggregated API, for instance) and says so in
+`bundleGenerationError.log`. Such a bundle is audited in a degraded mode (0.14.0): the host files and
+logs are read and the host checks run, every rule that needs cluster objects is "not evaluable", and
+the VM list is empty. A banner above the tabs and the Collection tab say so, quote the first distinct
+lines of `bundleGenerationError.log`, and advise generating a new bundle a few minutes later; the CLI
+summary adds a "degraded mode" line, and `report.json` sets `cluster.bundle_incomplete`. The exit code
+is the one of any audit that read no VM (1). For any bundle, the Collection tab lists the distinct
+lines of `bundleGenerationError.log` (the first 20, each cut at 300 characters; lines about review
+APIs are common and harmless), also in `report.json` (`cluster.bundle_generation_errors`, and
+`cluster.bundle_generation_errors_total` for the number of distinct lines).
+
 ## Host analysis
 
 Since 0.8.0 the audit also checks the hosts (rules with scope `host`, Hosts tab, `hosts.csv`).

@@ -454,6 +454,11 @@ class Snapshot:
     # namespaces whose PodDisruptionBudgets a bundle holds (read, or collected with none); None for
     # a live read, where every namespace's budgets are listed
     pdb_namespaces: Optional[Set[str]] = None
+    # 0.14.0: a support bundle without yamls/ (no Kubernetes object at all), and the distinct lines of its
+    # bundleGenerationError.log (first ones) with their number; None for a live read
+    bundle_incomplete: bool = False
+    generation_errors: Optional[List[str]] = None
+    generation_errors_total: Optional[int] = None
 
     def add(self, kind: str, items: List[dict]) -> None:
         self.objects.setdefault(kind, []).extend(items)
