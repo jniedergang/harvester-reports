@@ -37,6 +37,9 @@ the end and new JSON keys; PATCH for fixes.
   system pod by namespace and name, a VM's virt-launcher pod by its VM, any other by its uid), the five
   top pods first; qemu kills stay with `VM-QEMU-OOM`, and the line count stays. System pods now keep
   their uid.
+- `report.json` size: measured on a large real bundle, the VM records are dominated by the host-model CPU
+  labels of the launcher node selector and by the disks, both read by rules; no VM field is dropped (the
+  keys of `report.json` only ever grow). A test bounds the bytes per VM on a large synthetic cluster.
 
 ## [0.13.0] - 2026-12-10
 
