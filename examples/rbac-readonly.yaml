@@ -82,7 +82,8 @@ rules:
 - apiGroups: ["networking.k8s.io"]
   resources: [ingressclasses]
   verbs: [get, list]
-# 0.14.0: namespace names only, to list the pods of the system namespaces one namespace at a time
+# 0.14.0: to read the namespace names (list returns whole Namespace objects, the audit keeps only the
+# names), then list the pods of the system namespaces one namespace at a time
 # (without this rule the audit falls back to one list over all namespaces)
 - apiGroups: [""]
   resources: [namespaces]
