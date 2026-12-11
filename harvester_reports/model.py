@@ -820,6 +820,14 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
     for kind in SLIM_KINDS:
         if kind in snap.collected or kind in snap.objects:
             c.set_kind(kind, snap.objects.get(kind, []))
+    # 0.14.0 (LONGHORN-HOTPLUG-ORPHAN): the running virt-launcher pods (already slim) and the claim names
+    if "LauncherPod" in snap.collected:
+        c.set_kind("LauncherPod", snap.objects.get("LauncherPod", []))
+    if "PersistentVolumeClaim" in snap.collected:
+        c.set_kind("PersistentVolumeClaim", [
+            {"metadata": {"namespace": str((x.get("metadata") or {}).get("namespace") or ""),
+                          "name": str((x.get("metadata") or {}).get("name") or "")}}
+            for x in snap.objects.get("PersistentVolumeClaim", []) if isinstance(x, dict)])
     if c.kind_collected("HarvesterUpgrade"):
         c.upgrade = upgrade_summary(c.kind_items("HarvesterUpgrade"))
     if "LonghornVolume" in snap.collected:  # count_above volumes of the known issues

@@ -544,7 +544,7 @@ evaluable.
 
 ## Longhorn integrity
 
-Since 0.13.0 ten rules check the Longhorn objects themselves (engines, replicas, volume attachments,
+Since 0.13.0 ten rules (eleven in 0.14.0) check the Longhorn objects themselves (engines, replicas, volume attachments,
 backing images, instance managers, orphans, backup targets, settings, and Harvester's RWX exports)
 for states that are known upstream to stall a volume or a node drain. They are cluster-level rules:
 each signal gives one finding whose detail names the first `longhorn_detail_max_volumes` (10) volumes
@@ -577,6 +577,13 @@ state are left out), and the rule texts say which transient state could still sh
   `storage-network` and `rwx-network` settings, with its age.
 - `BACKUP-TARGET-UNAVAILABLE` shows the condition message without any URL (the scheme only), like the
   rest of the report.
+- `LONGHORN-HOTPLUG-ORPHAN` (0.14.0) reads the KubeVirt hotplug attachment pods (`hp-volume-*`, label
+  `kubevirt.io=hotplug-disk`) of the VM namespaces, from the pods already listed (no new grant): a Running
+  or Pending one whose owner virt-launcher pod is gone or not running (never garbage collected, its volumes
+  stay attached to the node), one Pending for longer than `longhorn_hotplug_pending_minutes` (10) or
+  Failed while its VM runs (the hotplugged volumes are not available to the guest), and a claim it mounts
+  that no longer exists. A finished pod of a gone VM is harmless and left out. Only the name, owner,
+  node, claim names, phase and scheduling reason of these pods are kept.
 ## Upgrade readiness rules
 
 Since 0.13.0, ten cluster rules read the upgrade, Rancher, fleet and Longhorn objects to say whether
@@ -667,7 +674,8 @@ capture time of the data.
   acceptable Longhorn minimal available storage percentage, metric warning thresholds, the number of
   volumes a Longhorn integrity finding names (`longhorn_detail_max_volumes`, 10), the window of
   `LONGHORN-IM-RESTARTS` (`longhorn_im_restart_recent_days`, 7), the age under which a system pod
-  that never restarted is left out of `SYSTEM-PODS-UNHEALTHY` (`system_pods_min_age_minutes`, 5) and the
+  that never restarted is left out of `SYSTEM-PODS-UNHEALTHY` (`system_pods_min_age_minutes`, 5), the time
+  after which a Pending hotplug pod is failing (`longhorn_hotplug_pending_minutes`, 10) and the
   upgrade readiness thresholds); see
   `examples/config.yaml` and the `DEFAULTS` dictionary in `harvester_reports/config.py` for every
   key.
@@ -898,6 +906,7 @@ needs a guest or VM restart.
 | `LONGHORN-BACKING-IMAGE-UNHEALTHY` | Longhorn backing image without a ready copy | warning | [link](https://github.com/harvester/harvester/issues/10453) |
 | `LONGHORN-DISK-PRESSURE` | Longhorn disk short of free space or not schedulable | warning | [link](https://longhorn.io/docs/1.9.0/references/settings/) |
 | `LONGHORN-EXPANSION-ERROR` | Longhorn volume expansion error | warning | [link](https://github.com/longhorn/longhorn/issues/5513) |
+| `LONGHORN-HOTPLUG-ORPHAN` | Hotplug volume attachment pod orphaned or failing | warning | [link](https://kubevirt.io/user-guide/storage/hotplug_volumes/) |
 | `LONGHORN-IM-RESTARTS` | Longhorn instance manager restarts | warning | [link](https://github.com/longhorn/longhorn/issues/9851) |
 | `LONGHORN-MULTIPLE-ACTIVE-ENGINES` | Longhorn volume with more than one active engine | critical | [link](https://github.com/longhorn/longhorn/issues/6642) |
 | `LONGHORN-ORPHAN-INSTANCE` | Orphaned Longhorn engine or replica process | warning | [link](https://github.com/longhorn/longhorn/issues/6764) |

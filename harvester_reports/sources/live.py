@@ -63,12 +63,15 @@ RESOURCES = {
     "HelmChart": "helmcharts.helm.cattle.io",
     "IngressClass": "ingressclasses.networking.k8s.io",
     "SystemPod": "pods",
+    # 0.14.0: KubeVirt hotplug attachment pods (label selector below)
+    "HotplugPod": "pods",
 }
 # kind -> field selector: only Warning events are listed
 FIELD_SELECTORS = {"Event": "type=Warning"}
 # kind -> label selector: only virt-launcher pods are listed, and only their scheduling fields kept
 # 0.13.0: system pods are every pod but the virt-launcher ones, kept for the system namespaces only
-SELECTORS = {"LauncherPod": "kubevirt.io=virt-launcher", "SystemPod": "kubevirt.io!=virt-launcher"}
+SELECTORS = {"LauncherPod": "kubevirt.io=virt-launcher", "SystemPod": "kubevirt.io!=virt-launcher",
+             "HotplugPod": "kubevirt.io=hotplug-disk"}
 # kind -> the one namespace listed (instead of all namespaces)
 NAMESPACED = {"HelmChart": "kube-system"}
 # kinds whose API may not exist on a cluster (Longhorn not installed, older Harvester): absence is not an error

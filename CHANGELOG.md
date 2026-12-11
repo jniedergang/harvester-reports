@@ -37,6 +37,12 @@ the end and new JSON keys; PATCH for fixes.
   system pod by namespace and name, a VM's virt-launcher pod by its VM, any other by its uid), the five
   top pods first; qemu kills stay with `VM-QEMU-OOM`, and the line count stays. System pods now keep
   their uid.
+- New rule `LONGHORN-HOTPLUG-ORPHAN` (warning): a KubeVirt hotplug attachment pod (`hp-volume-*`) whose
+  owner virt-launcher pod is gone or not running, one Pending for longer than
+  `longhorn_hotplug_pending_minutes` (new, 10) or Failed while its VM runs, or one mounting a claim that
+  no longer exists. The hotplug pods are a new optional kind, `HotplugPod`, read from the pods files of a
+  bundle and live with the label selector `kubevirt.io=hotplug-disk` (the role already grants `pods`).
+- `report.json`: `cluster.kinds_count` also counts `LauncherPod`, `PersistentVolumeClaim` and `HotplugPod`.
 - `report.json` size: measured on a large real bundle, the VM records are dominated by the host-model CPU
   labels of the launcher node selector and by the disks, both read by rules; no VM field is dropped (the
   keys of `report.json` only ever grow). A test bounds the bytes per VM on a large synthetic cluster.

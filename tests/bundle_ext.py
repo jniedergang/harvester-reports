@@ -160,6 +160,17 @@ HEALTHY = {
         "status": {"phase": "Running", "conditions": _ready() + _ready("PodScheduled"),
                    "containerStatuses": [{"name": "instance-manager", "ready": True, "restartCount": 0,
                                           "lastState": {}}]}}]),
+    # 0.14.0: a hotplug attachment pod of the demo VM namespace, owned by a running launcher pod of the fixture
+    # (extended_bundle appends it to the demo pods file)
+    "HotplugPod": ("namespaced/demo/v1/pods.yaml", [{
+        "apiVersion": "v1", "kind": "Pod", "metadata": _meta("hp-volume-abcde", "demo", labels={
+            "kubevirt.io": "hotplug-disk"}, ownerReferences=[{"kind": "Pod", "name": "virt-launcher-linux-app-bbbbb",
+                                                               "uid": "u-launcher", "controller": True}]),
+        "spec": {"nodeName": "node-a", "containers": [{"name": "hotplug-disk", "image": "virt-launcher",
+                                                       "env": [{"name": "TOKEN", "value": "secret"}]}],
+                 "volumes": [{"name": "win-sql-data", "persistentVolumeClaim": {"claimName": "win-sql-data"}},
+                             {"name": "hotplug-disks", "emptyDir": {}}]},
+        "status": {"phase": "Running", "conditions": _ready() + _ready("PodScheduled")}}]),
 }
 KINDS = tuple(HEALTHY)
 
@@ -202,6 +213,14 @@ def extended_bundle(tmp_path, overrides=None, drop=(), name="supportbundle_demo_
             continue
         if kind == "SystemPod":
             continue  # written below, next to any pods file of the namespace
+        if kind == "HotplugPod":  # appended to the demo pods file, next to the launcher pods it belongs to
+            path = os.path.join(root, "yamls", *rel.split("/"))
+            with open(path) as fh:
+                doc = yaml.safe_load(fh)
+            doc["items"] = (doc.get("items") or []) + list(overrides.get(kind, items))
+            with open(path, "w") as fh:
+                fh.write(yaml.safe_dump(doc, default_flow_style=False, sort_keys=False))
+            continue
         write_kind(root, kind, overrides.get(kind, items))
     if "SystemPod" not in drop:
         pods = overrides.get("SystemPod", HEALTHY["SystemPod"][1])

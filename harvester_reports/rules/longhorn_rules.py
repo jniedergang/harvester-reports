@@ -34,6 +34,7 @@ HV_NFS_12081 = "https://github.com/harvester/harvester/issues/12081"
 HV_NFS_9806 = "https://github.com/harvester/harvester/issues/9806"
 LH_IM_PROBE_9851 = "https://github.com/longhorn/longhorn/issues/9851"
 LH_IM_PROBE_PR = "https://github.com/longhorn/longhorn-manager/pull/3339"
+KV_HOTPLUG_DOC = "https://kubevirt.io/user-guide/storage/hotplug_volumes/"
 
 FAILED_COPY_STATES = ("failed", "failed-and-cleanup", "unknown")
 # Longhorn settings that carry a storage network: storage-network, and the RWX one under both names
@@ -564,6 +565,52 @@ def _im_restarts(vms, cluster, cfg):
                             % (cfg["longhorn_im_restart_recent_days"], len(per_node), _listing(items, cfg)))])
 
 
+# --- LONGHORN-HOTPLUG-ORPHAN (0.14.0) -----------------------------------------------------------
+
+def _hotplug_orphan(vms, cluster, cfg):
+    pods = cluster.kind_items("HotplugPod")
+    launchers = cluster.kind_items("LauncherPod")
+    if pods is None or launchers is None:
+        return [], counts(n=1)
+    running = {(_v(p["metadata"].get("namespace")), _name(p)) for p in launchers}
+    claims = cluster.kind_items("PersistentVolumeClaim")
+    known = None if claims is None else {(_v(c["metadata"].get("namespace")), _name(c)) for c in claims}
+    now = reference_time(cluster)
+    pending_limit = datetime.timedelta(minutes=cfg.get("longhorn_hotplug_pending_minutes", 10))
+    bad = []
+    for p in pods:
+        meta, st = p.get("metadata") or {}, p.get("status") or {}
+        ns, phase = _v(meta.get("namespace")), _v(st.get("phase"))
+        if phase not in ("Running", "Pending", "Failed"):
+            continue  # Succeeded: a finished pod holds nothing
+        owner = next((o for o in meta.get("ownerReferences") or [] if _v(o.get("kind")) == "Pod"), None)
+        owner_running = owner is not None and (ns, _v(owner.get("name"))) in running
+        why = []
+        if phase == "Failed":
+            if not owner_running:
+                continue  # a failed leftover of a gone VM pod: harmless
+            why.append("Failed")
+        elif owner is None:
+            why.append("no owner virt-launcher pod (never garbage collected)")
+        elif not owner_running:
+            why.append("owner virt-launcher pod %s not running" % _v(owner.get("name")))
+        if phase == "Pending":
+            created = parse_time(meta.get("creationTimestamp"))
+            age = None if created is None else now - created
+            if age is None or age > pending_limit:
+                reason = _v(st.get("unscheduledReason"))
+                why.append("Pending for %s%s" % (_hours(age) if age is not None else "an unknown time",
+                                                 " (%s)" % reason if reason else ""))
+        if known is not None:
+            why += ["claim %s missing" % c for c in (p.get("spec") or {}).get("claims") or [] if (ns, c) not in known]
+        if why:
+            bad.append("%s/%s: %s" % (ns, _name(p), ", ".join(why)))
+    if not bad:
+        return _result([])
+    return _result([Finding("LONGHORN-HOTPLUG-ORPHAN", "warning", "longhorn/hotplug-pods",
+                            "%d hotplug attachment pod(s) orphaned or failing: %s" % (len(bad), _listing(sorted(bad), cfg)))])
+
+
 LONGHORN_RULES = [
     Rule("LONGHORN-MULTIPLE-ACTIVE-ENGINES", "Longhorn volume with more than one active engine", "critical",
          "Longhorn volumes",
@@ -676,4 +723,15 @@ LONGHORN_RULES = [
          "Read the previous logs of the instance manager and the node load; upgrade Longhorn, reduce the "
          "replicas per disk, and check the network of the storage path.",
          False, [LH_IM_PROBE_9851, LH_IM_PROBE_PR], check_fleet=_im_restarts),
+    Rule("LONGHORN-HOTPLUG-ORPHAN", "Hotplug volume attachment pod orphaned or failing", "warning",
+         "Longhorn volumes",
+         "KubeVirt mounts a hotplugged volume through an attachment pod (hp-volume-*) owned by the VM's "
+         "virt-launcher pod. A Running or Pending one whose owner pod is gone or no longer running was never "
+         "garbage collected and keeps its volumes attached to the node; one Pending for longer than "
+         "longhorn_hotplug_pending_minutes (10), or Failed while its VM runs, means the hotplugged volumes are not "
+         "available to the guest; a claim it mounts that no longer exists is reported too. Not evaluable when the "
+         "hotplug or virt-launcher pods were not read.",
+         "Check the events of the attachment pod (scheduling, volume attach), detach and re-attach the hotplugged "
+         "volume, and delete an orphaned attachment pod once its VM is stopped or gone.",
+         False, [KV_HOTPLUG_DOC], check_fleet=_hotplug_orphan),
 ]

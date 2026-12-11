@@ -6,8 +6,8 @@ import zipfile
 
 from harvester_reports.config import YAML_REQUIRED
 from harvester_reports.errors import SourceError, make_error, read_error_reason
-from harvester_reports.snapshot import (SLIM_KINDS, Snapshot, is_system_namespace, slim_event, slim_items,
-                                       slim_launcher_pod, slim_pdb)
+from harvester_reports.snapshot import (HOTPLUG_LABEL, SLIM_KINDS, Snapshot, is_system_namespace, slim_event,
+                                       slim_items, slim_launcher_pod, slim_pdb)
 
 # (file name in a bundle, api group directory) -> kind
 FILES = {
@@ -66,7 +66,7 @@ FILES = {
 }
 # kinds read from a file of another kind: the pods of the system namespaces (pods.yaml, read for the
 # virt-launcher pods too); a bundle without any pods file has none of them
-DERIVED = {"SystemPod": ("pods.yaml", "v1")}
+DERIVED = {"SystemPod": ("pods.yaml", "v1"), "HotplugPod": ("pods.yaml", "v1")}
 FILE_NAMES = {name for name, _ in FILES}
 STAMP_RE = re.compile(r"(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)Z")
 # metadata.yaml at the root of a bundle (support bundle kit): bundlecreatedat: "2026-03-17T13:56:01Z"
@@ -99,6 +99,8 @@ SLIM_KEEP = {
                   "spec": ("nodeName",),
                   "status": ("phase", "conditions", "containerStatuses")},
     "HelmChart": {"metadata": META_KEEP}, "IngressClass": {"metadata": META_KEEP},
+    "HotplugPod": {"metadata": ("name", "namespace", "labels", "ownerReferences", "creationTimestamp"),
+                   "spec": ("nodeName", "volumes"), "status": ("phase", "conditions")},
     # managedFields date the node pause map (UPGRADE-STALLED); a few objects, cheap
     "HarvesterUpgrade": {"metadata": META_KEEP + ("managedFields",), "spec": None, "status": None},
 }
@@ -201,6 +203,26 @@ def _launcher_pods(text: str, yaml, loader):
                 and (pod.get("status") or {}).get("phase") == "Running":
             pods.append(slim_launcher_pod(pod))
     return pods
+
+
+def _hotplug_pods(text: str, yaml, loader):
+    """0.14.0: the KubeVirt hotplug attachment pods of a pods file, slimmed; only the items that carry the
+    hotplug label are parsed (a VM namespace holds many launcher pods). A file in another layout is parsed
+    in full."""
+    if "kubevirt.io: " + HOTPLUG_LABEL not in text and '"%s"' % HOTPLUG_LABEL not in text:
+        return []
+    chunks = _item_chunks(text)
+    if chunks is None:
+        return slim_items("HotplugPod", (yaml.load(text, Loader=loader) or {}).get("items"))
+    keep, parts = SLIM_KEEP["HotplugPod"], []
+    for item in chunks:
+        if not any(l.strip() == "kubevirt.io: " + HOTPLUG_LABEL for l in item):
+            continue
+        lines = _slim_item_text(item, keep).split("\n")
+        parts.append("\n".join(["- " + lines[0]] + ["  " + l for l in lines[1:]]))
+    if not parts:
+        return []
+    return slim_items("HotplugPod", (yaml.load("items:\n" + "\n".join(parts) + "\n", Loader=loader) or {}).get("items"))
 
 
 def _add_system_pods(snap, text, yaml, loader, relf):
@@ -338,6 +360,7 @@ def _load_dir(root: str, groups=None, stamp_source=None, namespaces=None, has_no
                 ns = parts[1] if parts[0] == "namespaced" and len(parts) > 1 else ""
                 if kind == "LauncherPod":
                     items = _launcher_pods(text, yaml, loader)
+                    snap.add("HotplugPod", _hotplug_pods(text, yaml, loader))
                     if is_system_namespace(ns):
                         _add_system_pods(snap, text, yaml, loader, os.path.relpath(path, yamls).replace(os.sep, "/"))
                 elif kind in SLIM_KINDS:
