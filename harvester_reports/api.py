@@ -142,6 +142,16 @@ def _facts_from_dict(data: dict):
     facts = _build(ClusterFacts, data or {})
     facts.errors = [_normalise_error(e) for e in facts.errors]
     facts.hosts = [h if isinstance(h, HostRecord) else _build(HostRecord, h) for h in facts.hosts or []]
+    # fix round: fields of a merged report.json that a renderer does arithmetic or lookups on
+    if not isinstance(facts.bundle_generation_errors_total, int) or isinstance(facts.bundle_generation_errors_total,
+                                                                               bool):
+        facts.bundle_generation_errors_total = None
+    if not isinstance(facts.bundle_generation_errors, list):
+        facts.bundle_generation_errors = []
+    facts.bundle_generation_errors = [str(x) for x in facts.bundle_generation_errors]
+    if not isinstance(facts.vm_metadata_keys, list):
+        facts.vm_metadata_keys = []
+    facts.vm_metadata_keys = [str(k) for k in facts.vm_metadata_keys]
     return facts
 
 
@@ -150,6 +160,9 @@ def _vm_from_dict(data: dict):
     from harvester_reports.model import VMRecord
     vm = _build(VMRecord, data)
     vm.drivers = [normalise_driver(d) for d in vm.drivers or []]
+    from harvester_reports.config import cut_metadata_value
+    values = vm.metadata_values if isinstance(vm.metadata_values, dict) else {}
+    vm.metadata_values = {str(k): cut_metadata_value(v) for k, v in values.items()}
     return vm
 
 
@@ -215,7 +228,16 @@ def _resolve_config(config) -> dict:
 # 63 characters, alphanumeric at both ends, with "-", "_" and "." inside.
 VM_METADATA_KEYS_MAX = 3
 _QUALIFIED_NAME = re.compile(r"[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?\Z")
-_DNS_SUBDOMAIN = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\Z")
+_DNS_SUBDOMAIN = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*\Z")
+# keys refused even when valid: they hold a whole object (the last applied spec, inline cloud-init user data
+# included; Harvester's volume claim templates) or guest user data, which the audit never reads
+_REFUSED_KEY_SUFFIXES = ("last-applied-configuration", "volumeclaimtemplates")
+_REFUSED_KEY_WORDS = ("userdata", "user-data", "user_data", "cloud-init", "cloudinit", "cloud_init")
+
+
+def _refused_key(key: str) -> bool:
+    name = key.rpartition("/")[2].lower()
+    return name.endswith(_REFUSED_KEY_SUFFIXES) or any(w in name for w in _REFUSED_KEY_WORDS)
 
 
 def _valid_qualified_name(key) -> bool:
@@ -240,6 +262,10 @@ def vm_metadata_keys(annotations=None, labels=None) -> List[str]:
                 raise ConfigError("invalid VM %s key %r: expected a Kubernetes qualified name ([prefix/]name, the "
                                   "name at most 63 characters, alphanumeric at both ends, with - _ . inside)"
                                   % (kind, key))
+            if _refused_key(key):
+                raise ConfigError("VM %s key %r is not allowed: it holds a whole object or cloud-init user data "
+                                  "(last applied configuration, volume claim templates, user data), which the "
+                                  "audit never reads" % (kind, key))
             column = "%s:%s" % (kind, key)
             if column not in out:
                 out.append(column)

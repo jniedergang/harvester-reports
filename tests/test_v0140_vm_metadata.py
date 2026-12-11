@@ -28,7 +28,7 @@ def _rows(text):
 # --- validation -------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("key", ["owner", "example.com/owner", "a.b-c.d/Team_Name.x-1", "x" * 63,
-                                 "%s/%s" % ("a" * 253, "b")])
+                                 "%s/%s" % (("a" * 63 + ".") * 3 + "a" * 61, "b")])
 def test_valid_keys(key):
     assert vm_metadata_keys([key], []) == ["annotation:" + key]
     assert vm_metadata_keys([], [key]) == ["label:" + key]
@@ -221,3 +221,54 @@ def test_cli_merge_of_reports_with_different_keys(tmp_path):
     assert vms[0][-2:] == ["label:" + LAB, "annotation:" + ANN]
     modern = {r[0]: r[-2:] for r in vms[1:] if r[2] == "win-modern"}
     assert modern == {"a": ["windows", ""], "b": ["", "100Mi"]}
+
+
+# --- fix round: bounded values, refused keys, malformed merge input --------------------------------
+
+def test_a_long_value_is_cut_at_read_time():
+    from harvester_reports.config import VM_METADATA_VALUE_MAX
+    from harvester_reports.model import attach_vm_metadata
+    from harvester_reports.snapshot import Snapshot
+    snap = Snapshot(source="test")
+    snap.objects["VirtualMachine"] = [{"metadata": {"namespace": "demo", "name": "vm1",
+                                                    "annotations": {"example.com/notes": "x" * 100000},
+                                                    "labels": {"owner": "team-a"}}}]
+    vm, facts = VMRecord(namespace="demo", name="vm1"), ClusterFacts()
+    attach_vm_metadata([vm], facts, snap, ["annotation:example.com/notes", "label:owner"])
+    value = vm.metadata_values["annotation:example.com/notes"]
+    assert VM_METADATA_VALUE_MAX == 256 and value == "x" * 256 + "…"
+    assert vm.metadata_values["label:owner"] == "team-a"
+    # the whole report stays small: the value is cut once, not repeated in full on every CSV row
+    result = AuditResult(tool_version="t", generated_at="2026-12-11T00:00:00Z", clusters=[ClusterAudit(name="c", source="test", harvester_version=None, vms=[vm],
+                                                cluster=facts, findings=[], counts={}, errors=[])])
+    assert len(render_json(result)) < 5000 and all(len(t) < 5000 for t in render_csv(result).values())
+
+
+@pytest.mark.parametrize("key", ["kubectl.kubernetes.io/last-applied-configuration",
+                                 "example.com/last-applied-configuration", "harvesterhci.io/volumeClaimTemplates",
+                                 "harvesterhci.io/cloud-init-userdata", "example.com/user-data", "cloudInit"])
+def test_keys_known_to_hold_whole_objects_or_user_data_are_refused(key):
+    with pytest.raises(ConfigError) as exc:
+        vm_metadata_keys([key], [])
+    assert "not allowed" in str(exc.value) and key in str(exc.value)
+
+
+def test_a_dns_label_of_the_prefix_is_at_most_63_characters():
+    with pytest.raises(ConfigError):
+        vm_metadata_keys(["%s.com/x" % ("a" * 64)], [])
+    assert vm_metadata_keys(["%s.com/x" % ("a" * 63)], [])
+
+
+def test_malformed_metadata_values_in_a_merged_report_do_not_crash(chosen):
+    doc = json.loads(render_json(chosen))
+    doc["clusters"][0]["vms"][0]["metadata_values"] = ["not", "a", "mapping"]
+    doc["clusters"][0]["vms"][1]["metadata_values"] = {"label:" + LAB: 12, "annotation:x": "y" * 1000}
+    doc["clusters"][0]["cluster"]["bundle_generation_errors"] = ["boom"]
+    doc["clusters"][0]["cluster"]["bundle_generation_errors_total"] = "12"
+    result = AuditResult.from_dict(doc)
+    vms = result.clusters[0].vms
+    assert vms[0].metadata_values == {} and vms[1].metadata_values["label:" + LAB] == "12"
+    assert len(vms[1].metadata_values["annotation:x"]) == 257
+    assert result.clusters[0].cluster.bundle_generation_errors_total is None
+    render_html(result)
+    render_csv(result)

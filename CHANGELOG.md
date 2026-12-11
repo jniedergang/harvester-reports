@@ -26,8 +26,13 @@ works, and lists the system pods over all namespaces as before.
   per key (`annotation: KEY`, `label: KEY`) in the Virtual machines tab, the Problems tab and the
   affected-targets tables, with a help tooltip; columns `annotation:KEY` / `label:KEY` appended at the end of
   `vms.csv` and `findings.csv`. `report.json` gains the additive fields `cluster.vm_metadata_keys` and, per
-  VM, `metadata_values`. A merged report shows the union of the keys, in first-seen order. A long value is
-  cut with an ellipsis in the tables, the full text in the cell title.
+  VM, `metadata_values`. A merged report shows the union of the keys, in first-seen order. Each value is cut
+  at read time at 256 characters followed by an ellipsis; a value of up to 256 characters that is wider
+  than its column is cut with an ellipsis in the tables, the full text in the cell title. Keys that hold a
+  whole object or guest user data are refused with `ConfigError` (any key ending in
+  `last-applied-configuration` or `volumeClaimTemplates`, or whose name contains `userdata`, `user-data`,
+  `cloud-init` or `cloudinit`). The `annotation:`/`label:` columns always come last, so a later fixed
+  column goes before them: read `vms.csv` and `findings.csv` by header name.
 - Upgrade tab: the "not evaluable" state badge uses the same font size and weight as the other states (it
   inherited the smaller, bold severity badge style).
 

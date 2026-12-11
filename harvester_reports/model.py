@@ -1194,7 +1194,9 @@ def build_model(snap: Snapshot, config: dict):
 
 def attach_vm_metadata(vms, facts: ClusterFacts, snap: Snapshot, keys) -> None:
     """0.14.0: keep, on each VM record, the values of the chosen keys ("annotation:KEY" / "label:KEY") read from
-    its VirtualMachine metadata, and record the keys on the cluster. Nothing else of the metadata is kept."""
+    its VirtualMachine metadata, and record the keys on the cluster. Nothing else of the metadata is kept, and
+    each value is cut at VM_METADATA_VALUE_MAX characters."""
+    from harvester_reports.config import cut_metadata_value
     facts.vm_metadata_keys = list(keys or [])
     if not facts.vm_metadata_keys:
         return
@@ -1210,5 +1212,5 @@ def attach_vm_metadata(vms, facts: ClusterFacts, snap: Snapshot, keys) -> None:
             kind, _, key = column.partition(":")
             found = source.get(kind) or {}
             if isinstance(found, dict) and key in found:
-                values[column] = "" if found[key] is None else str(found[key])
+                values[column] = cut_metadata_value(found[key])
         r.metadata_values = values

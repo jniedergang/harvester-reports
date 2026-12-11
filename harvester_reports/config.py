@@ -99,6 +99,18 @@ DEFAULTS = {
 }
 
 
+# Fix round of 0.14.0: characters kept of a chosen VM annotation or label value (--vm-annotation, --vm-label),
+# cut at read time with an ellipsis, so that a long value neither bloats report.json and the CSV files nor
+# brings a whole object into them.
+VM_METADATA_VALUE_MAX = 256
+VM_METADATA_CUT = "\u2026"
+
+
+def cut_metadata_value(value) -> str:
+    """A chosen VM metadata value as text, at most VM_METADATA_VALUE_MAX characters plus an ellipsis."""
+    text = "" if value is None else str(value)
+    return text if len(text) <= VM_METADATA_VALUE_MAX else text[:VM_METADATA_VALUE_MAX] + VM_METADATA_CUT
+
 def _check_value(key, value, origin):
     default = DEFAULTS[key]
     if isinstance(default, (int, float)):

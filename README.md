@@ -705,12 +705,21 @@ capture time of the data.
   for a target that is not a VM. Only the chosen keys are kept, every other annotation and label
   stays out of the report. A key must be a Kubernetes qualified name (`[prefix/]name`, the name at
   most 63 characters, alphanumeric at both ends, with `-`, `_` and `.` inside; the prefix a lower
-  case DNS subdomain), else the audit stops with a configuration error before reading anything.
+  case DNS subdomain, each label at most 63 characters), else the audit stops with a configuration
+  error before reading anything. Keys that hold a whole object or guest user data are refused the same
+  way: any key ending in `last-applied-configuration` (`kubectl.kubernetes.io/last-applied-configuration`
+  carries the whole VM spec, inline cloud-init user data included), any ending in `volumeClaimTemplates`
+  (`harvesterhci.io/volumeClaimTemplates`), and any whose name contains `userdata`, `user-data`,
+  `cloud-init` or `cloudinit`. Each value is cut at read time at 256 characters followed by `…`
+  (`VM_METADATA_VALUE_MAX` in `harvester_reports/config.py`), in `report.json`, the CSV files and the
+  HTML alike.
   `report.json` records the keys per cluster (`cluster.vm_metadata_keys`, `["annotation:KEY",
   "label:KEY"]`) and the values per VM (`metadata_values`, a mapping of those keys, a key the VM does
   not carry is absent). A merged report shows the union of the keys of its clusters, in first-seen
   order, empty where a cluster was audited without a key. Nothing new is read: the VMs are already
-  read in full.
+  read in full. The `annotation:` and `label:` columns always come last in `vms.csv` and
+  `findings.csv`: a fixed column added by a later release goes before them, so their position changes
+  with the release and with the keys chosen. Read these files by header name, not by position.
 
 ```bash
 harvester-reports audit --kubeconfig ./audit.yaml --cluster-name prod \
