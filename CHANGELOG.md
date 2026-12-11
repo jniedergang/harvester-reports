@@ -47,6 +47,16 @@ the end and new JSON keys; PATCH for fixes.
   labels of the launcher node selector and by the disks, both read by rules; no VM field is dropped (the
   keys of `report.json` only ever grow). A test bounds the bytes per VM on a large synthetic cluster.
 
+### Not in this release (lot S)
+
+- `LONGHORN-DISK-MISSING`: no bundle seen so far has a Longhorn disk that is not Ready (every disk of the
+  bundles checked, the cold-boot ones included, is Ready), so neither the signal nor the boot-time guard
+  against the documented false positive can be validated.
+- `HOST-NIC-NAME-UNPINNED`: still no bundle with a NIC inventory (links and NICs are empty on every bundle
+  checked), so a missing pin cannot be proven.
+- Review nits N3 (`LONGHORN-EXPANSION-ERROR` one pass per cluster) and N4 (`INGRESS-NGINX-LEFTOVER` not
+  evaluable with one source unread) were already fixed in 0.13.0.
+
 ## [0.13.0] - 2026-12-10
 
 **Upgrading: re-apply the read-only role** (`kubectl apply -f examples/rbac-readonly.yaml`, or
