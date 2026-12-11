@@ -69,6 +69,29 @@ works, and lists the system pods over all namespaces as before.
   labels of the launcher node selector and by the disks, both read by rules; no VM field is dropped (the
   keys of `report.json` only ever grow). A test bounds the bytes per VM on a large synthetic cluster.
 
+### Known issues
+
+Built-in table version `2026.12.11`, after a re-check of each entry against the upstream issues and release notes.
+
+- `KI-CVE-2025-1974-INGRESS-NGINX`: affects Harvester before 1.4.3 (was before 1.5.0), fixed in v1.4.3 or v1.5.0:
+  1.4.3 ships RKE2 v1.31.7 with the fixed ingress-nginx controller (harvester#7948). The fix text says the
+  admission webhook is re-enabled by the upgrade to 1.5.0 only (harvester#7956), by hand after 1.4.3.
+- `KI-PCIDEVICE-HOTPLUG-LIBVIRT55`: also affects 1.8.0 (fixed in v1.8.1 by the backport harvester#10371), now
+  fixed in v1.7.2 or v1.8.1; title updated.
+- `KI-CVE-2026-98432` and `KI-CVE-2026-99999-PWNESCAPE` cite the v1.8.3 release notes;
+  `KI-KUBECONFIG-ENDPOINT-REGRESSION` points to the hotfix image on the v1.7.2 release page.
+- New `KI-CVE-2024-21626-RUNC` (critical): runc container escape before Harvester 1.2.2, fixed in v1.2.2 or
+  v1.3.0 (RKE2 release notes). Version only.
+- New `KI-LONGHORN-V2-WORKQUEUE` (warning): kernel workqueue lockups with the Longhorn V2 data engine enabled
+  (Longhorn setting `v2-data-engine`), open upstream (harvester#11030), so no `fixed_in`.
+- `HOST-MGMT-BRIDGE-MAC-DRIFT`: the rule text says the upstream fix is planned for v1.11.0 (harvester#11260).
+- Left out, as no condition of the table can express them precisely: the default disk reserved percentage
+  before 1.7.0 (harvester#8200, a feature exposing the setting: the condition would hold on nearly every older
+  cluster), a VLAN bridge shown down in the UI when its link state is UNKNOWN (harvester#9140, needs the host
+  link states, which no condition reads), the validating webhook panic on VMs without resource limits
+  (harvester#12322, needs several per-VM and per-namespace facts together) and the vm-import-controller add-on
+  ignoring its storage class (harvester#11576, the add-on values are not collected).
+
 ### Not in this release
 
 - `LONGHORN-DISK-MISSING`: no bundle seen so far has a Longhorn disk that is not Ready (every disk of the

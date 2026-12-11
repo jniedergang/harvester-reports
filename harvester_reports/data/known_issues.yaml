@@ -2,30 +2,34 @@
 # An entry is kept only when its affected range and its fix are confirmed upstream.
 # Replace the whole table with `harvester-reports audit --known-issues FILE`.
 schema: 1
-version: "2026.12.10"
+version: "2026.12.11"
 entries:
 - id: KI-CVE-2025-1974-INGRESS-NGINX
   severity: critical
   title: ingress-nginx admission controller vulnerable to CVE-2025-1974
   description: >-
-    The rke2-ingress-nginx controller shipped before Harvester 1.5.0 is vulnerable to CVE-2025-1974
-    (IngressNightmare): anything that can reach its admission webhook from the pod network can run code in the
-    controller and read the cluster's secrets. The mitigation is to disable the admission webhook, which the tool
-    cannot see: check it before dismissing the finding.
+    The rke2-ingress-nginx controller shipped before Harvester 1.4.3 is vulnerable to CVE-2025-1974
+    (IngressNightmare); 1.4.3 ships RKE2 v1.31.7, whose ingress-nginx controller v1.12.1 carries the fix: anything
+    that can reach its admission webhook from the pod network can run code in the controller and read the cluster's
+    secrets. The mitigation is to disable the admission webhook, which the tool cannot see: check it before
+    dismissing the finding.
   versions:
-    harvester: ["<1.5.0"]
+    harvester: ["<1.4.3"]
   condition:
     any:
     - kind_present: {kind: HelmChart, name: rke2-ingress-nginx}
     - kind_present: {kind: IngressClass, name: nginx}
   refs:
   - https://github.com/harvester/harvester/issues/7941
+  - https://github.com/harvester/harvester/issues/7948
+  - https://github.com/rancher/rke2/releases/tag/v1.31.7%2Brke2r1
   - https://github.com/harvester/harvester/issues/7956
-  fixed_in: v1.5.0
+  fixed_in: v1.4.3 or v1.5.0
   fix: >-
     Until then, disable the ingress-nginx admission webhook with a HelmChartConfig for rke2-ingress-nginx
-    (controller.admissionWebhooks.enabled false), as described in the referenced issue. After the upgrade to
-    1.5.0, re-enable the admission webhook.
+    (controller.admissionWebhooks.enabled false), as described in the referenced issue. After the upgrade,
+    re-enable the admission webhook: the upgrade to 1.5.0 does it itself, after 1.4.3 remove that setting by
+    hand.
 - id: KI-LH-PROXY-BACKING-IMAGE
   severity: critical
   title: Backing image downloads fail with an HTTP proxy on Harvester 1.7
@@ -90,6 +94,7 @@ entries:
   refs:
   - https://github.com/harvester/harvester/issues/12110
   - https://github.com/harvester/harvester/issues/12238
+  - https://github.com/harvester/harvester/releases/tag/v1.8.3
   fixed_in: v1.8.3 or v1.9.1
   fix: >-
     Upgrade the cluster; the 1.7 line has no release carrying the fix.
@@ -104,25 +109,27 @@ entries:
   refs:
   - https://github.com/harvester/harvester/issues/11998
   - https://github.com/harvester/harvester/issues/12237
+  - https://github.com/harvester/harvester/releases/tag/v1.8.3
   fixed_in: v1.8.3 or v1.9.1
   fix: >-
     Upgrade the cluster; the 1.7 line has no release carrying the fix.
 - id: KI-PCIDEVICE-HOTPLUG-LIBVIRT55
   severity: warning
-  title: PCI passthrough VMs fail with a hotplugged volume on Harvester 1.7.0 and 1.7.1
+  title: PCI passthrough VMs fail with a hotplugged volume on Harvester 1.7.0, 1.7.1 and 1.8.0
   description: >-
-    On Harvester 1.7.0 and 1.7.1 a VM with a PCI passthrough device fails to sync when a volume is hotplugged
+    On Harvester 1.7.0, 1.7.1 and 1.8.0 a VM with a PCI passthrough device fails to sync when a volume is hotplugged
     into it (libvirt error code 55, "transient domains do not have any persistent config"), which guest clusters
     with CSI volumes on GPU nodes do. The finding means PCI passthrough is enabled on a device of the cluster;
     whether a passthrough VM also has a hotplugged volume is not checked.
   versions:
-    harvester: [">=1.7.0 <1.7.2"]
+    harvester: [">=1.7.0 <1.7.2", ">=1.8.0 <1.8.1"]
   condition:
     field_equals: {kind: PciDeviceClaim, field: status.passthroughEnabled, equals: true}
   refs:
   - https://github.com/harvester/harvester/issues/10505
+  - https://github.com/harvester/harvester/issues/10371
   - https://github.com/harvester/harvester/issues/10029
-  fixed_in: v1.7.2
+  fixed_in: v1.7.2 or v1.8.1
   fix: >-
     Until the upgrade, do not hotplug volumes into VMs that use PCI passthrough.
 - id: KI-ARM-CPU-PINNING
@@ -185,9 +192,10 @@ entries:
   - https://github.com/harvester/harvester/issues/11129
   - https://github.com/harvester/harvester/issues/11161
   - https://github.com/harvester/harvester/issues/11152
+  - https://github.com/harvester/harvester/releases/tag/v1.7.2
   fixed_in: v1.7.3 or v1.8.2
   fix: >-
-    Upgrade the cluster, or apply the hotfix referenced in the issues.
+    Upgrade the cluster, or apply the hotfix image described on the v1.7.2 release page.
 - id: KI-NIC-RENAME-1-7-0
   severity: critical
   title: Upgrade from 1.6 to 1.7.0 can rename network interfaces
@@ -246,3 +254,37 @@ entries:
   fixed_in: v1.4.3 or v1.5.1
   fix: >-
     Upgrade the cluster.
+- id: KI-CVE-2024-21626-RUNC
+  severity: critical
+  title: runc container escape (CVE-2024-21626) before Harvester 1.2.2
+  description: >-
+    The runc shipped with RKE2 before Harvester 1.2.2 leaks a host file descriptor into the container
+    (CVE-2024-21626, Leaky Vessels): a container started from a crafted image, or a crafted exec, can reach the host
+    filesystem. Harvester 1.2.2 (RKE2 v1.26.15) and 1.3.0 (RKE2 v1.27.10) ship runc 1.1.12 or later.
+  versions:
+    harvester: ["<1.2.2"]
+  refs:
+  - https://github.com/rancher/rke2/releases/tag/v1.26.13%2Brke2r1
+  - https://github.com/harvester/harvester/releases/tag/v1.2.2
+  - https://github.com/harvester/harvester/releases/tag/v1.3.0
+  fixed_in: v1.2.2 or v1.3.0
+  fix: >-
+    Upgrade the cluster; until then, run only trusted images on it.
+- id: KI-LONGHORN-V2-WORKQUEUE
+  severity: warning
+  title: Kernel workqueue lockups with the Longhorn V2 data engine
+  description: >-
+    With the Longhorn V2 data engine enabled, the SPDK reactor threads can fully occupy the CPUs of their CPU mask
+    while kernel interrupts and workqueues still run there: the kernel logs "BUG: workqueue lockup", rke2-server
+    becomes unstable and the node can fail. Open upstream, no release carries a fix yet. The finding means the V2
+    data engine is enabled; whether the node already logged a lockup is not checked.
+  condition:
+    setting: {name: v2-data-engine, source: longhorn, equals: "true"}
+  refs:
+  - https://github.com/harvester/harvester/issues/11030
+  - https://github.com/harvester/harvester/issues/11054
+  - https://harvesterhci.io/kb/longhorn-v2-workqueue-lockup/
+  fix: >-
+    Keep the kernel interrupts and workqueues off the CPUs dedicated to SPDK (IRQ affinity and workqueue CPU mask),
+    or enable the Longhorn data engine interrupt mode, as the Harvester knowledge base article on the Longhorn V2
+    workqueue lockup describes; disable the V2 data engine where it is not needed.

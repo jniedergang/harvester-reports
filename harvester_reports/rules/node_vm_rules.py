@@ -475,9 +475,9 @@ NODE_VM_RULES = [
     Rule("HOST-MGMT-BRIDGE-MAC-DRIFT", "Management bridge MAC differs from its uplink", "critical", "host",
          "Since Harvester 1.7.0 (NetworkManager) the mgmt-br bridge no longer pins its MAC to mgmt-bo: it takes the "
          "lowest MAC of its ports, a VM tap device, and when that VM stops or migrates the management address and the "
-         "VIP move, cutting management for minutes (harvester#11260, open). Needs the host links with their MACs "
-         "(the `ip link` of a full supportconfig); not evaluable otherwise. A bridge that happens to hold the bond's "
-         "MAC passes even when not pinned.",
+         "VIP move, cutting management for minutes (harvester#11260, open, fix planned for v1.11.0). Needs the host "
+         "links with their MACs (the `ip link` of a full supportconfig); not evaluable otherwise. A bridge that "
+         "happens to hold the bond's MAC passes even when not pinned.",
          "Pin the bridge MAC to the bond's: nmcli connection modify bridge-mgmt bridge.mac-address <mgmt-bo MAC>, "
          "made persistent as in the Harvester known-issue documentation.",
          False, [HV_MGMT_BR_MAC, HV_MGMT_BR_DOC], check_fleet=_mgmt_bridge_mac),
