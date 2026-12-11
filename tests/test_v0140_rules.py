@@ -135,3 +135,75 @@ def test_rebuild_pass_has_no_per_node_detail_and_no_finding_from_it_alone():
 def test_replica_keeps_its_desired_state():
     r = slim_items("LonghornReplica", [_stopped("a0", "node-a")])[0]
     assert r["spec"]["desireState"] == "running"
+
+
+# --- HOST-KERNEL-ERRORS: OOM kills named by pod --------------------------------------------------
+
+def _host_rules():
+    from harvester_reports.rules.base import all_rules
+    return {r.id: r for r in all_rules()}
+
+
+U1, U2, U3, U4 = ("1e4b4577-c416-4b33-9550-cdd60acf7cb%d" % i for i in range(1, 5))
+
+
+def _kill(uid, task="manager", constraint="memcg", pid="1"):
+    return {"time": "2026-12-06T13:58:57Z", "constraint": constraint, "pod_uid": uid, "task": task, "pid": pid}
+
+
+def _oom_host(kills, lines=None):
+    from harvester_reports.model import HostRecord
+    return HostRecord("node-a", kernel_events={"cgroup_oom_kill": {"count": lines or len(kills),
+                                                                   "last": "2026-12-06T13:58:57Z"}},
+                      kernel_oom_kills=kills, kernel_log_window=["2026-12-01T00:00:00Z", REF])
+
+
+def _oom_facts(host, pods=(), vms=()):
+    f = facts(SystemPod=list(pods))
+    f.hosts = [host]
+    return f
+
+
+def _sys_pod(name, uid, ns="kube-system"):
+    p = _pod(name, ns=ns, ready="True")
+    p["metadata"]["uid"] = uid
+    return p
+
+
+def test_oom_kills_named_by_system_pod_and_launcher_pod():
+    from harvester_reports.model import VMRecord
+    kills = [_kill(U1, pid=str(i)) for i in range(4)] + [_kill(U2, task="virt-launcher", pid="9")] \
+        + [_kill(U3, pid="10")] + [_kill("", task="sshd", constraint="none", pid="11")]
+    vm = VMRecord("vmns", "vm1", running=True, launcher_pod_uids=[U2])
+    f = _oom_facts(_oom_host(kills, lines=60), pods=[_sys_pod("operator-abc", U1)])
+    (finding,), _ = _host_rules()["HOST-KERNEL-ERRORS"].check_fleet([vm], f, DEFAULTS)
+    d = finding.detail
+    assert "60 memory cgroup OOM kill line(s)" in d  # the line count stays
+    assert "OOM kills by pod (7 most recent kept): kube-system/operator-abc 4, pod %s 1, " \
+           "virt-launcher of VM vmns/vm1 1; 1 outside any pod" % U3 in d
+
+
+def test_qemu_kills_are_left_to_vm_qemu_oom():
+    kills = [_kill(U1, task="qemu-system-x86", pid="1"), _kill(U1, task="qemu-system-x86", pid="2")]
+    f = _oom_facts(_oom_host(kills))
+    (finding,), _ = _host_rules()["HOST-KERNEL-ERRORS"].check_fleet([], f, DEFAULTS)
+    assert "OOM kills by pod" not in finding.detail and "2 OOM kill(s) chose a VM's qemu" in finding.detail
+
+
+def test_oom_pods_are_bounded():
+    kills = [_kill("%08d-0000-0000-0000-000000000000" % n, pid="%d-%d" % (n, i)) for n in range(9) for i in range(n + 1)]
+    f = _oom_facts(_oom_host(kills))
+    (finding,), _ = _host_rules()["HOST-KERNEL-ERRORS"].check_fleet([], f, DEFAULTS)
+    assert "and 4 more pod(s)" in finding.detail
+    assert finding.detail.count("pod 0000000") == 5
+
+
+def test_system_pod_keeps_its_uid():
+    p = slim_items("SystemPod", [_sys_pod("operator-abc", U1)])[0]
+    assert p["metadata"]["uid"] == U1
+
+
+def test_bundle_system_pod_uid_is_read(tmp_path):
+    result = audit(bundle=extended_bundle(tmp_path, overrides={"SystemPod": [_sys_pod("operator-abc", U4)]}))
+    pods = result.clusters[0].cluster.kind_items("SystemPod")
+    assert [p["metadata"].get("uid") for p in pods] == [U4]

@@ -28,6 +28,10 @@ the end and new JSON keys; PATCH for fixes.
 - `LONGHORN-REBUILD-STALLED`: the first line counts the replicas stopped while desired running per node
   (the five top nodes, then how many more), next to the volume counts; replicas now keep
   `spec.desireState`.
+- `HOST-KERNEL-ERRORS`: the OOM kills kept for a host are counted per pod (memory cgroup pod uid to pod: a
+  system pod by namespace and name, a VM's virt-launcher pod by its VM, any other by its uid), the five
+  top pods first; qemu kills stay with `VM-QEMU-OOM`, and the line count stays. System pods now keep
+  their uid.
 
 ## [0.13.0] - 2026-12-10
 

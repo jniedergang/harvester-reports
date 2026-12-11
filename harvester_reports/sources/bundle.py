@@ -95,7 +95,7 @@ SLIM_KEEP_DEFAULT = {"metadata": META_KEEP, "spec": None, "status": None}
 SLIM_KEEP = {
     "CustomResourceDefinition": {"metadata": ("name", "labels", "annotations")},
     "FleetBundle": {"metadata": META_KEEP, "spec": ("helm",), "status": ("summary",)},
-    "SystemPod": {"metadata": ("name", "namespace", "labels", "ownerReferences", "creationTimestamp"),
+    "SystemPod": {"metadata": ("name", "namespace", "labels", "ownerReferences", "creationTimestamp", "uid"),
                   "spec": ("nodeName",),
                   "status": ("phase", "conditions", "containerStatuses")},
     "HelmChart": {"metadata": META_KEEP}, "IngressClass": {"metadata": META_KEEP},

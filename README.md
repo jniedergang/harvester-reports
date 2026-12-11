@@ -487,6 +487,9 @@ was not read.
   an older remount, or one of a device holding no host filesystem (a Longhorn volume mounted for a pod), is a
   warning. `MIGRATION-FAILURE-HISTORY` explains a failure when the VMI's last migration ran without
   auto-converge and without post-copy.
+- `HOST-KERNEL-ERRORS` (0.14.0) counts the OOM kills kept for a host (the 200 most recent, qemu left to
+  `VM-QEMU-OOM`) per pod, the five top pods first: a system pod as namespace/name, a VM's virt-launcher pod
+  by its VM, any other pod (another namespace, or a pod gone since) by its uid. The line count stays.
 - `HOST-MULTIPATH-RISK` runs explicit checks (multipathd enabled with nothing to multipath, `multipath=off`
   with dm-multipath maps, `nompath` with SAN paths); the unit count against systemd's 131072 makes it
   critical from `host_systemd_units_critical_percent` (80) when the unit list was collected, which a

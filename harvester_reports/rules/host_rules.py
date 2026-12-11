@@ -863,12 +863,52 @@ def _fs_readonly(h, cfg, now):
     return issues, critical
 
 
+OOM_PODS_MAX = 5  # pods named in the OOM kill detail of HOST-KERNEL-ERRORS, the rest counted
+
+
+def _oom_pod_names(vms, cluster) -> dict:
+    """pod uid -> how HOST-KERNEL-ERRORS names it: the system pods (namespace/name) and the virt-launcher
+    pods of the VMs read."""
+    names = {}
+    for p in cluster.kind_items("SystemPod") or []:
+        meta = p.get("metadata") or {}
+        if meta.get("uid"):
+            names[meta["uid"]] = "%s/%s" % (meta.get("namespace", ""), meta.get("name", ""))
+    for vm in vms:
+        for uid in vm.launcher_pod_uids or []:
+            names[uid] = "virt-launcher of VM %s/%s" % vm.key
+    return names
+
+
+def _oom_pods(h, names) -> str:
+    """0.14.0: the OOM kills kept for a host (the most recent ones) counted per pod, qemu left out (VM-QEMU-OOM
+    names those VMs); "" when there is none."""
+    kills = [k for k in h.kernel_oom_kills or [] if not str(k.get("task") or "").startswith("qemu-system")]
+    if not kills:
+        return ""
+    per, outside = defaultdict(int), 0
+    for k in kills:
+        uid = k.get("pod_uid") or ""
+        if not uid:
+            outside += 1
+            continue
+        pod = (h.launcher_sandboxes or {}).get(uid)
+        per[names.get(uid) or (pod and "pod " + pod) or "pod " + uid] += 1
+    ranked = sorted(per.items(), key=lambda x: (-x[1], x[0]))
+    more = len(ranked) - OOM_PODS_MAX
+    parts = [", ".join("%s %d" % x for x in ranked[:OOM_PODS_MAX]) + (" and %d more pod(s)" % more if more > 0 else "")]
+    if outside:
+        parts.append("%d outside any pod" % outside)
+    return "OOM kills by pod (%d most recent kept): %s" % (len(kills), "; ".join(x for x in parts if x))
+
+
 def _kernel_errors(vms, cluster, cfg):
     hosts = cluster.hosts
     if not hosts:
         return _no_hosts(cluster)
 
     now = reference_time(cluster)
+    pod_names = _oom_pod_names(vms, cluster)
 
     def check(h):
         readonly, readonly_critical = _fs_readonly(h, cfg, now)
@@ -883,6 +923,10 @@ def _kernel_errors(vms, cluster, cfg):
             + (h.kernel_qemu_oom_dropped or 0)
         if qemu:
             issues.append("%d OOM kill(s) chose a VM's qemu (the VMs are named by VM-QEMU-OOM)" % qemu)
+        if issues:
+            pods = _oom_pods(h, pod_names)
+            if pods:
+                issues.append(pods)
         if not issues:
             if h.kernel_log_incomplete:
                 return ("na", "kernel log incomplete: %s" % h.kernel_log_incomplete)
@@ -1594,7 +1638,9 @@ HOST_RULES = [
           "remount of a host disk, or one of a device holding no host filesystem (a Longhorn volume mounted for a "
           "pod), is a warning. The root "
           "image is read-only by design and is never reported (loop devices are left out). This is the host view of "
-          "OOM kills; VM-QEMU-OOM names the VMs whose qemu was killed.",
+          "OOM kills; VM-QEMU-OOM names the VMs whose qemu was killed. The other OOM kills kept (the most recent "
+          "ones per host) are counted per pod: a system pod or a VM's virt-launcher pod by its name, any other pod "
+          "(another namespace, or a pod gone since) by its uid.",
           "Check the hardware (BMC event log, memory, firmware) for MCEs, the memory pressure and reservations "
           "for OOM kills, the storage paths for hung tasks; for a read-only filesystem, the disk behind it "
           "(HOST-DISK-ERRORS, SMART), then repair it and reboot the host.",
