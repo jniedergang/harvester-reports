@@ -396,6 +396,27 @@ def _rebuild_age(err, stopped_reps, replicas_by_name, now):
     return now - max(times) if times else None
 
 
+REBUILD_NODES_MAX = 5  # nodes named in the per-node count of replicas stopped while desired running
+
+
+def _stopped_per_node(replicas) -> str:
+    """0.14.0: the replicas stopped while desired running counted per node (the figure Longhorn engineering
+    quotes for a rebuild that cannot start), top nodes first; "" when there is none."""
+    per = {}
+    for r in replicas:
+        spec = r.get("spec") or {}
+        if _v((r.get("status") or {}).get("currentState")) == "stopped" and _v(spec.get("desireState")) == "running":
+            node = _v(spec.get("nodeID")) or "no node"
+            per[node] = per.get(node, 0) + 1
+    if not per:
+        return ""
+    ranked = sorted(per.items(), key=lambda x: (-x[1], x[0]))
+    more = len(ranked) - REBUILD_NODES_MAX
+    return "; replicas stopped while desired running: %d on %d node(s), %s%s" % (
+        sum(per.values()), len(per), ", ".join("%s %d" % x for x in ranked[:REBUILD_NODES_MAX]),
+        " and %d more node(s)" % more if more > 0 else "")
+
+
 def _rebuild_stalled(vms, cluster, cfg):
     engines = cluster.kind_items("LonghornEngine")
     replicas = cluster.kind_items("LonghornReplica")
@@ -462,6 +483,8 @@ def _rebuild_stalled(vms, cluster, cfg):
             args = (len(items), _listing(sorted(items), cfg)) if target == "longhorn/rebuild-queued" else \
                 (len(items), note, _listing(sorted(items), cfg))
             findings.append(Finding("LONGHORN-REBUILD-STALLED", sev, target, text % args))
+    if findings:  # next to the volume counts of the first finding
+        findings[0].detail += _stopped_per_node(replicas)
     return _result(findings)
 
 
@@ -627,7 +650,9 @@ LONGHORN_RULES = [
          "in time: a replica that failed seconds before has no replacement started yet, and after a node reboot "
          "rebuilds queue behind concurrent-replica-rebuild-per-node-limit. So an ERR rebuild whose replacement is "
          "younger than longhorn_rebuild_stalled_hours (6), or any ERR rebuild while deadlocked rebuilds hold the "
-         "rebuild slots, is listed apart as queued, one severity lower.",
+         "rebuild slots, is listed apart as queued, one severity lower. The first line also counts, per node, "
+         "the replicas stopped while desired running (top nodes): a node holding most of them is where the "
+         "rebuilds are stuck.",
          "Raise concurrent-replica-rebuild-per-node-limit and replica-rebuild-concurrent-sync-limit, delete the "
          "stopped replacement replica so Longhorn schedules a new one, and upgrade to a fixed Longhorn (1.12.2, "
          "1.13.1).",

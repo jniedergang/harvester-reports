@@ -25,6 +25,9 @@ the end and new JSON keys; PATCH for fixes.
   no volume can be attached without them (the CSI crash loop seen after a cold boot). A pod younger than
   `system_pods_min_age_minutes` (new, 5) that never restarted is left out, being rolled out at capture
   time; system pods now keep their creation time.
+- `LONGHORN-REBUILD-STALLED`: the first line counts the replicas stopped while desired running per node
+  (the five top nodes, then how many more), next to the volume counts; replicas now keep
+  `spec.desireState`.
 
 ## [0.13.0] - 2026-12-10
 

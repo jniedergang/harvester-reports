@@ -89,3 +89,49 @@ def test_bundle_keeps_the_pod_creation_time(tmp_path):
     young = [_pod("csi-provisioner-abc", "csi-provisioner", created="2026-11-30T09:14:00Z")]  # capture 09:15
     result = audit(bundle=extended_bundle(tmp_path / "b", overrides={"SystemPod": young}))
     assert not [x for x in result.clusters[0].findings if x.rule_id == "SYSTEM-PODS-UNHEALTHY"]
+
+
+# --- LONGHORN-REBUILD-STALLED: replicas stopped while desired running, per node ------------------
+
+def _lh():
+    import test_v0130_longhorn_rules as lh
+    return lh
+
+
+def _stopped(name, node, desire="running", failed="2026-11-29T00:00:00Z"):
+    r = _lh().replica(name, "vx", "stopped", failed=failed)
+    r["spec"].update(nodeID=node, desireState=desire)
+    return r
+
+
+def test_rebuild_detail_counts_replicas_stopped_while_desired_running_per_node():
+    lh = _lh()
+    e = lh.engine("v1-e-0", "v1", amap=["v1-r-a", "v1-r-x"], modes={"v1-r-a": "RW", "v1-r-x": "ERR"})
+    reps = [lh.replica("v1-r-a", "v1"), lh.replica("v1-r-n", "v1", "stopped", created=lh.OLD_REPLACEMENT)]
+    reps += [_stopped("a%d" % i, "node-a") for i in range(7)] + [_stopped("b%d" % i, "node-b") for i in range(3)]
+    reps += [_stopped("c0", "node-c", desire="stopped")]  # a detached replica: stopped and desired stopped
+    f = lh.facts(LonghornEngine=[e], LonghornReplica=reps)
+    (finding,), _ = lh.run("LONGHORN-REBUILD-STALLED", f)
+    assert "replicas stopped while desired running: 10 on 2 node(s), node-a 7, node-b 3" in finding.detail
+
+
+def test_rebuild_detail_per_node_is_bounded():
+    lh = _lh()
+    e = lh.engine("v1-e-0", "v1", amap=["v1-r-a"], modes={"v1-r-a": "RW", "v1-r-x": "ERR"})
+    reps = [lh.replica("v1-r-a", "v1"), lh.replica("v1-r-b", "v1"), lh.replica("v1-r-n", "v1", "stopped")]
+    reps += [_stopped("n%d-%d" % (n, i), "node-%02d" % n) for n in range(12) for i in range(n + 1)]
+    f = lh.facts(LonghornEngine=[e], LonghornReplica=reps)
+    (finding,), _ = lh.run("LONGHORN-REBUILD-STALLED", f)
+    assert "78 on 12 node(s), node-11 12, node-10 11, node-09 10, node-08 9, node-07 8 and 7 more node(s)" \
+        in finding.detail
+
+
+def test_rebuild_pass_has_no_per_node_detail_and_no_finding_from_it_alone():
+    lh = _lh()
+    f = lh.facts(LonghornEngine=[], LonghornReplica=[_stopped("a0", "node-a")])
+    assert lh.state("LONGHORN-REBUILD-STALLED", f) == "pass"
+
+
+def test_replica_keeps_its_desired_state():
+    r = slim_items("LonghornReplica", [_stopped("a0", "node-a")])[0]
+    assert r["spec"]["desireState"] == "running"
