@@ -70,6 +70,13 @@ def main(argv):
     if args[0] == "get" and "-o" in args and _opt(args, "-o") == "json":
         out(json.dumps({"items": state["objects"].get(args[1], [])}))
         return 0
+    if args[0] == "get" and args[1].startswith("customresourcedefinitions") and \
+            str(_opt(args, "-o")).startswith("jsonpath="):  # 0.14.0: name and ownership keys, tab-separated
+        for c in state["objects"].get(args[1], []):
+            meta = c.get("metadata") or {}
+            out("%s\t%s\t%s\n" % (meta.get("name", ""), (meta.get("labels") or {}).get("app.kubernetes.io/managed-by", ""),
+                                  (meta.get("annotations") or {}).get("meta.helm.sh/release-name", "")))
+        return 0
     if args[:2] == ["config", "view"]:
         if any(a.startswith("jsonpath={.users[0].user.token}") for a in args):
             m = re.search(r'token: "([^"]*)"', open(kubeconfig).read())

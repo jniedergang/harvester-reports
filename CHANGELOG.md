@@ -11,6 +11,11 @@ the end and new JSON keys; PATCH for fixes.
 
 ### Sources and rules (lot S)
 
+- Live mode reads less (review nit N1): the pods of the system namespaces are listed one namespace at a
+  time from the namespace names, never every pod of the cluster, and the CRDs are read through kubectl's
+  `jsonpath` output (name and the two Helm ownership keys), never their schemas. The read-only role gains
+  `get, list` on `namespaces` (re-apply it, or run `harvester-reports access create` again); with the
+  older role the namespace list is forbidden and the system pods are listed over all namespaces as before.
 - A support bundle without `yamls/` (its collector skipped every resource, for instance when API
   discovery failed right after a cold boot) is audited in a degraded mode instead of stopping with "no
   yamls/ directory found": host files and logs are read and the host checks run, every rule that needs

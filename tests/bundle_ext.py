@@ -226,6 +226,20 @@ def live_responses(overrides=None):
     overrides = overrides or {}
     out = {}
     for kind, (_, items) in HEALTHY.items():
+        if kind == "SystemPod":  # 0.14.0: listed per system namespace, from the namespace names
+            pods = overrides.get(kind, items)
+            names = sorted({p["metadata"].get("namespace") or "harvester-system" for p in pods} | {"harvester-system"})
+            out["get namespaces "] = {"items": [{"metadata": {"name": n}} for n in names + ["demo"]]}
+            for ns in names:
+                out["get pods -n %s -l %s " % (ns, SELECTORS[kind])] = {
+                    "items": [p for p in pods if (p["metadata"].get("namespace") or "harvester-system") == ns]}
+            continue
+        if kind == "CustomResourceDefinition":  # 0.14.0: read through a jsonpath, name and ownership keys
+            out["get %s " % RESOURCES[kind]] = "".join("%s\t%s\t%s\n" % (
+                c["metadata"]["name"], (c["metadata"].get("labels") or {}).get("app.kubernetes.io/managed-by", ""),
+                (c["metadata"].get("annotations") or {}).get("meta.helm.sh/release-name", ""))
+                for c in overrides.get(kind, items))
+            continue
         prefix = "get %s " % RESOURCES[kind] + ("-l %s " % SELECTORS[kind] if kind in SELECTORS else "")
         out[prefix] = {"items": overrides.get(kind, items)}
     return out

@@ -201,7 +201,12 @@ the running launcher pod of each VM (name, node, `nodeSelector`, required node a
 never containers, environment variables or volumes. Since 0.13.0 it also lists the other pods
 (`kubevirt.io!=virt-launcher`) and keeps those of the system namespaces only (`harvester-system`,
 `longhorn-system`, `kube-system`, `cattle-*`, `fleet-*`), reduced to their node, phase, Ready
-condition, container restarts and last termination, owner and three labels. Kubernetes RBAC cannot restrict a `list` by
+condition, container restarts and last termination, owner, creation time, uid and three labels.
+Since 0.14.0 these pods are listed one system namespace at a time (`-n`, from the namespace names:
+the role grants `get`/`list` on `namespaces`), so the pods of the other namespaces are never read;
+with an older role the namespace list is forbidden and the tool falls back to one list over all
+namespaces. The CRDs are read through kubectl's `jsonpath` output (name, Helm managed-by label and
+release annotation), never their schemas. Kubernetes RBAC cannot restrict a `list` by
 label, so the granted permission is wider than what is used: drop `pods` from the role if that is
 not acceptable, and `VM-MIGRATION-TARGETS` becomes not evaluable. A middle ground: keep `pods` out
 of the cluster-wide `ClusterRole` and instead grant it through a `Role` and `RoleBinding` in each
