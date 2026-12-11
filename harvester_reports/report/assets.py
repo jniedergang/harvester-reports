@@ -37,6 +37,7 @@ pre{background:var(--fog);padding:.6rem .8rem;overflow:auto;font-size:.8rem;bord
 .ust{display:inline-block;padding:0 .4rem;border-radius:3px;white-space:nowrap} .ust.blocker{background:var(--crit);color:var(--on-crit)}
 .ust.check{background:var(--warn);color:var(--on-warn)} .ust.ok{background:var(--ok-bg)} .ust.na,.ust.partial{background:var(--na)}
 .ust.na{font-size:inherit;font-weight:inherit}
+#problems td.long,table.targets td.long{max-width:16rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 ol.top{padding-left:1.4rem} ol.top li{margin:.3rem 0} ol.top .n{color:var(--muted);font-size:.88rem}
 .scroll{overflow:auto;margin:.4rem 0 1.2rem;border:1px solid var(--line);border-radius:4px}
 #p-vms .scroll,#p-hosts .scroll,#p-drivers details .scroll{max-height:calc(100vh - 12rem)}

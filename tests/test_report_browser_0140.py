@@ -157,3 +157,26 @@ def test_the_vm_panel_still_reads_the_finding_detail(browser, meta_url):
     assert details and not set(details) & {"windows", "linux", "Paused", ""}  # the detail, not a new column
     assert p.errors == []
     ctx.close()
+
+
+def test_a_long_metadata_value_is_cut_with_its_full_text_in_the_title(browser, tmp_path):
+    from harvester_reports import AuditResult, ClusterAudit
+    from harvester_reports.model import ClusterFacts, VMRecord
+    from harvester_reports.rules.base import Finding
+    long_value = "x" * 2000
+    vm = VMRecord(namespace="ns", name="a", printable_status="Running", metadata_values={"annotation:blob": long_value})
+    c = ClusterAudit(name="c", source="bundle", harvester_version=None, vms=[vm],
+                     cluster=ClusterFacts(vm_metadata_keys=["annotation:blob"]),
+                     findings=[Finding("R", "warning", "ns/a", "d")], counts={"R": {"finding": 1}}, errors=[])
+    rules = [{"id": "R", "severity": "warning", "title": "t", "scope": "vm"}]
+    path = tmp_path / "report.html"
+    path.write_text(render_html(AuditResult("0.14.0", "2026-12-11T00:00:00Z", rules, [c])), encoding="utf-8")
+    ctx, p = _open(browser, path.as_uri())
+    for tab in ("problems", "vms"):
+        p.click("#tab-%s" % tab)
+        cell = p.locator("#%s td.long[title^='xxx']" % tab).first
+        assert cell.bounding_box()["width"] < 400 and cell.get_attribute("title") == long_value
+    p.click("#tab-findings")
+    p.locator("#rule-R tr.main").click()
+    assert p.locator("table.targets td.long").first.bounding_box()["width"] < 400
+    ctx.close()

@@ -22,7 +22,8 @@ the end and new JSON keys; PATCH for fixes.
   per key (`annotation: KEY`, `label: KEY`) in the Virtual machines tab, the Problems tab and the
   affected-targets tables, with a help tooltip; columns `annotation:KEY` / `label:KEY` appended at the end of
   `vms.csv` and `findings.csv`. `report.json` gains the additive fields `cluster.vm_metadata_keys` and, per
-  VM, `metadata_values`. A merged report shows the union of the keys, in first-seen order.
+  VM, `metadata_values`. A merged report shows the union of the keys, in first-seen order. A long value is
+  cut with an ellipsis in the tables, the full text in the cell title.
 - Upgrade tab: the "not evaluable" state badge uses the same font size and weight as the other states (it
   inherited the smaller, bold severity badge style).
 
