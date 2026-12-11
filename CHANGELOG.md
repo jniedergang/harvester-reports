@@ -64,6 +64,10 @@ works, and lists the system pods over all namespaces as before.
   `longhorn_hotplug_pending_minutes` (new, 10) or Failed while its VM runs, or one mounting a claim that
   no longer exists. The hotplug pods are a new optional kind, `HotplugPod`, read from the pods files of a
   bundle and live with the label selector `kubevirt.io=hotplug-disk` (the role already grants `pods`).
+  A pod being deleted is left out, and an owner that stopped (a VM just stopped, the source pod of a
+  migration just finished) counts only once stopped for longer than that delay, from its stop time; a gone
+  owner only for an attachment pod older than the delay; not evaluable without these times. The quoted
+  form of the label is read too.
 - `report.json`: `cluster.kinds_count` also counts `LauncherPod`, `PersistentVolumeClaim` and `HotplugPod`.
 - `report.json` size: measured on a large real bundle, the VM records are dominated by the host-model CPU
   labels of the launcher node selector and by the disks, both read by rules; no VM field is dropped (the

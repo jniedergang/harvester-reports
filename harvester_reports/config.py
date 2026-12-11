@@ -95,7 +95,7 @@ DEFAULTS = {
     "vmi_desync_minutes": 10,  # VMI-STATE-DESYNC: age of a stuck deletion or an orphan launcher pod
     # 0.14.0
     "system_pods_min_age_minutes": 5,  # SYSTEM-PODS-UNHEALTHY: a younger pod without restart is left out (rollout)
-    "longhorn_hotplug_pending_minutes": 10,  # LONGHORN-HOTPLUG-ORPHAN: a hotplug pod Pending for longer is failing
+    "longhorn_hotplug_pending_minutes": 10,  # LONGHORN-HOTPLUG-ORPHAN: Pending, or owner stopped, for longer: reported
 }
 
 

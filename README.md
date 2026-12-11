@@ -578,12 +578,17 @@ state are left out), and the rule texts say which transient state could still sh
 - `BACKUP-TARGET-UNAVAILABLE` shows the condition message without any URL (the scheme only), like the
   rest of the report.
 - `LONGHORN-HOTPLUG-ORPHAN` (0.14.0) reads the KubeVirt hotplug attachment pods (`hp-volume-*`, label
-  `kubevirt.io=hotplug-disk`) of the VM namespaces, from the pods already listed (no new grant): a Running
-  or Pending one whose owner virt-launcher pod is gone or not running (never garbage collected, its volumes
-  stay attached to the node), one Pending for longer than `longhorn_hotplug_pending_minutes` (10) or
+  `kubevirt.io=hotplug-disk`) of the VM namespaces, from the pods files of a bundle, and live with one more
+  `get pods` call filtered by that label (no new grant): a Running or Pending one whose owner virt-launcher
+  pod is gone or not running (never garbage collected, its volumes stay attached to the node), one Pending for longer than `longhorn_hotplug_pending_minutes` (10) or
   Failed while its VM runs (the hotplugged volumes are not available to the guest), and a claim it mounts
-  that no longer exists. A finished pod of a gone VM is harmless and left out. Only the name, owner,
-  node, claim names, phase and scheduling reason of these pods are kept.
+  that no longer exists (in a namespace where some claim was read: none at all means its list failed). A finished pod of a gone VM is harmless and left out, and so is a pod being
+  deleted. KubeVirt removes the attachment pod shortly after its owner stops (VM stop, source pod of a
+  finished migration), so a stopped owner counts only once it has been stopped for longer than
+  `longhorn_hotplug_pending_minutes`, from its container end time (else its Ready condition change), and
+  a gone owner only for an attachment pod older than that delay; without these times the pod is not
+  evaluable. Only the name, owner, node, claim names, phase, scheduling reason and deletion time of these
+  pods are kept, plus the phase and stop time of an owner that is not running.
 ## Upgrade readiness rules
 
 Since 0.13.0, ten cluster rules read the upgrade, Rancher, fleet and Longhorn objects to say whether
@@ -675,7 +680,8 @@ capture time of the data.
   volumes a Longhorn integrity finding names (`longhorn_detail_max_volumes`, 10), the window of
   `LONGHORN-IM-RESTARTS` (`longhorn_im_restart_recent_days`, 7), the age under which a system pod
   that never restarted is left out of `SYSTEM-PODS-UNHEALTHY` (`system_pods_min_age_minutes`, 5), the time
-  after which a Pending hotplug pod is failing (`longhorn_hotplug_pending_minutes`, 10) and the
+  after which a Pending hotplug pod is failing, or one whose owner stopped is orphaned
+  (`longhorn_hotplug_pending_minutes`, 10) and the
   upgrade readiness thresholds); see
   `examples/config.yaml` and the `DEFAULTS` dictionary in `harvester_reports/config.py` for every
   key.

@@ -6,8 +6,8 @@ import zipfile
 
 from harvester_reports.config import YAML_REQUIRED
 from harvester_reports.errors import SourceError, make_error, read_error_reason
-from harvester_reports.snapshot import (HOTPLUG_LABEL, SLIM_KINDS, Snapshot, is_system_namespace, slim_event,
-                                       slim_items, slim_launcher_pod, slim_pdb)
+from harvester_reports.snapshot import (HOTPLUG_LABEL, SLIM_KINDS, Snapshot, attach_owner_states, is_system_namespace,
+                                       launcher_owner_states, slim_event, slim_items, slim_launcher_pod, slim_pdb)
 
 # (file name in a bundle, api group directory) -> kind
 FILES = {
@@ -99,11 +99,16 @@ SLIM_KEEP = {
                   "spec": ("nodeName",),
                   "status": ("phase", "conditions", "containerStatuses")},
     "HelmChart": {"metadata": META_KEEP}, "IngressClass": {"metadata": META_KEEP},
-    "HotplugPod": {"metadata": ("name", "namespace", "labels", "ownerReferences", "creationTimestamp"),
+    "HotplugPod": {"metadata": ("name", "namespace", "labels", "ownerReferences", "creationTimestamp",
+                                "deletionTimestamp"),
                    "spec": ("nodeName", "volumes"), "status": ("phase", "conditions")},
     # managedFields date the node pause map (UPGRADE-STALLED); a few objects, cheap
     "HarvesterUpgrade": {"metadata": META_KEEP + ("managedFields",), "spec": None, "status": None},
 }
+
+
+# fix round: what is read of a virt-launcher pod that is not Running and owns a hotplug pod (its stop time)
+OWNER_KEEP = {"metadata": ("name", "namespace", "labels"), "status": ("phase", "conditions", "containerStatuses")}
 
 
 def _find_yamls(root: str):
@@ -207,22 +212,37 @@ def _launcher_pods(text: str, yaml, loader):
 
 def _hotplug_pods(text: str, yaml, loader):
     """0.14.0: the KubeVirt hotplug attachment pods of a pods file, slimmed; only the items that carry the
-    hotplug label are parsed (a VM namespace holds many launcher pods). A file in another layout is parsed
-    in full."""
+    hotplug label are parsed (a VM namespace holds many launcher pods). Fix round: the owner pods of the same
+    file that are not Running are parsed too (phase and stop time only), so that a VM just stopped is told
+    apart from an orphan. A file in another layout is parsed in full."""
     if "kubevirt.io: " + HOTPLUG_LABEL not in text and '"%s"' % HOTPLUG_LABEL not in text:
         return []
     chunks = _item_chunks(text)
     if chunks is None:
-        return slim_items("HotplugPod", (yaml.load(text, Loader=loader) or {}).get("items"))
-    keep, parts = SLIM_KEEP["HotplugPod"], []
+        items = (yaml.load(text, Loader=loader) or {}).get("items")
+        return attach_owner_states(slim_items("HotplugPod", items), launcher_owner_states(items))
+    keep, parts, launchers = SLIM_KEEP["HotplugPod"], [], []
     for item in chunks:
-        if not any(l.strip() == "kubevirt.io: " + HOTPLUG_LABEL for l in item):
-            continue
-        lines = _slim_item_text(item, keep).split("\n")
-        parts.append("\n".join(["- " + lines[0]] + ["  " + l for l in lines[1:]]))
+        if any(_is_label_line(l, HOTPLUG_LABEL) for l in item):
+            lines = _slim_item_text(item, keep).split("\n")
+            parts.append("\n".join(["- " + lines[0]] + ["  " + l for l in lines[1:]]))
+        elif any(_is_label_line(l, "virt-launcher") for l in item) and "\n    phase: Running" not in "\n".join(item):
+            launchers.append(item)
     if not parts:
         return []
-    return slim_items("HotplugPod", (yaml.load("items:\n" + "\n".join(parts) + "\n", Loader=loader) or {}).get("items"))
+    pods = slim_items("HotplugPod", (yaml.load("items:\n" + "\n".join(parts) + "\n", Loader=loader) or {}).get("items"))
+    owners = {o["name"] for p in pods for o in p["metadata"].get("ownerReferences") or []}
+    done = []
+    for item in launchers:
+        if any(l.strip() == "name: " + o for l in item for o in owners):
+            pod = yaml.load(_slim_item_text(item, OWNER_KEEP), Loader=loader) or {}
+            done.append(pod)
+    return attach_owner_states(pods, launcher_owner_states(done))
+
+
+def _is_label_line(line: str, value: str) -> bool:
+    """A kubevirt.io label line with this value, quoted or not."""
+    return line.strip() in ("kubevirt.io: " + value, 'kubevirt.io: "%s"' % value, "kubevirt.io: '%s'" % value)
 
 
 def _add_system_pods(snap, text, yaml, loader, relf):

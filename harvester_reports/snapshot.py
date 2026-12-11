@@ -413,11 +413,55 @@ def slim_hotplug_pod(o: dict) -> dict:
     sched = next((c for c in _l(st.get("conditions")) if isinstance(c, dict) and c.get("type") == "PodScheduled"
                   and c.get("status") == "False"), {})
     out = _meta(o, created=True)
+    if meta.get("deletionTimestamp"):  # fix round: a pod being deleted is waiting for garbage collection
+        out["deletionTimestamp"] = _s(meta.get("deletionTimestamp"))
     out["ownerReferences"] = [{"kind": _s(owner.get("kind")), "name": _s(owner.get("name"))}] if owner else []
     claims = [_s(_d(v.get("persistentVolumeClaim")).get("claimName")) for v in _l(spec.get("volumes"))
               if isinstance(v, dict) and _d(v.get("persistentVolumeClaim")).get("claimName")]
     return {"metadata": out, "spec": {"nodeName": _s(spec.get("nodeName")), "claims": claims[:LIST_MAX]},
             "status": {"phase": _s(st.get("phase")), "unscheduledReason": _s(sched.get("reason"))}}
+
+
+def _owner_finished_at(pod: dict) -> str:
+    """When a virt-launcher pod that is not running stopped: the latest end of its containers, else the last
+    change of its Ready condition to False; empty when the pod records neither."""
+    st = _d(pod.get("status"))
+    ends = [_s(_d(_d(c.get("state")).get("terminated")).get("finishedAt")) for c in _l(st.get("containerStatuses"))
+            if isinstance(c, dict)]
+    ends = [t for t in ends if t and t != "null"]
+    if ends:
+        return max(ends)  # RFC 3339 UTC times sort as text
+    ready = next((c for c in _l(st.get("conditions")) if isinstance(c, dict) and c.get("type") == "Ready"
+                  and c.get("status") == "False"), {})
+    t = _s(ready.get("lastTransitionTime"))
+    return "" if t == "null" else t
+
+
+def launcher_owner_states(pods) -> Dict[Tuple[str, str], dict]:
+    """(namespace, name) -> phase and stop time of the virt-launcher pods that are not Running, for the hotplug
+    pods they own (a VM just stopped, the source pod of a finished migration)."""
+    out = {}
+    for p in pods or []:
+        if not isinstance(p, dict):
+            continue
+        meta, st = _d(p.get("metadata")), _d(p.get("status"))
+        if _d(meta.get("labels")).get("kubevirt.io") != "virt-launcher" or st.get("phase") == "Running":
+            continue
+        out[(_s(meta.get("namespace")), _s(meta.get("name")))] = {"phase": _s(st.get("phase")),
+                                                                   "finishedAt": _owner_finished_at(p)}
+    return out
+
+
+def attach_owner_states(hotplug_pods: List[dict], states: Dict[Tuple[str, str], dict]) -> List[dict]:
+    """Record on each slim hotplug pod the state of its owner pod when that pod exists but is not Running
+    (status.owner); the rule then waits the configured delay after the owner stopped."""
+    for p in hotplug_pods:
+        meta = p.get("metadata") or {}
+        owner = next((o for o in meta.get("ownerReferences") or [] if o.get("kind") == "Pod"), None)
+        state = owner and states.get((meta.get("namespace", ""), owner.get("name", "")))
+        if state:
+            p["status"]["owner"] = dict(state)
+    return hotplug_pods
 
 
 SLIMMERS = {

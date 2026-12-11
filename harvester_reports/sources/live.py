@@ -10,8 +10,8 @@ from typing import Callable, List, Optional
 
 from harvester_reports.drivers import parse_guest_devices
 from harvester_reports.errors import ConfigError, SourceError, make_error
-from harvester_reports.snapshot import (SLIM_KINDS, Snapshot, is_system_namespace, slim_event, slim_items,
-                                       slim_launcher_pod, slim_pdb)
+from harvester_reports.snapshot import (SLIM_KINDS, Snapshot, attach_owner_states, is_system_namespace,
+                                       launcher_owner_states, slim_event, slim_items, slim_launcher_pod, slim_pdb)
 
 # kind -> kubectl resource name
 RESOURCES = {
@@ -213,6 +213,7 @@ def _system_pod_items(runner) -> List[dict]:
 def _read(runner: Callable[[List[str]], str], guest: bool) -> Snapshot:
     snap = Snapshot(source="live",
                     collected_at=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    owner_states = {}
     for kind, resource in RESOURCES.items():
         if kind in ("SystemPod", "CustomResourceDefinition"):
             try:
@@ -239,7 +240,10 @@ def _read(runner: Callable[[List[str]], str], guest: bool) -> Snapshot:
             snap.errors.append(make_error(exc.code, "%s: %s" % (kind, exc), kind=kind))
             continue
         if kind == "LauncherPod":
+            owner_states = launcher_owner_states(items)  # read before HotplugPod (RESOURCES order)
             items = [slim_launcher_pod(p) for p in items if (p.get("status") or {}).get("phase") == "Running"]
+        elif kind == "HotplugPod":
+            items = attach_owner_states(slim_items(kind, items), owner_states)
         elif kind == "Event":
             items = [slim_event(e) for e in items if e.get("type") == "Warning"]
         elif kind == "PodDisruptionBudget":

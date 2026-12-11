@@ -575,14 +575,18 @@ def _hotplug_orphan(vms, cluster, cfg):
     running = {(_v(p["metadata"].get("namespace")), _name(p)) for p in launchers}
     claims = cluster.kind_items("PersistentVolumeClaim")
     known = None if claims is None else {(_v(c["metadata"].get("namespace")), _name(c)) for c in claims}
+    # a namespace with a hotplug pod holds claims; none known there means its PVC list was not read
+    claim_namespaces = {ns for ns, _ in known or ()}
     now = reference_time(cluster)
     pending_limit = datetime.timedelta(minutes=cfg.get("longhorn_hotplug_pending_minutes", 10))
-    bad = []
+    bad, unknown = [], 0
     for p in pods:
         meta, st = p.get("metadata") or {}, p.get("status") or {}
         ns, phase = _v(meta.get("namespace")), _v(st.get("phase"))
         if phase not in ("Running", "Pending", "Failed"):
             continue  # Succeeded: a finished pod holds nothing
+        if meta.get("deletionTimestamp"):
+            continue  # being deleted: garbage collection after a VM stop or a migration is under way
         owner = next((o for o in meta.get("ownerReferences") or [] if _v(o.get("kind")) == "Pod"), None)
         owner_running = owner is not None and (ns, _v(owner.get("name"))) in running
         why = []
@@ -593,7 +597,16 @@ def _hotplug_orphan(vms, cluster, cfg):
         elif owner is None:
             why.append("no owner virt-launcher pod (never garbage collected)")
         elif not owner_running:
-            why.append("owner virt-launcher pod %s not running" % _v(owner.get("name")))
+            # the owner stopped (VM stop, migration source) or is gone: KubeVirt removes the hotplug pod shortly
+            # after, so only a pod left longer than the delay is an orphan
+            state = st.get("owner") or {}
+            since = parse_time(state.get("finishedAt") if state else meta.get("creationTimestamp"))
+            if since is None:
+                unknown += 1
+            elif now - since > pending_limit:
+                why.append("owner virt-launcher pod %s not running%s" % (
+                    _v(owner.get("name")),
+                    " (%s for %s)" % (_v(state.get("phase")) or "stopped", _hours(now - since)) if state else ""))
         if phase == "Pending":
             created = parse_time(meta.get("creationTimestamp"))
             age = None if created is None else now - created
@@ -601,12 +614,12 @@ def _hotplug_orphan(vms, cluster, cfg):
                 reason = _v(st.get("unscheduledReason"))
                 why.append("Pending for %s%s" % (_hours(age) if age is not None else "an unknown time",
                                                  " (%s)" % reason if reason else ""))
-        if known is not None:
+        if known is not None and ns in claim_namespaces:
             why += ["claim %s missing" % c for c in (p.get("spec") or {}).get("claims") or [] if (ns, c) not in known]
         if why:
             bad.append("%s/%s: %s" % (ns, _name(p), ", ".join(why)))
     if not bad:
-        return _result([])
+        return ([], counts(n=1)) if unknown else _result([])
     return _result([Finding("LONGHORN-HOTPLUG-ORPHAN", "warning", "longhorn/hotplug-pods",
                             "%d hotplug attachment pod(s) orphaned or failing: %s" % (len(bad), _listing(sorted(bad), cfg)))])
 
@@ -727,10 +740,13 @@ LONGHORN_RULES = [
          "Longhorn volumes",
          "KubeVirt mounts a hotplugged volume through an attachment pod (hp-volume-*) owned by the VM's "
          "virt-launcher pod. A Running or Pending one whose owner pod is gone or no longer running was never "
-         "garbage collected and keeps its volumes attached to the node; one Pending for longer than "
+         "garbage collected and keeps its volumes attached to the node; a pod being deleted is left out, and an "
+         "owner that stopped (VM stop, source pod of a finished migration) counts only once it has been stopped "
+         "for longer than longhorn_hotplug_pending_minutes (10), measured from its stop time (from the attachment "
+         "pod creation when the owner is gone), not evaluable without that time. One Pending for longer than "
          "longhorn_hotplug_pending_minutes (10), or Failed while its VM runs, means the hotplugged volumes are not "
-         "available to the guest; a claim it mounts that no longer exists is reported too. Not evaluable when the "
-         "hotplug or virt-launcher pods were not read.",
+         "available to the guest; a claim it mounts that no longer exists is reported too (only in a namespace "
+         "whose claims were read). Not evaluable when the hotplug or virt-launcher pods were not read.",
          "Check the events of the attachment pod (scheduling, volume attach), detach and re-attach the hotplugged "
          "volume, and delete an orphaned attachment pod once its VM is stopped or gone.",
          False, [KV_HOTPLUG_DOC], check_fleet=_hotplug_orphan),
