@@ -207,11 +207,21 @@ _SENTENCE = re.compile(r"^(.+?[.!?])(?:\s+(?=[A-Z])|$)", re.S)
 def column_help(label, table="") -> str:
     """The tooltip of a column header, "" when the label has none (a test fails on that)."""
     key = str(label).strip().lower()
+    if key.startswith(("annotation: ", "label: ")):
+        return metadata_column_help(label)
     parts = TABLE_HELP.get((table, key)) or COLUMN_HELP.get(key)
     if not parts:
         return ""
     meaning, unit, source = parts
     return "\n".join([str(label), meaning] + (["Unit: " + unit] if unit else []) + (["Source: " + source] if source else []))
+
+
+def metadata_column_help(label) -> str:
+    """0.14.0: the tooltip of a chosen VM annotation or label column ("annotation: KEY" / "label: KEY")."""
+    kind, _, key = str(label).partition(": ")
+    option = "--vm-annotation" if kind == "annotation" else "--vm-label"
+    return "\n".join([str(label), "Value of the VM %s %s, chosen with %s; empty when the VM does not carry it or the "
+                      "target is not a VM" % (kind, key, option), "Source: VirtualMachine metadata.%ss" % kind])
 
 
 def first_sentence(text) -> str:

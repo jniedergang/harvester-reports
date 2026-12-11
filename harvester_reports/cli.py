@@ -36,6 +36,11 @@ def parser() -> argparse.ArgumentParser:
                    "(docs/known-issues.md); an invalid entry is reported and skipped")
     a.add_argument("--cluster-name", help="name shown in the report (default: cluster); also used, when "
                                           "given, to filter a cluster column in --drivers-csv and --guest-nics-csv")
+    a.add_argument("--vm-annotation", action="append", default=[], metavar="KEY",
+                   help="VM annotation shown as a column (VMs, Problems, findings, CSV); repeatable, at most 3 "
+                        "annotation and label keys in total")
+    a.add_argument("--vm-label", action="append", default=[], metavar="KEY",
+                   help="VM label shown as a column, as --vm-annotation")
     a.add_argument("--out", required=True, help="output directory")
     m = sub.add_parser("merge", help="combine report.json files of several clusters into one report")
     m.add_argument("reports", nargs="+", help="report.json files written by audit (or merge)")
@@ -128,7 +133,8 @@ def _audit(args) -> int:
                        config=args.config, context=args.context, guest=not args.no_guest,
                        drivers_csv=args.drivers_csv, guest_nics_csv=args.guest_nics_csv, prometheus_url=args.prometheus, prometheus_token=token,
                        window=args.window, collect_guest_drivers=args.collect_guest_drivers,
-                       progress=DriverProgress(), known_issues=args.known_issues)
+                       progress=DriverProgress(), known_issues=args.known_issues,
+                       vm_annotations=args.vm_annotation, vm_labels=args.vm_label)
     for w in caught:
         print("warning: %s" % w.message, file=sys.stderr)
     write_reports(args.out, result)

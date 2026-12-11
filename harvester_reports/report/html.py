@@ -21,6 +21,7 @@ from harvester_reports.report.views import (NO_HOST, capacity_meters, cluster_ma
 from harvester_reports.report.tabular import (VM_COLUMNS, driver_rows, guest_nic_rows, host_row, iscsi_summary,
                                               ksm_saved_mib, ksm_state, load_per_thread, mtu_summary, vm_row,
                                               vm_state)
+from harvester_reports.report.tabular import metadata_columns, metadata_label, metadata_value
 from harvester_reports.rules.host_rules import disk_roles
 from harvester_reports.sources.live import RESOURCES
 from harvester_reports.sources.nodes import TAINT_FLAGS
@@ -132,6 +133,7 @@ class _Index:
                 if vi is not None:
                     self.by_vm[vi].append(f)
         self.rules = {r["id"]: r for r in result.rules}
+        self.meta = metadata_columns(result)  # 0.14.0: chosen VM annotation and label columns
         # 0.8.0: hosts, and the findings whose target is a host of the same cluster
         self.hosts = []  # (cluster index, cluster, host)
         self.host_ids = {}  # (cluster index, host name) -> host index
@@ -375,6 +377,16 @@ def _target_vm_state(index, vi) -> str:
     return vm_state(index.vms[vi][2] if vi is not None else None)
 
 
+def _metadata_cells(index, vi) -> str:
+    """0.14.0: the chosen VM annotation and label cells of a finding's target (empty when not a VM)."""
+    vm = index.vms[vi][2] if vi is not None else None
+    return "".join(_long_cell(metadata_value(vm, k)) for k in index.meta)
+
+
+def _long_cell(value) -> str:
+    return "<td class='long' title='%s'>%s</td>" % (e(value), e(value)) if value else "<td></td>"
+
+
 def _problems(index) -> str:
     r = index.result
     items = sorted(((ci, f) for ci, c in enumerate(r.clusters) for f in c.findings),
@@ -387,8 +399,8 @@ def _problems(index) -> str:
     out.append("<p class='note'>Every finding, most severe first. The fix of a rule is in the "
                "<a href='#p-findings'>Findings</a> tab (and opens with the row).</p>")
     head = ([("cluster", "")] if index.multi else []) + [
-        ("Severity", "sev"), ("Rule", ""), ("Scope", ""), ("Kind", ""), ("Target", ""), ("VM state", ""),
-        ("Detail", ""), ("Restart", "")]
+        ("Severity", "sev"), ("Rule", ""), ("Scope", ""), ("Kind", ""), ("Target", ""), ("VM state", "")] + [
+        (metadata_label(k), "") for k in index.meta] + [("Detail", ""), ("Restart", "")]
     rows = []
     for ci, f in items:
         rule = index.rules.get(f.rule_id) or {}
@@ -398,14 +410,14 @@ def _problems(index) -> str:
         state = _target_vm_state(index, vi)
         rows.append("<tr data-c='%d' data-fsev='%s' data-rule='%s' data-kind='%s' data-scope-v='%s' data-node='%s' data-vmstate='%s'>%s<td><span class='%s'>"
                     "%s</span></td><td><a href='#rule-%s' data-tip='%s'><code>%s</code></a> %s</td><td>%s</td><td>%s</td><td%s>%s</td>"
-                    "<td>%s</td><td class='det'>%s</td><td>%s</td></tr>" % (
+                    "<td>%s</td>%s<td class='det'>%s</td><td>%s</td></tr>" % (
                         ci, e(f.severity), e(f.rule_id), _target_kind(index, ci, f.target), e(rule.get("scope", "")),
                         e(_problem_node(index, vi, hi, f.target)), e(state),
                         "<td>%s</td>" % e(r.clusters[ci].name) if index.multi else "", e(f.severity),
                         e(f.severity.upper()), e(f.rule_id), e(rule_tip(rule or {"id": f.rule_id})), e(f.rule_id),
                         e(rule.get("title", "")),
                         e(rule.get("scope", "")), _target_kind(index, ci, f.target), attr, e(f.target), e(state),
-                        e(f.detail), "yes" if rule.get("restart") else "no"))
+                        _metadata_cells(index, vi), e(f.detail), "yes" if rule.get("restart") else "no"))
     out.append(_table(head, rows, tid="problems"))
     return "".join(out)
 
@@ -453,11 +465,12 @@ def _findings(index) -> str:
                 vi = index.vm_ids.get((ci, x.target))
                 hi = index.host_ids.get((ci, x.target)) if vi is None else None
                 attr = " data-vm='%d'" % vi if vi is not None else (" data-host='%d'" % hi if hi is not None else "")
-                rows.append("<tr data-c='%d' data-fsev='%s'>%s<td%s>%s</td><td>%s</td><td>%s</td></tr>" % (
+                rows.append("<tr data-c='%d' data-fsev='%s'>%s<td%s>%s</td><td>%s</td>%s<td>%s</td></tr>" % (
                     ci, e(x.severity), "<td>%s</td>" % e(r.clusters[ci].name) if index.multi else "", attr,
-                    e(x.target), e(_target_vm_state(index, vi)), e(x.detail)))
-            out.append("<table class='targets'><thead><tr>%s%s%s%s</tr></thead><tbody>%s</tbody></table>"
-                       % (head_cells, _th("Target"), _th("VM state"), _th("Detail"), "".join(rows)))
+                    e(x.target), e(_target_vm_state(index, vi)), _metadata_cells(index, vi), e(x.detail)))
+            out.append("<table class='targets'><thead><tr>%s%s%s%s%s</tr></thead><tbody>%s</tbody></table>"
+                       % (head_cells, _th("Target"), _th("VM state"), "".join(_th(metadata_label(k)) for k in index.meta),
+                          _th("Detail"), "".join(rows)))
         out.append("</details></td></tr></tbody>")
     out.append("</table></div>")
     for ci, c, heat in heats:
@@ -474,6 +487,7 @@ def _vm_table(index) -> str:
     for k in VM_COLUMNS:
         label, typ = VM_HEADERS.get(k, (k, ""))
         head += _th(label, typ, "vms", "vmname" if k == "name" else "")
+    head += "".join(_th(metadata_label(k), "", "vms") for k in index.meta)
     head += "".join(_th(s[:4], "num", "vms") for s in SEVERITIES)
     out = ["<h2>Virtual machines</h2><div class='scroll'><table id='vms'><thead><tr>%s</tr></thead><tbody>" % head]
     for vi, (ci, c, vm) in enumerate(index.vms):
@@ -481,10 +495,11 @@ def _vm_table(index) -> str:
         sev = defaultdict(int)
         for f in index.by_vm.get(vi, []):
             sev[f.severity] += 1
-        out.append("<tr data-c='%d' data-vm='%d'>%s%s%s</tr>" % (
+        out.append("<tr data-c='%d' data-vm='%d'>%s%s%s%s</tr>" % (
             ci, vi, "<td>%s</td>" % e(c.name) if index.multi else "",
             "".join("<td class='long' title='%s'>%s</td>" % (vm_cell(row[k]), vm_cell(row[k])) if k in LONG_COLUMNS
                     else "<td>%s</td>" % vm_cell(row[k]) for k in VM_COLUMNS),
+            _metadata_cells(index, vi),
             "".join("<td>%s</td>" % (sev[s] or "") for s in SEVERITIES)))
     out.append("</tbody></table></div>")
     return "".join(out)

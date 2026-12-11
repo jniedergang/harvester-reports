@@ -43,6 +43,29 @@ def vms_by_target(cluster) -> dict:
     return {"%s/%s" % (vm.namespace, vm.name): vm for vm in cluster.vms}
 
 
+def metadata_columns(result) -> list:
+    """0.14.0: the chosen VM metadata columns of a report ("annotation:KEY" / "label:KEY"): the union of the
+    keys of its clusters, in first-seen order (a merged report may join audits run with other keys)."""
+    out = []
+    for c in result.clusters:
+        for column in c.cluster.vm_metadata_keys or []:
+            if column not in out:
+                out.append(column)
+    return out
+
+
+def metadata_label(column) -> str:
+    """The table header of a metadata column: "annotation: KEY" or "label: KEY"."""
+    kind, _, key = str(column).partition(":")
+    return "%s: %s" % (kind, key)
+
+
+def metadata_value(vm, column) -> str:
+    """The value of a metadata column for a finding's target VM; "" without the key or for a target that is not
+    a VM."""
+    return "" if vm is None else str((vm.metadata_values or {}).get(column, ""))
+
+
 HOST_COLUMNS = ["name", "roles", "cpu_model", "sockets", "threads", "numa_nodes", "memory_gib", "alloc_memory_gib",
                 "reserved_memory_gib", "vms_running", "vcpu_running", "vcpu_ratio", "memory_running_gib",
                 "memory_ratio", "kernel", "os_image", "kubelet_version", "harvester_version", "clocksource", "thp",
@@ -165,16 +188,19 @@ def render_csv(result) -> dict:
     is the cluster name. drivers.csv and guest-nics.csv (one row per adapter property) have the columns of
     the guest collector's CSVs, so they can be given back to --drivers-csv and --guest-nics-csv."""
     vm_rows, finding_rows, drv_rows = [], [], []
+    meta = metadata_columns(result)
     for c in result.clusters:
         for vm in c.vms:
             row = vm_row(vm)
-            vm_rows.append([_csv_safe(c.name)] + [_csv_safe(row[k]) for k in VM_COLUMNS])
+            vm_rows.append([_csv_safe(c.name)] + [_csv_safe(row[k]) for k in VM_COLUMNS]
+                           + [_csv_safe(metadata_value(vm, k)) for k in meta])
         # same order as the Problems tab of the HTML report: severity, rule id, target
         targets = vms_by_target(c)
         for f in sorted(c.findings, key=lambda f: ({"critical": 0, "warning": 1, "info": 2}.get(f.severity, 9),
                                                     f.rule_id, f.target)):
+            vm = targets.get(f.target)
             finding_rows.append([_csv_safe(c.name), f.rule_id, f.severity, _csv_safe(f.target), _csv_safe(f.detail),
-                                 _csv_safe(vm_state(targets.get(f.target)))])
+                                 _csv_safe(vm_state(vm))] + [_csv_safe(metadata_value(vm, k)) for k in meta])
     host_rows = [[_csv_safe(c.name)] + [_csv_safe(host_row(h)[k]) for k in HOST_COLUMNS]
                  for c in result.clusters for h in c.cluster.hosts]
     for c, vm, d in driver_rows(result):
@@ -192,9 +218,9 @@ def render_csv(result) -> dict:
         for kw, p in props.items():
             cells = head + [kw, p.get("display_name", "")] + [_blank(p.get(k)) for k in ("value", "default", "min", "max")]
             nic_rows.append([_csv_safe(x) for x in cells])
-    return {"vms.csv": _csv_text(["cluster"] + VM_COLUMNS, vm_rows),
+    return {"vms.csv": _csv_text(["cluster"] + VM_COLUMNS + meta, vm_rows),
             "guest-nics.csv": _csv_text(GUEST_NIC_COLUMNS, nic_rows),
-            "findings.csv": _csv_text(FINDING_COLUMNS, finding_rows),
+            "findings.csv": _csv_text(FINDING_COLUMNS + meta, finding_rows),
             "drivers.csv": _csv_text(DRIVER_COLUMNS, drv_rows),
             "hosts.csv": _csv_text(["cluster"] + HOST_COLUMNS, host_rows)}
 

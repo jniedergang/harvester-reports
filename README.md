@@ -656,6 +656,27 @@ capture time of the data.
   `report.json` (`cluster.known_issues`) name the table used. Schema, conditions and a Quickstart:
   [docs/known-issues.md](docs/known-issues.md).
 
+- `--vm-annotation KEY` and `--vm-label KEY` (0.14.0, each repeatable, three keys in total at most):
+  VM annotations or labels shown as columns, for example the owner or the team a site records on its
+  VMs, to route follow-up. Each key gets a column headed `annotation: KEY` or `label: KEY` in the
+  Virtual machines tab, the Problems tab and the affected-targets tables of Findings, and a column
+  `annotation:KEY` or `label:KEY` appended at the end of `vms.csv` and `findings.csv` (annotation
+  keys first, then label keys, in the order given); the cell is empty for a VM without the key and
+  for a target that is not a VM. Only the chosen keys are kept, every other annotation and label
+  stays out of the report. A key must be a Kubernetes qualified name (`[prefix/]name`, the name at
+  most 63 characters, alphanumeric at both ends, with `-`, `_` and `.` inside; the prefix a lower
+  case DNS subdomain), else the audit stops with a configuration error before reading anything.
+  `report.json` records the keys per cluster (`cluster.vm_metadata_keys`, `["annotation:KEY",
+  "label:KEY"]`) and the values per VM (`metadata_values`, a mapping of those keys, a key the VM does
+  not carry is absent). A merged report shows the union of the keys of its clusters, in first-seen
+  order, empty where a cluster was audited without a key. Nothing new is read: the VMs are already
+  read in full.
+
+```bash
+harvester-reports audit --kubeconfig ./audit.yaml --cluster-name prod \
+  --vm-label example.com/owner --vm-annotation example.com/cost-center --out report-prod
+```
+
 ## Multi-cluster report
 
 Audit each cluster into its own directory, then combine the `report.json` files into one report:
@@ -1087,7 +1108,8 @@ text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
 
 - `audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=None, guest=True,
   drivers_csv=None, prometheus_url=None, prometheus_token=None, window="24h", progress=None,
-  timeout=60, collect_guest_drivers=False, guest_nics_csv=None) -> AuditResult`: `kubeconfig`, `bundle`, or both
+  timeout=60, collect_guest_drivers=False, guest_nics_csv=None, known_issues=None, vm_annotations=None,
+  vm_labels=None) -> AuditResult`: `kubeconfig`, `bundle`, or both
   (since 0.8.0: the live state from the API, only the host files from the bundle; at least one is
   required, `ConfigError` otherwise); `collect_guest_drivers=True` (needs `kubeconfig`,
   `ConfigError` with a bundle alone) queries the guest
@@ -1097,7 +1119,10 @@ text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
   `csv`, and before 0.7.0 an empty `signature`. `guest_nics_csv` (0.10.0) gives each VM
   `guest_nics`, a list of `{"adapter", "mac", "model", "driver_name", "driver_version",
   "properties": {keyword: {"display_name", "value", "default", "min", "max"}}}` (`None` when not
-  collected, `guest_nics_reason` says why; `None` in a report written before 0.10.0). `config` is `None`
+  collected, `guest_nics_reason` says why; `None` in a report written before 0.10.0). `vm_annotations`
+  and `vm_labels` (0.14.0) are lists of keys (three in total at most, `ConfigError` for an invalid key
+  or a fourth one), as `--vm-annotation` and `--vm-label` in [Optional inputs](#optional-inputs): each
+  VM gets `metadata_values` and the cluster `vm_metadata_keys`. `config` is `None`
   (defaults), a dict merged over the defaults, or the path of a YAML file. `progress(step,
   message)` is called with the steps `read`, `drivers` (only with `collect_guest_drivers`, once per
   VM queried, message `guest drivers: <done>/<total>`), `model`, `metrics` (only with

@@ -8,6 +8,7 @@ import dataclasses
 import datetime
 import math
 import os
+import re
 import typing
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, List, Optional
@@ -209,6 +210,45 @@ def _resolve_config(config) -> dict:
     raise ConfigError("config must be None, a dict or a path, got %s" % type(config).__name__)
 
 
+# 0.14.0: chosen VM annotations and labels (--vm-annotation, --vm-label). A key is a Kubernetes qualified
+# name: an optional DNS subdomain prefix (lower case, at most 253 characters) and "/", then a name of at most
+# 63 characters, alphanumeric at both ends, with "-", "_" and "." inside.
+VM_METADATA_KEYS_MAX = 3
+_QUALIFIED_NAME = re.compile(r"[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?\Z")
+_DNS_SUBDOMAIN = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\Z")
+
+
+def _valid_qualified_name(key) -> bool:
+    if not isinstance(key, str):
+        return False
+    prefix, slash, name = key.rpartition("/")
+    if slash and (not prefix or len(prefix) > 253 or not _DNS_SUBDOMAIN.match(prefix)):
+        return False
+    return bool(_QUALIFIED_NAME.match(name))
+
+
+def vm_metadata_keys(annotations=None, labels=None) -> List[str]:
+    """The chosen VM metadata keys as "annotation:KEY" / "label:KEY", annotations first, each once, in the
+    given order; ConfigError for a key that is not a Kubernetes qualified name or more than
+    VM_METADATA_KEYS_MAX keys in total. A single string is one key."""
+    out = []
+    for kind, keys in (("annotation", annotations), ("label", labels)):
+        if keys is None:
+            continue
+        for key in [keys] if isinstance(keys, str) else list(keys):
+            if not _valid_qualified_name(key):
+                raise ConfigError("invalid VM %s key %r: expected a Kubernetes qualified name ([prefix/]name, the "
+                                  "name at most 63 characters, alphanumeric at both ends, with - _ . inside)"
+                                  % (kind, key))
+            column = "%s:%s" % (kind, key)
+            if column not in out:
+                out.append(column)
+    if len(out) > VM_METADATA_KEYS_MAX:
+        raise ConfigError("at most %d VM annotation and label keys in total, got %d" % (VM_METADATA_KEYS_MAX,
+                                                                                      len(out)))
+    return out
+
+
 def _load_drivers(path, cluster_name=None):
     import csv
     from harvester_reports.drivers import load_driver_csv
@@ -234,7 +274,7 @@ def _load_guest_nics(path, cluster_name=None):
 def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=None, guest=True,
           drivers_csv=None, prometheus_url=None, prometheus_token=None, window="24h",
           progress: Progress = None, timeout: float = 60, collect_guest_drivers: bool = False,
-          guest_nics_csv=None, known_issues=None) -> AuditResult:
+          guest_nics_csv=None, known_issues=None, vm_annotations=None, vm_labels=None) -> AuditResult:
     """Audit one cluster, live (kubeconfig path, read-only kubectl) or from a support bundle, or
     both: with a kubeconfig and a bundle, the current state comes from the API (and Prometheus) and
     the host files (supportconfig, OEM files, kernel log) from the bundle.
@@ -243,11 +283,14 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
     guest_nics_csv (0.10.0): the network adapter settings written in the guests by
     scripts/collect-guest-drivers.ps1 -NicOutFile (live or bundle).
     known_issues (0.13.0): a YAML file that replaces the built-in known issues table; an invalid entry
-    is reported (error code known_issues_invalid) and skipped."""
+    is reported (error code known_issues_invalid) and skipped.
+    vm_annotations, vm_labels (0.14.0): VM annotation and label keys (at most three in total) whose values
+    are kept on each VM record (metadata_values) and shown as columns; every other annotation and label
+    stays out of the result. ConfigError for an invalid key."""
     from harvester_reports.drivers import apply_drivers
     from harvester_reports.guest_network import apply_guest_nics
     from harvester_reports.metrics import collect_host_metrics, collect_metrics
-    from harvester_reports.model import build_model
+    from harvester_reports.model import attach_vm_metadata, build_model
     from harvester_reports.rules.base import run_rules
     from harvester_reports.sources.bundle import attach_host_files, bundle_time, load_bundle
     from harvester_reports.sources.live import load_live
@@ -257,6 +300,7 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
     if collect_guest_drivers and kubeconfig is None:
         raise ConfigError("guest driver collection needs a live cluster (kubeconfig): a support bundle has no "
                           "guest agent connection; use a drivers CSV instead")
+    metadata_keys = vm_metadata_keys(vm_annotations, vm_labels)
     notify = progress or (lambda step, message: None)
     cfg = _resolve_config(config)
     table = _known_issues_table(known_issues)
@@ -283,6 +327,7 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
 
     notify("model", "normalising %d VM objects" % len(snap.objects.get("VirtualMachine", [])))
     vms, facts = build_model(snap, cfg)
+    attach_vm_metadata(vms, facts, snap, metadata_keys)
     if drivers_csv:
         # cluster_name (not the display name, which defaults to "cluster") so an unnamed audit
         # never filters out every row of an explicitly-named drivers.csv by accident.

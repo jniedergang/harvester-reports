@@ -111,3 +111,49 @@ def test_running_chip_follows_the_theme(browser, demo_url, scheme):
     bg = p.evaluate("getComputedStyle(document.body).backgroundColor")
     assert colors[0] != bg  # pressed: inverted against the page
     ctx.close()
+
+
+@pytest.fixture(scope="module")
+def meta_url(tmp_path_factory):
+    result = audit(bundle=BUNDLE, cluster_name="demo", vm_annotations=["harvesterhci.io/reservedMemory"],
+                   vm_labels=["harvesterhci.io/os"])
+    path = tmp_path_factory.mktemp("report0140meta") / "report.html"
+    path.write_text(render_html(result), encoding="utf-8")
+    return path.as_uri()
+
+
+@pytest.mark.parametrize("table,tab", [("vms", "vms"), ("problems", "problems")])
+def test_metadata_columns_sort(browser, meta_url, table, tab):
+    ctx, p = _open(browser, meta_url)
+    p.click("#tab-%s" % tab)
+    heads = p.eval_on_selector_all("#%s thead th" % table, "ths => ths.map(t => t.textContent)")
+    col = heads.index("label: harvesterhci.io/os")
+    assert heads[col - 1] == "annotation: harvesterhci.io/reservedMemory"
+    p.locator("#%s thead th" % table).nth(col).locator("button.sort").click()
+    values = p.eval_on_selector_all("#%s tbody tr" % table, "rows => rows.map(r => r.cells[%d].textContent)" % col)
+    filled = [v for v in values if v]
+    assert set(filled) == {"windows", "linux"} and filled == sorted(filled) and values[:len(filled)] == filled
+    p.locator("#%s thead th" % table).nth(col).focus()
+    assert "--vm-label" in p.locator("#hr-tip").text_content()
+    assert p.errors == []
+    ctx.close()
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_metadata_columns_without_javascript(browser, meta_url, scheme):
+    ctx, p = _open(browser, meta_url, scheme=scheme, js=False)
+    for table in ("vms", "problems"):
+        assert p.locator("#%s thead th" % table, has_text="label: harvesterhci.io/os").count() == 1
+    assert p.locator("table.targets thead th", has_text="label: harvesterhci.io/os").count() > 0
+    assert p.locator("#vms td", has_text="100Mi").count() == 1
+    ctx.close()
+
+
+def test_the_vm_panel_still_reads_the_finding_detail(browser, meta_url):
+    ctx, p = _open(browser, meta_url)
+    p.click("#tab-vms")
+    p.locator("#vms button.vm", has_text="win-legacy").click()
+    details = p.eval_on_selector_all(".vmpanel li .det", "ds => ds.map(d => d.textContent)")
+    assert details and not set(details) & {"windows", "linux", "Paused", ""}  # the detail, not a new column
+    assert p.errors == []
+    ctx.close()

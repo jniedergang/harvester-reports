@@ -194,6 +194,9 @@ class VMRecord:
     vmi_deletion_timestamp: str = ""
     vmi_finalizers: List[str] = field(default_factory=list)
     migration_config: Optional[dict] = None
+    # 0.14.0: the values of the chosen annotation and label keys (ClusterFacts.vm_metadata_keys), keyed
+    # "annotation:KEY" / "label:KEY"; a key the VM does not carry is absent. No other metadata is kept.
+    metadata_values: Dict[str, str] = field(default_factory=dict)
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -421,6 +424,8 @@ class ClusterFacts:
     upgrade: Optional[dict] = None
     # 0.13.0 lot C: virt-launcher pods whose VMI no longer exists (VMI-STATE-DESYNC), None when not read
     orphan_launcher_pods: Optional[List[dict]] = None
+    # 0.14.0: the VM annotation and label keys chosen for the audit ("annotation:KEY" / "label:KEY", in order)
+    vm_metadata_keys: List[str] = field(default_factory=list)
 
     # --- 0.13.0 accessors for the rules ---------------------------------------------------------
     # Every 0.13.0 kind is a list of slim dicts in the Kubernetes shape (metadata / spec / status,
@@ -1168,3 +1173,25 @@ def build_model(snap: Snapshot, config: dict):
     facts.hosts = build_hosts(snap, vms, facts)
     _attach_events(vms, facts)
     return vms, facts
+
+
+def attach_vm_metadata(vms, facts: ClusterFacts, snap: Snapshot, keys) -> None:
+    """0.14.0: keep, on each VM record, the values of the chosen keys ("annotation:KEY" / "label:KEY") read from
+    its VirtualMachine metadata, and record the keys on the cluster. Nothing else of the metadata is kept."""
+    facts.vm_metadata_keys = list(keys or [])
+    if not facts.vm_metadata_keys:
+        return
+    meta = {}
+    for vm in snap.objects.get("VirtualMachine", []):
+        m = vm.get("metadata") or {}
+        meta[(m.get("namespace", ""), m.get("name", ""))] = m
+    for r in vms:
+        m = meta.get(r.key) or {}
+        source = {"annotation": m.get("annotations") or {}, "label": m.get("labels") or {}}
+        values = {}
+        for column in facts.vm_metadata_keys:
+            kind, _, key = column.partition(":")
+            found = source.get(kind) or {}
+            if isinstance(found, dict) and key in found:
+                values[column] = "" if found[key] is None else str(found[key])
+        r.metadata_values = values

@@ -16,6 +16,13 @@ the end and new JSON keys; PATCH for fixes.
   Paused, Migrating...), empty for a target that is not a VM. A "Running VMs only" chip, off by default, next
   to the Problems filters and combined with them. `findings.csv` gains the column `vm_state`, appended at the
   end. `report.json` is unchanged (the state was already in the VM records).
+- Chosen VM annotations and labels: `--vm-annotation KEY` and `--vm-label KEY` (repeatable, three keys in
+  total at most, each a Kubernetes qualified name, `ConfigError` otherwise), and
+  `audit(vm_annotations=[...], vm_labels=[...])`. Only the chosen keys are kept on the VM record. One column
+  per key (`annotation: KEY`, `label: KEY`) in the Virtual machines tab, the Problems tab and the
+  affected-targets tables, with a help tooltip; columns `annotation:KEY` / `label:KEY` appended at the end of
+  `vms.csv` and `findings.csv`. `report.json` gains the additive fields `cluster.vm_metadata_keys` and, per
+  VM, `metadata_values`. A merged report shows the union of the keys, in first-seen order.
 - Upgrade tab: the "not evaluable" state badge uses the same font size and weight as the other states (it
   inherited the smaller, bold severity badge style).
 
