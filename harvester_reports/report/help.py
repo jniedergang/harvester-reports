@@ -26,6 +26,8 @@ COLUMN_HELP = {
     "info": ("Information findings on this row", "count", "rule results"),
     "critical": ("Critical findings", "count", "rule results"),
     "warning": ("Warning findings", "count", "rule results"),
+    "vm state": ("State of the target VM when the finding is about a VM (Running, Stopped, Paused, Migrating...); "
+                 "empty for a host, cluster or fleet line", "", "VirtualMachine status.printableStatus"),
     # clusters
     "cluster": ("Cluster the row belongs to (name given at the audit, or the context)", "", "audit"),
     "source": ("Where the data was read: live (Kubernetes API through kubectl) or bundle (support bundle)", "",
@@ -182,6 +184,10 @@ STATUS_HELP = {
     "absent": "absent: not present on this cluster or in this bundle",
     "not-recorded": "not recorded: a report written before 0.4.0",
 }
+# 0.14.0: the "Running VMs only" filter of the Problems tab (first line: the tooltip title)
+RUNNING_ONLY_HELP = ("Running VMs only\nShow only the findings on a VM whose state is Running (VM state column); "
+                     "stopped, paused or migrating VMs and the host, cluster and fleet lines are hidden. Works "
+                     "with the other filters.")
 KPI_HELP = {
     "VMs": "VirtualMachine objects read",
     "Windows VMs": "VMs whose guest is Windows (guest agent or harvesterhci.io/os label)",

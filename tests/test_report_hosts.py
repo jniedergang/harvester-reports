@@ -38,7 +38,7 @@ def test_host_findings_link_to_the_host_panel_and_scope_is_host(demo):
     html = render_html(demo)
     findings = _panel(html, "findings")
     assert "data-scope-v='host'" in findings
-    assert re.search(r"<td data-host='\d+'>node-b</td><td>4.0 GiB of swap</td>", findings)
+    assert re.search(r"<td data-host='\d+'>node-b</td><td></td><td>4.0 GiB of swap</td>", findings)  # 0.14.0: empty VM state
     assert "data-fsev='info'" in findings  # a finding severity kept next to its target
 
 

@@ -11,6 +11,11 @@ the end and new JSON keys; PATCH for fixes.
 
 ### Report columns
 
+- VM state in findings: a "VM state" column after Target in the Problems tab (sortable, with a help tooltip)
+  and in the affected-targets table of each rule in Findings, from the VM `printableStatus` (Running, Stopped,
+  Paused, Migrating...), empty for a target that is not a VM. A "Running VMs only" chip, off by default, next
+  to the Problems filters and combined with them. `findings.csv` gains the column `vm_state`, appended at the
+  end. `report.json` is unchanged (the state was already in the VM records).
 - Upgrade tab: the "not evaluable" state badge uses the same font size and weight as the other states (it
   inherited the smaller, bold severity badge style).
 

@@ -743,6 +743,13 @@ target, and the rule's fix on expanding a row. The Summary severity figures open
 the rules with nothing found behind "Show rules without findings (N)" (all are shown in print and
 without JavaScript). `findings.csv` uses the same order as the Problems tab.
 
+A **VM state** column (0.14.0), after Target, gives the state of the target VM (its
+`printableStatus`: Running, Stopped, Paused, Migrating, ErrorUnschedulable...), empty for a host,
+cluster or fleet line; it is in the Problems tab, in the affected-targets table of each rule in
+Findings, and at the end of `findings.csv` (`vm_state`). The **Running VMs only** chip of the
+Problems tab, off by default, keeps the findings whose VM state is Running, together with the other
+filters (without JavaScript the column is plain text and the chip is absent, as the other filters).
+
 The **Upgrade** tab (0.13.0), after Summary, is a go / no-go checklist before a Harvester upgrade:
 the rules whose failure stalls a node drain or takes a VM down during the upgrade (non-migratable
 VMs, VMs without a migration target, eviction strategy, PodDisruptionBudgets, N-1 headroom, Longhorn

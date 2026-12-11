@@ -14,11 +14,13 @@ from harvester_reports.config import DEFAULTS
 from harvester_reports.drivers import driver_family, is_vmdp, version_tuple
 from harvester_reports.report.assets import CSS, JS, THEME_BOOT
 from harvester_reports.report.help import KPI_HELP, SEVERITY_HELP, STATUS_HELP, column_help, host_tip, rule_tip, vm_tip
+from harvester_reports.report.help import RUNNING_ONLY_HELP
 from harvester_reports.guest_network import receive_buffers, transmit_buffers
 from harvester_reports.report.views import (NO_HOST, capacity_meters, cluster_map, event_timeline, heatmap, visual_summary,
                                             vm_column)
 from harvester_reports.report.tabular import (VM_COLUMNS, driver_rows, guest_nic_rows, host_row, iscsi_summary,
-                                              ksm_saved_mib, ksm_state, load_per_thread, mtu_summary, vm_row)
+                                              ksm_saved_mib, ksm_state, load_per_thread, mtu_summary, vm_row,
+                                              vm_state)
 from harvester_reports.rules.host_rules import disk_roles
 from harvester_reports.sources.live import RESOURCES
 from harvester_reports.sources.nodes import TAINT_FLAGS
@@ -368,6 +370,11 @@ def _problem_node(index, vi, hi, target) -> str:
     return target if hi is not None else "*"
 
 
+def _target_vm_state(index, vi) -> str:
+    """0.14.0: the VM state of a finding's target (vm index or None), "" for a target that is not a VM."""
+    return vm_state(index.vms[vi][2] if vi is not None else None)
+
+
 def _problems(index) -> str:
     r = index.result
     items = sorted(((ci, f) for ci, c in enumerate(r.clusters) for f in c.findings),
@@ -380,23 +387,25 @@ def _problems(index) -> str:
     out.append("<p class='note'>Every finding, most severe first. The fix of a rule is in the "
                "<a href='#p-findings'>Findings</a> tab (and opens with the row).</p>")
     head = ([("cluster", "")] if index.multi else []) + [
-        ("Severity", "sev"), ("Rule", ""), ("Scope", ""), ("Kind", ""), ("Target", ""), ("Detail", ""), ("Restart", "")]
+        ("Severity", "sev"), ("Rule", ""), ("Scope", ""), ("Kind", ""), ("Target", ""), ("VM state", ""),
+        ("Detail", ""), ("Restart", "")]
     rows = []
     for ci, f in items:
         rule = index.rules.get(f.rule_id) or {}
         vi = index.vm_ids.get((ci, f.target))
         hi = index.host_ids.get((ci, f.target)) if vi is None else None
         attr = " data-vm='%d'" % vi if vi is not None else (" data-host='%d'" % hi if hi is not None else "")
-        rows.append("<tr data-c='%d' data-fsev='%s' data-rule='%s' data-kind='%s' data-scope-v='%s' data-node='%s'>%s<td><span class='%s'>"
+        state = _target_vm_state(index, vi)
+        rows.append("<tr data-c='%d' data-fsev='%s' data-rule='%s' data-kind='%s' data-scope-v='%s' data-node='%s' data-vmstate='%s'>%s<td><span class='%s'>"
                     "%s</span></td><td><a href='#rule-%s' data-tip='%s'><code>%s</code></a> %s</td><td>%s</td><td>%s</td><td%s>%s</td>"
-                    "<td class='det'>%s</td><td>%s</td></tr>" % (
+                    "<td>%s</td><td class='det'>%s</td><td>%s</td></tr>" % (
                         ci, e(f.severity), e(f.rule_id), _target_kind(index, ci, f.target), e(rule.get("scope", "")),
-                        e(_problem_node(index, vi, hi, f.target)),
+                        e(_problem_node(index, vi, hi, f.target)), e(state),
                         "<td>%s</td>" % e(r.clusters[ci].name) if index.multi else "", e(f.severity),
                         e(f.severity.upper()), e(f.rule_id), e(rule_tip(rule or {"id": f.rule_id})), e(f.rule_id),
                         e(rule.get("title", "")),
-                        e(rule.get("scope", "")), _target_kind(index, ci, f.target), attr, e(f.target), e(f.detail),
-                        "yes" if rule.get("restart") else "no"))
+                        e(rule.get("scope", "")), _target_kind(index, ci, f.target), attr, e(f.target), e(state),
+                        e(f.detail), "yes" if rule.get("restart") else "no"))
     out.append(_table(head, rows, tid="problems"))
     return "".join(out)
 
@@ -444,11 +453,11 @@ def _findings(index) -> str:
                 vi = index.vm_ids.get((ci, x.target))
                 hi = index.host_ids.get((ci, x.target)) if vi is None else None
                 attr = " data-vm='%d'" % vi if vi is not None else (" data-host='%d'" % hi if hi is not None else "")
-                rows.append("<tr data-c='%d' data-fsev='%s'>%s<td%s>%s</td><td>%s</td></tr>" % (
+                rows.append("<tr data-c='%d' data-fsev='%s'>%s<td%s>%s</td><td>%s</td><td>%s</td></tr>" % (
                     ci, e(x.severity), "<td>%s</td>" % e(r.clusters[ci].name) if index.multi else "", attr,
-                    e(x.target), e(x.detail)))
-            out.append("<table class='targets'><thead><tr>%s%s%s</tr></thead><tbody>%s</tbody></table>"
-                       % (head_cells, _th("Target"), _th("Detail"), "".join(rows)))
+                    e(x.target), e(_target_vm_state(index, vi)), e(x.detail)))
+            out.append("<table class='targets'><thead><tr>%s%s%s%s</tr></thead><tbody>%s</tbody></table>"
+                       % (head_cells, _th("Target"), _th("VM state"), _th("Detail"), "".join(rows)))
         out.append("</details></td></tr></tbody>")
     out.append("</table></div>")
     for ci, c, heat in heats:
@@ -1296,7 +1305,7 @@ def _data(index) -> dict:
         "errs": [len(c.errors) for c in index.result.clusters],
         "vms": [_vm_data(ci, vm, index.by_vm.get(vi, [])) for vi, (ci, _, vm) in enumerate(index.vms)],
         "hosts": [_host_data(ci, h, index.by_host.get(hi, [])) for hi, (ci, _, h) in enumerate(index.hosts)],
-        "help": {"sev": SEVERITY_HELP, "st": STATUS_HELP},
+        "help": {"sev": SEVERITY_HELP, "st": STATUS_HELP, "run": RUNNING_ONLY_HELP},
         "nf": sum(len(c.findings) for c in index.result.clusters),  # the default tab is Problems when > 0
     }
 

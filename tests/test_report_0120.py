@@ -218,7 +218,7 @@ def test_cluster_map_handles_no_host_a_single_host_and_hostile_names(hostile):
 def test_problem_rows_carry_their_heatmap_column():
     page = render_html(_map_result())
     rows = re.findall(r"<tr data-c='0' data-fsev='\w+' data-rule='([^']*)' data-kind='(\w+)' data-scope-v='[^']*' "
-                      r"data-node='([^']*)'>", page)
+                      r"data-node='([^']*)'[^>]*>", page)
     assert sorted(rows) == [("R-CRIT", "VM", "h1"), ("R-INFO", "VM", "h2"), ("R-WARN", "VM", "~"), ("R-WARN", "host", "h2")]
 
 

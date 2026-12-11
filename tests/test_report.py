@@ -121,7 +121,7 @@ def test_render_csv_has_a_cluster_column(multi):
     assert {r[0] for r in vms[1:]} == {"alpha", "beta"}
     assert len(vms) == 1 + 10
     findings = list(csv.reader(io.StringIO(out["findings.csv"])))
-    assert findings[0] == ["cluster", "rule_id", "severity", "target", "detail"]
+    assert findings[0] == ["cluster", "rule_id", "severity", "target", "detail", "vm_state"]
     assert len(findings) - 1 == sum(len(c.findings) for c in multi.clusters)
 
 

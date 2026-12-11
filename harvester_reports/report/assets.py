@@ -257,6 +257,10 @@ function setupProblems(tbl){var box=controls(tbl),opts={kind:{},scope:{}},sels={
 ['critical','warning','info'].forEach(function(s){var b=el('button',{type:'button',cls:'chip','aria-pressed':'false',text:s});pchips[s]=b;
 b.addEventListener('click',function(){psel[s]=b.getAttribute('aria-pressed')!=='true';b.setAttribute('aria-pressed',String(psel[s]));
 var on=Object.keys(psel).filter(function(k){return psel[k];});state.sev=on.length===1?on[0]:null;history.replaceState(null,'',hashOf(state));tbl.filter();counts();});box.appendChild(b);});
+// 0.14.0: findings on a running VM only (the VM state column), with the other filters
+if(tbl.units.some(function(u){return u.getAttribute('data-kind')==='VM';})){var rb=el('button',{type:'button',cls:'chip run','aria-pressed':'false',text:'Running VMs only','data-tip':HELP.run||'Running VMs only'});
+rb.addEventListener('click',function(){tbl.runOnly=rb.getAttribute('aria-pressed')!=='true';rb.setAttribute('aria-pressed',String(tbl.runOnly));tbl.filter();counts();});box.appendChild(rb);}
+tbl.preds.r=function(u){return !tbl.runOnly||u.getAttribute('data-vmstate')==='Running';};
 tbl.units.forEach(function(u){opts.kind[u.getAttribute('data-kind')]=1;opts.scope[u.getAttribute('data-scope-v')]=1;});
 [['kind','All kinds','Target kind'],['scope','All themes','Theme']].forEach(function(o){var x=el('select',{'aria-label':o[2]});sels[o[0]]=x;
 x.appendChild(el('option',{value:'',text:o[1]}));Object.keys(opts[o[0]]).sort(TEXT.compare).forEach(function(v){x.appendChild(el('option',{value:v,text:v}));});

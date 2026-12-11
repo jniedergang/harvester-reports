@@ -28,6 +28,21 @@ def vm_row(vm) -> dict:
     }
 
 
+# findings.csv columns; 0.14.0 appends vm_state (the target VM's printableStatus, "" when not a VM)
+FINDING_COLUMNS = ["cluster", "rule_id", "severity", "target", "detail", "vm_state"]
+
+
+def vm_state(vm) -> str:
+    """The state of a finding's target VM (printableStatus: Running, Stopped, Paused...); "" when the target is
+    not a VM or its state is unknown (a report written before 0.4.0)."""
+    return "" if vm is None else str(vm.printable_status or "")
+
+
+def vms_by_target(cluster) -> dict:
+    """"namespace/name" -> VMRecord of one cluster: the target of a VM finding."""
+    return {"%s/%s" % (vm.namespace, vm.name): vm for vm in cluster.vms}
+
+
 HOST_COLUMNS = ["name", "roles", "cpu_model", "sockets", "threads", "numa_nodes", "memory_gib", "alloc_memory_gib",
                 "reserved_memory_gib", "vms_running", "vcpu_running", "vcpu_ratio", "memory_running_gib",
                 "memory_ratio", "kernel", "os_image", "kubelet_version", "harvester_version", "clocksource", "thp",
@@ -155,9 +170,11 @@ def render_csv(result) -> dict:
             row = vm_row(vm)
             vm_rows.append([_csv_safe(c.name)] + [_csv_safe(row[k]) for k in VM_COLUMNS])
         # same order as the Problems tab of the HTML report: severity, rule id, target
+        targets = vms_by_target(c)
         for f in sorted(c.findings, key=lambda f: ({"critical": 0, "warning": 1, "info": 2}.get(f.severity, 9),
                                                     f.rule_id, f.target)):
-            finding_rows.append([_csv_safe(c.name), f.rule_id, f.severity, _csv_safe(f.target), _csv_safe(f.detail)])
+            finding_rows.append([_csv_safe(c.name), f.rule_id, f.severity, _csv_safe(f.target), _csv_safe(f.detail),
+                                 _csv_safe(vm_state(targets.get(f.target)))])
     host_rows = [[_csv_safe(c.name)] + [_csv_safe(host_row(h)[k]) for k in HOST_COLUMNS]
                  for c in result.clusters for h in c.cluster.hosts]
     for c, vm, d in driver_rows(result):
@@ -177,7 +194,7 @@ def render_csv(result) -> dict:
             nic_rows.append([_csv_safe(x) for x in cells])
     return {"vms.csv": _csv_text(["cluster"] + VM_COLUMNS, vm_rows),
             "guest-nics.csv": _csv_text(GUEST_NIC_COLUMNS, nic_rows),
-            "findings.csv": _csv_text(["cluster", "rule_id", "severity", "target", "detail"], finding_rows),
+            "findings.csv": _csv_text(FINDING_COLUMNS, finding_rows),
             "drivers.csv": _csv_text(DRIVER_COLUMNS, drv_rows),
             "hosts.csv": _csv_text(["cluster"] + HOST_COLUMNS, host_rows)}
 
