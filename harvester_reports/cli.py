@@ -140,6 +140,9 @@ def _audit(args) -> int:
     write_reports(args.out, result)
     cluster = result.clusters[0]
     print("%d VMs, %d findings, report in %s/report.html" % (len(cluster.vms), len(cluster.findings), args.out))
+    if cluster.cluster.bundle_incomplete:
+        print("degraded mode: the support bundle holds no cluster resources (no yamls/), host checks only; "
+              "generate a new bundle a few minutes later")
     for err in cluster.errors:
         print("warning: " + err["message"], file=sys.stderr)
     return 0 if cluster.vms else 1

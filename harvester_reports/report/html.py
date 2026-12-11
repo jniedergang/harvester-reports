@@ -1169,6 +1169,7 @@ def _exec_namespace(err):
 def _collection_block(c, vm_items) -> str:
     f = c.cluster
     out = ["<p class='meta'>Source %s, captured %s</p>" % (e(c.source), e(f.collected_at or "unknown"))]
+    out.append(_bundle_incomplete_entry(f))
     if c.errors:
         out.append("<details open><summary>Data not collected (%d)</summary>" % len(c.errors))
         out.append(_table([("kind", ""), ("target", ""), ("message", ""), ("code", "")], [
@@ -1217,6 +1218,8 @@ def _collection_block(c, vm_items) -> str:
             status, msg = "read", ""
             if kind in f.kinds_count:
                 msg = _plural(f.kinds_count[kind], "object")
+        elif getattr(f, "bundle_incomplete", False):
+            status, msg = "absent", "not in the bundle (no yamls/ directory)"
         else:
             status = "absent" if collected else "not recorded"
             msg = "" if collected else "report written before 0.4.0"
@@ -1263,6 +1266,53 @@ def _collection_block(c, vm_items) -> str:
             "<tr><td>%s</td><td>%d</td><td>%s</td></tr>" % (
                 e(ns), sum(codes.values()), ", ".join("%s (%d)" % (e(k), v) for k, v in sorted(codes.items())))
             for ns, codes in sorted(per_ns.items())], cls="compact"))
+    return "".join(out)
+
+
+BANNER_LINES = 3  # generation error lines quoted in the banner (the Collection tab lists more)
+
+
+def _generation_errors_block(f) -> str:
+    """The distinct lines of bundleGenerationError.log (bounded at read time), folded; "" when none."""
+    from harvester_reports.report.help import BANNER_HELP
+    lines = getattr(f, "bundle_generation_errors", None) or []
+    if not lines:
+        return ""
+    total = getattr(f, "bundle_generation_errors_total", None) or len(lines)
+    more = " (first %d shown)" % len(lines) if total > len(lines) else ""
+    return ("<details%s><summary tabindex='0' data-tip='%s'>Bundle generation errors: %s%s</summary><ul>%s</ul></details>"
+            % (" open" if getattr(f, "bundle_incomplete", False) else "", e(BANNER_HELP["generation_errors"]),
+               _plural(total, "distinct line"), more, "".join("<li><code>%s</code></li>" % e(x) for x in lines)))
+
+
+def _bundle_incomplete_entry(f) -> str:
+    """Collection tab, 0.14.0: the degraded mode of a bundle without resources, and the generation errors."""
+    from harvester_reports.report.help import BANNER_HELP
+    out = ""
+    if getattr(f, "bundle_incomplete", False):
+        out = ("<div class='hint' tabindex='0' data-tip='%s'><p><b>The support bundle holds no cluster resources</b> "
+               "(no <code>yamls/</code> directory): only the host files and logs were read. Every check that needs "
+               "cluster objects (VMs, nodes, Longhorn, upgrades...) is not evaluable. Generate a new support bundle "
+               "a few minutes later, once the cluster API answers again.</p></div>" % e(BANNER_HELP["bundle_incomplete"]))
+    return out + _generation_errors_block(f)
+
+
+def _incomplete_banner(result) -> str:
+    """0.14.0: a banner above the tabs for each cluster audited from a bundle without resources."""
+    from harvester_reports.report.help import BANNER_HELP
+    out = []
+    for c in result.clusters:
+        f = c.cluster
+        if not getattr(f, "bundle_incomplete", False):
+            continue
+        lines = (getattr(f, "bundle_generation_errors", None) or [])[:BANNER_LINES]
+        quote = ("<ul>%s</ul>" % "".join("<li><code>%s</code></li>" % e(x) for x in lines)) if lines else ""
+        out.append("<div class='hint banner' role='note' tabindex='0' data-tip='%s'><p><b>%sThe support bundle holds no "
+                   "cluster resources</b>: degraded audit, host checks only; every check that needs cluster objects "
+                   "is not evaluable. The bundle collector said:</p>%s<p>Generate a new support bundle a few minutes "
+                   "later (see the <a href='#p-collection'>Collection</a> tab).</p></div>"
+                   % (e(BANNER_HELP["bundle_incomplete"]), "Cluster %s: " % e(c.name) if len(result.clusters) > 1 else "",
+                      quote or "<p>(no bundleGenerationError.log)</p>"))
     return "".join(out)
 
 
@@ -1337,6 +1387,7 @@ def render_html(result) -> str:
                  "generated %s, harvester-reports %s</div></div></header>"
                  % (n, "s" if n != 1 else "", ", ".join(e(c.name) for c in result.clusters),
                     e(result.generated_at), e(result.tool_version)))
+    parts.append(_incomplete_banner(result))
     parts.append("<nav class='toc' aria-label='Sections'>%s</nav><main>"
                  % "".join("<a href='#p-%s'>%s</a>" % (t, label) for t, label in TABS))
     sections = {"problems": lambda: _problems(index), "summary": lambda: "<h2>Summary</h2>" + _summary(index),

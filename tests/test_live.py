@@ -16,7 +16,7 @@ def fake_runner_factory(responses, calls):
             if key.startswith(prefix):
                 if isinstance(value, Exception):
                     raise value
-                return json.dumps(value)
+                return value if isinstance(value, str) else json.dumps(value)  # str: a jsonpath output
         raise KubectlError("NotFound: " + key)
     return runner
 
@@ -49,7 +49,8 @@ def test_live_records_errors_and_continues():
     snap = load_live(guest=False, runner=fake_runner_factory(responses, calls))
     errs = [e for e in snap.errors if e.get("kind") == "VirtualMachine"]
     assert errs[0]["code"] == "read_failed" and "Forbidden" in errs[0]["message"]
-    assert len(calls) == len(RESOURCES)
+    # 0.14.0: the system pods take two calls here (namespace names unreadable, then one list over all namespaces)
+    assert len(calls) == len(RESOURCES) + 1
 
 
 def test_guest_info_failure_is_a_structured_error():

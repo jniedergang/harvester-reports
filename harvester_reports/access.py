@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
 
 from harvester_reports.errors import ConfigError, SourceError
-from harvester_reports.sources.live import RESOURCES, KubectlError, redact
+from harvester_reports.sources.live import EXTRA_LISTS, RESOURCES, KubectlError, redact
 
 SA_NAME = "harvester-reports"
 READONLY_ROLE = "harvester-reports-readonly"
@@ -80,6 +80,8 @@ def readonly_manifests(namespace: str = "default") -> List[dict]:
             rule(["devices.harvesterhci.io"], ["pcideviceclaims"]),
             rule(["helm.cattle.io"], ["helmcharts"]),
             rule(["networking.k8s.io"], ["ingressclasses"]),
+            # 0.14.0: namespace names, to list the system pods namespace by namespace
+            rule([""], ["namespaces"]),
         ]},
         {"apiVersion": RBAC_V1, "kind": "ClusterRoleBinding", "metadata": {"name": READONLY_ROLE},
          "roleRef": {"apiGroup": RBAC_API, "kind": "ClusterRole", "name": READONLY_ROLE},
@@ -481,7 +483,7 @@ def check_items(guest_drivers: bool, namespaces: List[str]) -> List[Tuple[str, s
     show as TOO WIDE). kubectl exec negotiates either SPDY (a POST, the create verb) or the newer
     WebSocket protocol (a GET): the guest-drivers ClusterRole grants pods/exec both verbs, so both
     are checked per VM namespace."""
-    items = [("list", r, "", "", "yes") for r in dict.fromkeys(RESOURCES.values())]
+    items = [("list", r, "", "", "yes") for r in dict.fromkeys(tuple(RESOURCES.values()) + EXTRA_LISTS)]
     items.append(GUEST_OS_INFO + ("", "yes"))
     if guest_drivers:
         for ns in namespaces:

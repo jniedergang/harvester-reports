@@ -34,6 +34,7 @@ HV_NFS_12081 = "https://github.com/harvester/harvester/issues/12081"
 HV_NFS_9806 = "https://github.com/harvester/harvester/issues/9806"
 LH_IM_PROBE_9851 = "https://github.com/longhorn/longhorn/issues/9851"
 LH_IM_PROBE_PR = "https://github.com/longhorn/longhorn-manager/pull/3339"
+KV_HOTPLUG_DOC = "https://kubevirt.io/user-guide/storage/hotplug_volumes/"
 
 FAILED_COPY_STATES = ("failed", "failed-and-cleanup", "unknown")
 # Longhorn settings that carry a storage network: storage-network, and the RWX one under both names
@@ -396,6 +397,27 @@ def _rebuild_age(err, stopped_reps, replicas_by_name, now):
     return now - max(times) if times else None
 
 
+REBUILD_NODES_MAX = 5  # nodes named in the per-node count of replicas stopped while desired running
+
+
+def _stopped_per_node(replicas) -> str:
+    """0.14.0: the replicas stopped while desired running counted per node (the figure Longhorn engineering
+    quotes for a rebuild that cannot start), top nodes first; "" when there is none."""
+    per = {}
+    for r in replicas:
+        spec = r.get("spec") or {}
+        if _v((r.get("status") or {}).get("currentState")) == "stopped" and _v(spec.get("desireState")) == "running":
+            node = _v(spec.get("nodeID")) or "no node"
+            per[node] = per.get(node, 0) + 1
+    if not per:
+        return ""
+    ranked = sorted(per.items(), key=lambda x: (-x[1], x[0]))
+    more = len(ranked) - REBUILD_NODES_MAX
+    return "; replicas stopped while desired running: %d on %d node(s), %s%s" % (
+        sum(per.values()), len(per), ", ".join("%s %d" % x for x in ranked[:REBUILD_NODES_MAX]),
+        " and %d more node(s)" % more if more > 0 else "")
+
+
 def _rebuild_stalled(vms, cluster, cfg):
     engines = cluster.kind_items("LonghornEngine")
     replicas = cluster.kind_items("LonghornReplica")
@@ -462,6 +484,8 @@ def _rebuild_stalled(vms, cluster, cfg):
             args = (len(items), _listing(sorted(items), cfg)) if target == "longhorn/rebuild-queued" else \
                 (len(items), note, _listing(sorted(items), cfg))
             findings.append(Finding("LONGHORN-REBUILD-STALLED", sev, target, text % args))
+    if findings:  # next to the volume counts of the first finding
+        findings[0].detail += _stopped_per_node(replicas)
     return _result(findings)
 
 
@@ -539,6 +563,52 @@ def _im_restarts(vms, cluster, cfg):
                             "instance manager restarts or liveness failures in the last %d days on %d node(s), each "
                             "restart stops every engine and replica of its node: %s"
                             % (cfg["longhorn_im_restart_recent_days"], len(per_node), _listing(items, cfg)))])
+
+
+# --- LONGHORN-HOTPLUG-ORPHAN (0.14.0) -----------------------------------------------------------
+
+def _hotplug_orphan(vms, cluster, cfg):
+    pods = cluster.kind_items("HotplugPod")
+    launchers = cluster.kind_items("LauncherPod")
+    if pods is None or launchers is None:
+        return [], counts(n=1)
+    running = {(_v(p["metadata"].get("namespace")), _name(p)) for p in launchers}
+    claims = cluster.kind_items("PersistentVolumeClaim")
+    known = None if claims is None else {(_v(c["metadata"].get("namespace")), _name(c)) for c in claims}
+    now = reference_time(cluster)
+    pending_limit = datetime.timedelta(minutes=cfg.get("longhorn_hotplug_pending_minutes", 10))
+    bad = []
+    for p in pods:
+        meta, st = p.get("metadata") or {}, p.get("status") or {}
+        ns, phase = _v(meta.get("namespace")), _v(st.get("phase"))
+        if phase not in ("Running", "Pending", "Failed"):
+            continue  # Succeeded: a finished pod holds nothing
+        owner = next((o for o in meta.get("ownerReferences") or [] if _v(o.get("kind")) == "Pod"), None)
+        owner_running = owner is not None and (ns, _v(owner.get("name"))) in running
+        why = []
+        if phase == "Failed":
+            if not owner_running:
+                continue  # a failed leftover of a gone VM pod: harmless
+            why.append("Failed")
+        elif owner is None:
+            why.append("no owner virt-launcher pod (never garbage collected)")
+        elif not owner_running:
+            why.append("owner virt-launcher pod %s not running" % _v(owner.get("name")))
+        if phase == "Pending":
+            created = parse_time(meta.get("creationTimestamp"))
+            age = None if created is None else now - created
+            if age is None or age > pending_limit:
+                reason = _v(st.get("unscheduledReason"))
+                why.append("Pending for %s%s" % (_hours(age) if age is not None else "an unknown time",
+                                                 " (%s)" % reason if reason else ""))
+        if known is not None:
+            why += ["claim %s missing" % c for c in (p.get("spec") or {}).get("claims") or [] if (ns, c) not in known]
+        if why:
+            bad.append("%s/%s: %s" % (ns, _name(p), ", ".join(why)))
+    if not bad:
+        return _result([])
+    return _result([Finding("LONGHORN-HOTPLUG-ORPHAN", "warning", "longhorn/hotplug-pods",
+                            "%d hotplug attachment pod(s) orphaned or failing: %s" % (len(bad), _listing(sorted(bad), cfg)))])
 
 
 LONGHORN_RULES = [
@@ -627,7 +697,9 @@ LONGHORN_RULES = [
          "in time: a replica that failed seconds before has no replacement started yet, and after a node reboot "
          "rebuilds queue behind concurrent-replica-rebuild-per-node-limit. So an ERR rebuild whose replacement is "
          "younger than longhorn_rebuild_stalled_hours (6), or any ERR rebuild while deadlocked rebuilds hold the "
-         "rebuild slots, is listed apart as queued, one severity lower.",
+         "rebuild slots, is listed apart as queued, one severity lower. The first line also counts, per node, "
+         "the replicas stopped while desired running (top nodes): a node holding most of them is where the "
+         "rebuilds are stuck.",
          "Raise concurrent-replica-rebuild-per-node-limit and replica-rebuild-concurrent-sync-limit, delete the "
          "stopped replacement replica so Longhorn schedules a new one, and upgrade to a fixed Longhorn (1.12.2, "
          "1.13.1).",
@@ -651,4 +723,15 @@ LONGHORN_RULES = [
          "Read the previous logs of the instance manager and the node load; upgrade Longhorn, reduce the "
          "replicas per disk, and check the network of the storage path.",
          False, [LH_IM_PROBE_9851, LH_IM_PROBE_PR], check_fleet=_im_restarts),
+    Rule("LONGHORN-HOTPLUG-ORPHAN", "Hotplug volume attachment pod orphaned or failing", "warning",
+         "Longhorn volumes",
+         "KubeVirt mounts a hotplugged volume through an attachment pod (hp-volume-*) owned by the VM's "
+         "virt-launcher pod. A Running or Pending one whose owner pod is gone or no longer running was never "
+         "garbage collected and keeps its volumes attached to the node; one Pending for longer than "
+         "longhorn_hotplug_pending_minutes (10), or Failed while its VM runs, means the hotplugged volumes are not "
+         "available to the guest; a claim it mounts that no longer exists is reported too. Not evaluable when the "
+         "hotplug or virt-launcher pods were not read.",
+         "Check the events of the attachment pod (scheduling, volume attach), detach and re-attach the hotplugged "
+         "volume, and delete an orphaned attachment pod once its VM is stopped or gone.",
+         False, [KV_HOTPLUG_DOC], check_fleet=_hotplug_orphan),
 ]

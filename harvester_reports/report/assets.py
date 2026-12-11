@@ -68,6 +68,7 @@ summary{cursor:pointer;font-weight:500}
 .js .rules tr.more>td{padding:.4rem 1rem 1rem 2.6rem}
 table.targets{width:auto;min-width:30rem;margin:.4rem 0} table.targets th{position:static}
 .hint{border-left:4px solid var(--warn);background:var(--warn-bg);padding:.4rem 1rem;border-radius:4px;margin:.8rem 0}
+.hint.banner{margin:.8rem 2rem}
 .st{padding:0 .45rem;border-radius:3px;font-size:.82em;font-weight:600}
 .st.read{background:var(--ok-bg)} .st.forbidden{background:var(--crit);color:var(--on-crit)} .st.error{background:var(--peach)}
 .st.absent,.st.not-recorded{background:var(--fog)}

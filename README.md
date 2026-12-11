@@ -201,7 +201,12 @@ the running launcher pod of each VM (name, node, `nodeSelector`, required node a
 never containers, environment variables or volumes. Since 0.13.0 it also lists the other pods
 (`kubevirt.io!=virt-launcher`) and keeps those of the system namespaces only (`harvester-system`,
 `longhorn-system`, `kube-system`, `cattle-*`, `fleet-*`), reduced to their node, phase, Ready
-condition, container restarts and last termination, owner and three labels. Kubernetes RBAC cannot restrict a `list` by
+condition, container restarts and last termination, owner, creation time, uid and three labels.
+Since 0.14.0 these pods are listed one system namespace at a time (`-n`, from the namespace names:
+the role grants `get`/`list` on `namespaces`), so the pods of the other namespaces are never read;
+with an older role the namespace list is forbidden and the tool falls back to one list over all
+namespaces. The CRDs are read through kubectl's `jsonpath` output (name, Helm managed-by label and
+release annotation), never their schemas. Kubernetes RBAC cannot restrict a `list` by
 label, so the granted permission is wider than what is used: drop `pods` from the role if that is
 not acceptable, and `VM-MIGRATION-TARGETS` becomes not evaluable. A middle ground: keep `pods` out
 of the cluster-wide `ClusterRole` and instead grant it through a `Role` and `RoleBinding` in each
@@ -277,6 +282,18 @@ the guest agent connection state (as last reported by the agent) are available. 
 guest agent connection and no live metrics, so only the rules that need those (CPU throttling,
 vCPU delay, RX drops) are reported as "not evaluable" instead of pass or finding. Guest drivers
 cannot be queried from a bundle: the report says so, and `--drivers-csv` supplies them.
+
+A bundle generated too soon after a cold boot can hold no `yamls/` directory at all: its collector
+skips every resource when API discovery fails (a stale aggregated API, for instance) and says so in
+`bundleGenerationError.log`. Such a bundle is audited in a degraded mode (0.14.0): the host files and
+logs are read and the host checks run, every rule that needs cluster objects is "not evaluable", and
+the VM list is empty. A banner above the tabs and the Collection tab say so, quote the first distinct
+lines of `bundleGenerationError.log`, and advise generating a new bundle a few minutes later; the CLI
+summary adds a "degraded mode" line, and `report.json` sets `cluster.bundle_incomplete`. The exit code
+is the one of any audit that read no VM (1). For any bundle, the Collection tab lists the distinct
+lines of `bundleGenerationError.log` (the first 20, each cut at 300 characters; lines about review
+APIs are common and harmless), also in `report.json` (`cluster.bundle_generation_errors`, and
+`cluster.bundle_generation_errors_total` for the number of distinct lines).
 
 ## Host analysis
 
@@ -475,6 +492,9 @@ was not read.
   an older remount, or one of a device holding no host filesystem (a Longhorn volume mounted for a pod), is a
   warning. `MIGRATION-FAILURE-HISTORY` explains a failure when the VMI's last migration ran without
   auto-converge and without post-copy.
+- `HOST-KERNEL-ERRORS` (0.14.0) counts the OOM kills kept for a host (the 200 most recent, qemu left to
+  `VM-QEMU-OOM`) per pod, the five top pods first: a system pod as namespace/name, a VM's virt-launcher pod
+  by its VM, any other pod (another namespace, or a pod gone since) by its uid. The line count stays.
 - `HOST-MULTIPATH-RISK` runs explicit checks (multipathd enabled with nothing to multipath, `multipath=off`
   with dm-multipath maps, `nompath` with SAN paths); the unit count against systemd's 131072 makes it
   critical from `host_systemd_units_critical_percent` (80) when the unit list was collected, which a
@@ -524,7 +544,7 @@ evaluable.
 
 ## Longhorn integrity
 
-Since 0.13.0 ten rules check the Longhorn objects themselves (engines, replicas, volume attachments,
+Since 0.13.0 ten rules (eleven in 0.14.0) check the Longhorn objects themselves (engines, replicas, volume attachments,
 backing images, instance managers, orphans, backup targets, settings, and Harvester's RWX exports)
 for states that are known upstream to stall a volume or a node drain. They are cluster-level rules:
 each signal gives one finding whose detail names the first `longhorn_detail_max_volumes` (10) volumes
@@ -548,13 +568,22 @@ state are left out), and the rule texts say which transient state could still sh
   stopped replacement is younger than `longhorn_rebuild_stalled_hours` (6, from the replacement's
   creation or the ERR replica's `failedAt`) may only wait for a rebuild slot after a node reboot, and
   goes to a `longhorn/rebuild-queued` line one severity lower; so do all ERR rebuilds when deadlocked
-  rebuilds exist, since those hold the rebuild slots. The deadlock line keeps its severity.
+  rebuilds exist, since those hold the rebuild slots. The deadlock line keeps its severity. The first
+  line also counts the replicas stopped while desired running per node (the five top nodes, then how
+  many more), the figure Longhorn engineering asks for.
 - `LONGHORN-STORAGE-NETWORK-NOT-APPLIED` reads Longhorn `status.applied` of `storage-network` and of
   both names of the RWX network setting (`storage-network-for-rwx-volume-enabled`, renamed
   `endpoint-network-for-rwx-volume`), and the `configured` condition of the Harvester
   `storage-network` and `rwx-network` settings, with its age.
 - `BACKUP-TARGET-UNAVAILABLE` shows the condition message without any URL (the scheme only), like the
   rest of the report.
+- `LONGHORN-HOTPLUG-ORPHAN` (0.14.0) reads the KubeVirt hotplug attachment pods (`hp-volume-*`, label
+  `kubevirt.io=hotplug-disk`) of the VM namespaces, from the pods already listed (no new grant): a Running
+  or Pending one whose owner virt-launcher pod is gone or not running (never garbage collected, its volumes
+  stay attached to the node), one Pending for longer than `longhorn_hotplug_pending_minutes` (10) or
+  Failed while its VM runs (the hotplugged volumes are not available to the guest), and a claim it mounts
+  that no longer exists. A finished pod of a gone VM is harmless and left out. Only the name, owner,
+  node, claim names, phase and scheduling reason of these pods are kept.
 ## Upgrade readiness rules
 
 Since 0.13.0, ten cluster rules read the upgrade, Rancher, fleet and Longhorn objects to say whether
@@ -591,8 +620,11 @@ capture time of the data.
   build): Harvester refuses an upgrade from it to a release. A pre-release (`-rc`) is not one.
 - `SYSTEM-PODS-UNHEALTHY`: pods of the system namespaces with Ready False for a reason other than
   PodCompleted (the Pod-Status pre-check), one finding per namespace with the first five pods;
-  critical when a core component is among them (Longhorn instance manager or manager, Harvester,
-  KubeVirt `virt-*`).
+  critical when a core component is among them (Longhorn instance manager, manager or CSI pods
+  `csi-attacher`, `csi-provisioner`, `csi-resizer`, `csi-snapshotter`, `longhorn-csi-plugin`,
+  `longhorn-driver-deployer`, Harvester, KubeVirt `virt-*`). A pod younger than
+  `system_pods_min_age_minutes` (5) that never restarted is left out: it is being rolled out at
+  capture time.
 - `INGRESS-NGINX-LEFTOVER`: on Harvester 1.9.0 or later, the `rke2-ingress-nginx` HelmChart or the
   `nginx` ingress class still present next to Traefik; a warning while an upgrade is in progress.
   nginx alone (an upgrade-toolkit upgrade does not switch) is not reported.
@@ -641,8 +673,10 @@ capture time of the data.
   age, snapshot age and count, the maximum age of a failed migration still counted, the lowest
   acceptable Longhorn minimal available storage percentage, metric warning thresholds, the number of
   volumes a Longhorn integrity finding names (`longhorn_detail_max_volumes`, 10), the window of
-  `LONGHORN-IM-RESTARTS` (`longhorn_im_restart_recent_days`, 7) and the upgrade readiness
-  thresholds); see
+  `LONGHORN-IM-RESTARTS` (`longhorn_im_restart_recent_days`, 7), the age under which a system pod
+  that never restarted is left out of `SYSTEM-PODS-UNHEALTHY` (`system_pods_min_age_minutes`, 5), the time
+  after which a Pending hotplug pod is failing (`longhorn_hotplug_pending_minutes`, 10) and the
+  upgrade readiness thresholds); see
   `examples/config.yaml` and the `DEFAULTS` dictionary in `harvester_reports/config.py` for every
   key.
 
@@ -900,6 +934,7 @@ needs a guest or VM restart.
 | `LONGHORN-BACKING-IMAGE-UNHEALTHY` | Longhorn backing image without a ready copy | warning | [link](https://github.com/harvester/harvester/issues/10453) |
 | `LONGHORN-DISK-PRESSURE` | Longhorn disk short of free space or not schedulable | warning | [link](https://longhorn.io/docs/1.9.0/references/settings/) |
 | `LONGHORN-EXPANSION-ERROR` | Longhorn volume expansion error | warning | [link](https://github.com/longhorn/longhorn/issues/5513) |
+| `LONGHORN-HOTPLUG-ORPHAN` | Hotplug volume attachment pod orphaned or failing | warning | [link](https://kubevirt.io/user-guide/storage/hotplug_volumes/) |
 | `LONGHORN-IM-RESTARTS` | Longhorn instance manager restarts | warning | [link](https://github.com/longhorn/longhorn/issues/9851) |
 | `LONGHORN-MULTIPLE-ACTIVE-ENGINES` | Longhorn volume with more than one active engine | critical | [link](https://github.com/longhorn/longhorn/issues/6642) |
 | `LONGHORN-ORPHAN-INSTANCE` | Orphaned Longhorn engine or replica process | warning | [link](https://github.com/longhorn/longhorn/issues/6764) |

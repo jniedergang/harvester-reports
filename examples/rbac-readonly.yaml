@@ -82,6 +82,11 @@ rules:
 - apiGroups: ["networking.k8s.io"]
   resources: [ingressclasses]
   verbs: [get, list]
+# 0.14.0: namespace names only, to list the pods of the system namespaces one namespace at a time
+# (without this rule the audit falls back to one list over all namespaces)
+- apiGroups: [""]
+  resources: [namespaces]
+  verbs: [get, list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

@@ -10,7 +10,8 @@ from typing import Callable, List, Optional
 
 from harvester_reports.drivers import parse_guest_devices
 from harvester_reports.errors import ConfigError, SourceError, make_error
-from harvester_reports.snapshot import SLIM_KINDS, Snapshot, slim_event, slim_items, slim_launcher_pod, slim_pdb
+from harvester_reports.snapshot import (SLIM_KINDS, Snapshot, is_system_namespace, slim_event, slim_items,
+                                       slim_launcher_pod, slim_pdb)
 
 # kind -> kubectl resource name
 RESOURCES = {
@@ -62,16 +63,27 @@ RESOURCES = {
     "HelmChart": "helmcharts.helm.cattle.io",
     "IngressClass": "ingressclasses.networking.k8s.io",
     "SystemPod": "pods",
+    # 0.14.0: KubeVirt hotplug attachment pods (label selector below)
+    "HotplugPod": "pods",
 }
 # kind -> field selector: only Warning events are listed
 FIELD_SELECTORS = {"Event": "type=Warning"}
 # kind -> label selector: only virt-launcher pods are listed, and only their scheduling fields kept
 # 0.13.0: system pods are every pod but the virt-launcher ones, kept for the system namespaces only
-SELECTORS = {"LauncherPod": "kubevirt.io=virt-launcher", "SystemPod": "kubevirt.io!=virt-launcher"}
+SELECTORS = {"LauncherPod": "kubevirt.io=virt-launcher", "SystemPod": "kubevirt.io!=virt-launcher",
+             "HotplugPod": "kubevirt.io=hotplug-disk"}
 # kind -> the one namespace listed (instead of all namespaces)
 NAMESPACED = {"HelmChart": "kube-system"}
 # kinds whose API may not exist on a cluster (Longhorn not installed, older Harvester): absence is not an error
 OPTIONAL = ("LonghornVolume", "LonghornSetting", "LonghornNode", "VlanStatus", "Ksmtuned") + tuple(SLIM_KINDS)
+# 0.14.0 (nit N1): resources listed besides the kinds: the namespace names, so that the system pods are
+# listed per system namespace (with an older role, Forbidden: one list over all namespaces, as before)
+EXTRA_LISTS = ("namespaces",)
+# 0.14.0 (nit N1): the CRDs are read through kubectl's jsonpath, name and the two ownership keys only (the
+# schemas weigh megabytes); one CRD per line, tab-separated
+CRD_JSONPATH = ("jsonpath={range .items[*]}{.metadata.name}{\"\\t\"}"
+                "{.metadata.labels.app\\.kubernetes\\.io/managed-by}{\"\\t\"}"
+                "{.metadata.annotations.meta\\.helm\\.sh/release-name}{\"\\n\"}{end}")
 NO_RESOURCE = "the server doesn't have a resource type"
 GUEST_PATH = "/apis/subresources.kubevirt.io/v1/namespaces/%s/virtualmachineinstances/%s/%s"
 KUBECTL_NOT_FOUND = "kubectl not found in PATH: install kubectl or use --bundle"
@@ -166,10 +178,52 @@ def _get_json(runner, args):
         raise KubectlError("kubectl returned invalid JSON")
 
 
+def _crd_items(text: str) -> List[dict]:
+    """The CRDs of the CRD_JSONPATH output as slim objects (an empty field is an absent key)."""
+    items = []
+    for line in str(text).splitlines():
+        name, _, rest = line.partition("\t")
+        managed, _, release = rest.partition("\t")
+        if not name.strip():
+            continue
+        items.append({"metadata": {"name": name.strip(),
+                                   "labels": {"app.kubernetes.io/managed-by": managed.strip()} if managed.strip() else {},
+                                   "annotations": {"meta.helm.sh/release-name": release.strip()} if release.strip()
+                                   else {}}})
+    return slim_items("CustomResourceDefinition", items)
+
+
+def _system_pod_items(runner) -> List[dict]:
+    """The pods of the system namespaces (not virt-launcher), listed namespace by namespace from the
+    namespace names; one list over all namespaces when the namespaces cannot be listed (an older role).
+    KubectlError when a list fails."""
+    selector = ["-l", SELECTORS["SystemPod"]]
+    try:
+        names = [str((n.get("metadata") or {}).get("name") or "")
+                 for n in _get_json(runner, ["get", "namespaces", "-o", "json"]).get("items") or []]
+    except KubectlError:
+        return _get_json(runner, ["get", "pods"] + selector + ["-A", "-o", "json"]).get("items") or []
+    items = []
+    for ns in sorted(n for n in names if is_system_namespace(n)):
+        items += [p for p in _get_json(runner, ["get", "pods", "-n", ns] + selector + ["-o", "json"]).get("items") or []
+                  if (p.get("metadata") or {}).get("namespace") == ns]
+    return items
+
+
 def _read(runner: Callable[[List[str]], str], guest: bool) -> Snapshot:
     snap = Snapshot(source="live",
                     collected_at=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     for kind, resource in RESOURCES.items():
+        if kind in ("SystemPod", "CustomResourceDefinition"):
+            try:
+                items = _system_pod_items(runner) if kind == "SystemPod" else \
+                    _crd_items(runner(["get", resource, "-o", CRD_JSONPATH]))
+            except KubectlError as exc:
+                if NO_RESOURCE not in str(exc):
+                    snap.errors.append(make_error(exc.code, "%s: %s" % (kind, exc), kind=kind))
+                continue
+            snap.add(kind, slim_items(kind, items) if kind == "SystemPod" else items)
+            continue
         args = ["get", resource, "-A", "-o", "json"]
         if kind in NAMESPACED:
             args[2:3] = ["-n", NAMESPACED[kind]]

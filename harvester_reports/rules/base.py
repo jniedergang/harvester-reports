@@ -69,4 +69,10 @@ def run_rules(vms, cluster, config, rules: Optional[List[Rule]] = None) -> Tuple
             c[res.status] += 1
             if res.status == "finding":
                 findings.append(Finding(rule.id, rule.severity, "%s/%s" % vm.key, res.detail))
+    if getattr(cluster, "bundle_incomplete", False):
+        # 0.14.0: a bundle without Kubernetes objects; a rule that evaluated nothing (no VM, no cluster
+        # object) is not evaluable, never silently absent
+        for c in counts.values():
+            if not any(c.values()):
+                c["na"] = 1
     return findings, counts

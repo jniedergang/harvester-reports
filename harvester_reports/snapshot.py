@@ -19,6 +19,8 @@ KINDS = (
     "LonghornBackingImage", "LonghornInstanceManager", "LonghornOrphan", "LonghornBackupTarget",
     "NetworkFilesystem", "Addon", "PciDeviceClaim", "BlockDevice", "ResourceQuota", "HelmChart", "IngressClass",
     "SystemPod",
+    # 0.14.0: KubeVirt hotplug attachment pods (hp-volume-*) of the VM namespaces
+    "HotplugPod",
 )
 # 0.13.0 kinds: every object is reduced by its slimmer (below) as soon as it is read, live or from a
 # bundle, so that only the fields the rules use are ever held. Each slim object keeps the Kubernetes
@@ -236,11 +238,11 @@ def slim_engine(o: dict) -> dict:
 
 
 def slim_replica(o: dict) -> dict:
-    """replicas.longhorn.io: volume, node, disk, failedAt and state; the creation time (a replacement replica
+    """replicas.longhorn.io: volume, node, disk, failedAt, desired and current state; the creation time (a replacement replica
     is created when its rebuild is scheduled: LONGHORN-REBUILD-STALLED dates a rebuild that does not start)."""
     spec, st = _d(o.get("spec")), _d(o.get("status"))
     return {"metadata": _meta(o, created=True),
-            "spec": {k: _s(spec.get(k)) for k in ("volumeName", "nodeID", "diskID", "failedAt")},
+            "spec": {k: _s(spec.get(k)) for k in ("volumeName", "nodeID", "diskID", "failedAt", "desireState")},
             "status": {"currentState": _s(st.get("currentState"))}}
 
 
@@ -376,7 +378,7 @@ SYSTEM_POD_LABELS = ("app", "longhorn.io/component", "kubevirt.io")
 
 def slim_system_pod(o: dict) -> dict:
     """A pod of a system namespace: node, phase, Ready condition, per container restarts and last
-    termination, owner, and the labels app, longhorn.io/component and kubevirt.io."""
+    termination, owner, creation time, uid, and the labels app, longhorn.io/component and kubevirt.io."""
     meta, spec, st = _d(o.get("metadata")), _d(o.get("spec")), _d(o.get("status"))
     ready = next((c for c in _l(st.get("conditions")) if isinstance(c, dict) and c.get("type") == "Ready"), None)
     containers = []
@@ -389,13 +391,33 @@ def slim_system_pod(o: dict) -> dict:
                            "lastState": {"terminated": {"reason": _s(term.get("reason")),
                                                         "finishedAt": _s(term.get("finishedAt"))}} if term else {}})
     owner = next((r for r in _l(meta.get("ownerReferences")) if isinstance(r, dict)), {})
-    out = _meta(o, labels=SYSTEM_POD_LABELS)
+    out = _meta(o, labels=SYSTEM_POD_LABELS, created=True)  # 0.14.0: creation time, for the age gate
+    out["uid"] = _s(meta.get("uid"))  # 0.14.0: names the pod of a memory cgroup OOM kill (HOST-KERNEL-ERRORS)
     out["ownerReferences"] = [{"kind": _s(owner.get("kind")), "name": _s(owner.get("name"))}] if owner else []
     return {"metadata": out, "spec": {"nodeName": _s(spec.get("nodeName"))},
             "status": {"phase": _s(st.get("phase")),
                        "ready": None if ready is None else {"status": _s(ready.get("status")),
                                                             "reason": _s(ready.get("reason"))},
                        "containerStatuses": containers}}
+
+
+HOTPLUG_LABEL = "hotplug-disk"  # kubevirt.io label of the hotplug attachment pods
+
+
+def slim_hotplug_pod(o: dict) -> dict:
+    """A KubeVirt hotplug attachment pod (hp-volume-*): name, namespace, creation time, owner (the virt-launcher
+    pod), node, the claims it mounts (names only), phase and the reason of a PodScheduled condition that is
+    False."""
+    meta, spec, st = _d(o.get("metadata")), _d(o.get("spec")), _d(o.get("status"))
+    owner = next((r for r in _l(meta.get("ownerReferences")) if isinstance(r, dict)), {})
+    sched = next((c for c in _l(st.get("conditions")) if isinstance(c, dict) and c.get("type") == "PodScheduled"
+                  and c.get("status") == "False"), {})
+    out = _meta(o, created=True)
+    out["ownerReferences"] = [{"kind": _s(owner.get("kind")), "name": _s(owner.get("name"))}] if owner else []
+    claims = [_s(_d(v.get("persistentVolumeClaim")).get("claimName")) for v in _l(spec.get("volumes"))
+              if isinstance(v, dict) and _d(v.get("persistentVolumeClaim")).get("claimName")]
+    return {"metadata": out, "spec": {"nodeName": _s(spec.get("nodeName")), "claims": claims[:LIST_MAX]},
+            "status": {"phase": _s(st.get("phase")), "unscheduledReason": _s(sched.get("reason"))}}
 
 
 SLIMMERS = {
@@ -407,18 +429,21 @@ SLIMMERS = {
     "LonghornBackupTarget": slim_backup_target, "NetworkFilesystem": slim_network_filesystem, "Addon": slim_addon,
     "PciDeviceClaim": slim_pci_claim, "BlockDevice": slim_block_device, "ResourceQuota": slim_resource_quota,
     "HelmChart": slim_name, "IngressClass": slim_name, "SystemPod": slim_system_pod,
+    "HotplugPod": slim_hotplug_pod,
 }
 
 
 def keep_item(kind: str, obj: dict) -> bool:
     """Objects of a listed kind that are kept at all: system pods of the system namespaces only (never
-    a virt-launcher pod), Helm charts of kube-system only."""
+    a virt-launcher pod), Helm charts of kube-system only, hotplug pods labelled kubevirt.io=hotplug-disk."""
     ns = str(_d(obj.get("metadata")).get("namespace") or "")
     if kind == "SystemPod":
         labels = _d(_d(obj.get("metadata")).get("labels"))
         return is_system_namespace(ns) and labels.get("kubevirt.io") != "virt-launcher"
     if kind == "HelmChart":
         return ns == "kube-system"
+    if kind == "HotplugPod":
+        return _d(_d(obj.get("metadata")).get("labels")).get("kubevirt.io") == HOTPLUG_LABEL
     return True
 
 
@@ -454,6 +479,11 @@ class Snapshot:
     # namespaces whose PodDisruptionBudgets a bundle holds (read, or collected with none); None for
     # a live read, where every namespace's budgets are listed
     pdb_namespaces: Optional[Set[str]] = None
+    # 0.14.0: a support bundle without yamls/ (no Kubernetes object at all), and the distinct lines of its
+    # bundleGenerationError.log (first ones) with their number; None for a live read
+    bundle_incomplete: bool = False
+    generation_errors: Optional[List[str]] = None
+    generation_errors_total: Optional[int] = None
 
     def add(self, kind: str, items: List[dict]) -> None:
         self.objects.setdefault(kind, []).extend(items)

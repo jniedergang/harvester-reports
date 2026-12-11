@@ -104,7 +104,8 @@ def test_live_reads_every_new_kind_with_selectors():
     snap = load_live(guest=False, runner=fake_runner_factory(dict(live_responses(), **{"get nodes ": {"items": []}}), calls))
     for kind, (_, items) in HEALTHY.items():
         assert len(snap.objects.get(kind, [])) == len(items), kind
-    assert ["get", "pods", "-l", "kubevirt.io!=virt-launcher", "-A", "-o", "json"] in calls
+    # 0.14.0: per system namespace (nit N1)
+    assert ["get", "pods", "-n", "harvester-system", "-l", "kubevirt.io!=virt-launcher", "-o", "json"] in calls
     assert ["get", "helmcharts.helm.cattle.io", "-n", "kube-system", "-o", "json"] in calls
     assert all(c[0] == "get" for c in calls)
     assert not any("secret" in " ".join(c) or "configmap" in " ".join(c) for c in calls)

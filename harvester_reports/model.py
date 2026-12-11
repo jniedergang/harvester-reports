@@ -426,6 +426,12 @@ class ClusterFacts:
     orphan_launcher_pods: Optional[List[dict]] = None
     # 0.14.0: the VM annotation and label keys chosen for the audit ("annotation:KEY" / "label:KEY", in order)
     vm_metadata_keys: List[str] = field(default_factory=list)
+    # 0.14.0: the support bundle holds no Kubernetes object (no yamls/): host checks only, every rule that
+    # needs cluster resources is na; the distinct lines of bundleGenerationError.log (first ones) and their
+    # number, None for a live read or a report written before 0.14.0
+    bundle_incomplete: bool = False
+    bundle_generation_errors: Optional[List[str]] = None
+    bundle_generation_errors_total: Optional[int] = None
 
     # --- 0.13.0 accessors for the rules ---------------------------------------------------------
     # Every 0.13.0 kind is a list of slim dicts in the Kubernetes shape (metadata / spec / status,
@@ -777,6 +783,9 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
                       settings_read="Setting" in snap.objects)
     c.collected = sorted(snap.collected | set(snap.objects))
     c.collected_at = snap.collected_at
+    c.bundle_incomplete = bool(getattr(snap, "bundle_incomplete", False))
+    c.bundle_generation_errors = getattr(snap, "generation_errors", None)
+    c.bundle_generation_errors_total = getattr(snap, "generation_errors_total", None)
     for n in snap.objects.get("Node", []):
         c.nodes.append(_node(n))
     for nad in snap.objects.get("NetworkAttachmentDefinition", []):
@@ -816,6 +825,14 @@ def _cluster(snap: Snapshot) -> ClusterFacts:
     for kind in SLIM_KINDS:
         if kind in snap.collected or kind in snap.objects:
             c.set_kind(kind, snap.objects.get(kind, []))
+    # 0.14.0 (LONGHORN-HOTPLUG-ORPHAN): the running virt-launcher pods (already slim) and the claim names
+    if "LauncherPod" in snap.collected:
+        c.set_kind("LauncherPod", snap.objects.get("LauncherPod", []))
+    if "PersistentVolumeClaim" in snap.collected:
+        c.set_kind("PersistentVolumeClaim", [
+            {"metadata": {"namespace": str((x.get("metadata") or {}).get("namespace") or ""),
+                          "name": str((x.get("metadata") or {}).get("name") or "")}}
+            for x in snap.objects.get("PersistentVolumeClaim", []) if isinstance(x, dict)])
     if c.kind_collected("HarvesterUpgrade"):
         c.upgrade = upgrade_summary(c.kind_items("HarvesterUpgrade"))
     if "LonghornVolume" in snap.collected:  # count_above volumes of the known issues

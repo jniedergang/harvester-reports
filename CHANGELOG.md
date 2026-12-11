@@ -9,6 +9,10 @@ the end and new JSON keys; PATCH for fixes.
 
 ## [0.14.0] - unreleased
 
+**Upgrading: re-apply the read-only role** (`kubectl apply -f examples/rbac-readonly.yaml`, or
+`harvester-reports access create` again): it gains `get, list` on `namespaces`. With the older role the audit still
+works, and lists the system pods over all namespaces as before.
+
 ### Report columns
 
 - VM state in findings: a "VM state" column after Target in the Problems tab (sortable, with a help tooltip)
@@ -26,6 +30,54 @@ the end and new JSON keys; PATCH for fixes.
   cut with an ellipsis in the tables, the full text in the cell title.
 - Upgrade tab: the "not evaluable" state badge uses the same font size and weight as the other states (it
   inherited the smaller, bold severity badge style).
+
+### Sources and rules
+
+- Live mode reads less (review nit N1): the pods of the system namespaces are listed one namespace at a
+  time from the namespace names, never every pod of the cluster, and the CRDs are read through kubectl's
+  `jsonpath` output (name and the two Helm ownership keys), never their schemas. The read-only role gains
+  `get, list` on `namespaces` (re-apply it, or run `harvester-reports access create` again); with the
+  older role the namespace list is forbidden and the system pods are listed over all namespaces as before.
+- A support bundle without `yamls/` (its collector skipped every resource, for instance when API
+  discovery failed right after a cold boot) is audited in a degraded mode instead of stopping with "no
+  yamls/ directory found": host files and logs are read and the host checks run, every rule that needs
+  cluster objects is not evaluable, the VM list is empty. A banner above the tabs and the Collection tab
+  say so and quote the first distinct lines of `bundleGenerationError.log`; the CLI summary adds a
+  "degraded mode" line; `report.json` gains `cluster.bundle_incomplete` (additive).
+- For every bundle, the Collection tab lists the distinct lines of `bundleGenerationError.log` (the
+  first 20, each cut at 300 characters), also in `report.json` (`cluster.bundle_generation_errors`,
+  `cluster.bundle_generation_errors_total`).
+- `SYSTEM-PODS-UNHEALTHY` treats the Longhorn CSI pods (`csi-attacher`, `csi-provisioner`, `csi-resizer`,
+  `csi-snapshotter`, `longhorn-csi-plugin`, `longhorn-driver-deployer`) as core components: critical, since
+  no volume can be attached without them (the CSI crash loop seen after a cold boot). A pod younger than
+  `system_pods_min_age_minutes` (new, 5) that never restarted is left out, being rolled out at capture
+  time; system pods now keep their creation time.
+- `LONGHORN-REBUILD-STALLED`: the first line counts the replicas stopped while desired running per node
+  (the five top nodes, then how many more), next to the volume counts; replicas now keep
+  `spec.desireState`.
+- `HOST-KERNEL-ERRORS`: the OOM kills kept for a host are counted per pod (memory cgroup pod uid to pod: a
+  system pod by namespace and name, a VM's virt-launcher pod by its VM, any other by its uid), the five
+  top pods first; qemu kills stay with `VM-QEMU-OOM`, and the line count stays. System pods now keep
+  their uid.
+- New rule `LONGHORN-HOTPLUG-ORPHAN` (warning): a KubeVirt hotplug attachment pod (`hp-volume-*`) whose
+  owner virt-launcher pod is gone or not running, one Pending for longer than
+  `longhorn_hotplug_pending_minutes` (new, 10) or Failed while its VM runs, or one mounting a claim that
+  no longer exists. The hotplug pods are a new optional kind, `HotplugPod`, read from the pods files of a
+  bundle and live with the label selector `kubevirt.io=hotplug-disk` (the role already grants `pods`).
+- `report.json`: `cluster.kinds_count` also counts `LauncherPod`, `PersistentVolumeClaim` and `HotplugPod`.
+- `report.json` size: measured on a large real bundle, the VM records are dominated by the host-model CPU
+  labels of the launcher node selector and by the disks, both read by rules; no VM field is dropped (the
+  keys of `report.json` only ever grow). A test bounds the bytes per VM on a large synthetic cluster.
+
+### Not in this release
+
+- `LONGHORN-DISK-MISSING`: no bundle seen so far has a Longhorn disk that is not Ready (every disk of the
+  bundles checked, the cold-boot ones included, is Ready), so neither the signal nor the boot-time guard
+  against the documented false positive can be validated.
+- `HOST-NIC-NAME-UNPINNED`: still no bundle with a NIC inventory (links and NICs are empty on every bundle
+  checked), so a missing pin cannot be proven.
+- Review nits N3 (`LONGHORN-EXPANSION-ERROR` one pass per cluster) and N4 (`INGRESS-NGINX-LEFTOVER` not
+  evaluable with one source unread) were already fixed in 0.13.0.
 
 ## [0.13.0] - 2026-12-10
 
