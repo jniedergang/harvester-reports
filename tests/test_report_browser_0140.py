@@ -180,3 +180,57 @@ def test_a_long_metadata_value_is_cut_with_its_full_text_in_the_title(browser, t
     p.locator("#rule-R tr.main").click()
     assert p.locator("table.targets td.long").first.bounding_box()["width"] < 400
     ctx.close()
+
+
+# --- fix round (review S4): the degraded-mode banner and the generation errors block -------------------------
+
+@pytest.fixture(scope="module")
+def degraded_url(tmp_path_factory):
+    from test_v0140_degraded import STALE, incomplete_bundle
+    tmp = tmp_path_factory.mktemp("report0140degraded")
+    result = audit(bundle=incomplete_bundle(tmp, lines=[STALE, "<script>window.pwned = 1</script>"]))
+    path = tmp / "report.html"
+    path.write_text(render_html(result), encoding="utf-8")
+    return path.as_uri()
+
+
+CONTRAST = """el => {
+  const rgb = s => s.match(/[\\d.]+/g).slice(0, 3).map(Number);
+  const lum = c => { const v = c.map(x => { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); });
+                     return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+  const st = getComputedStyle(el), a = lum(rgb(st.color)), b = lum(rgb(st.backgroundColor));
+  return [(Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05), st.backgroundColor];
+}"""
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_degraded_banner_is_readable_in_both_themes(browser, degraded_url, scheme):
+    ctx, p = _open(browser, degraded_url, scheme=scheme)
+    banner = p.locator(".hint.banner")
+    assert banner.count() == 1 and banner.is_visible()
+    assert "holds no cluster resources" in banner.text_content()
+    ratio, bg = banner.evaluate(CONTRAST)
+    assert ratio >= 4.5, (scheme, ratio)
+    assert bg != p.evaluate("getComputedStyle(document.body).backgroundColor")  # stands out from the page
+    assert banner.evaluate("b => b.closest('main') === null")  # above the tabs, seen whatever the tab
+    banner.focus()
+    tip = p.locator("#hr-tip")
+    assert tip.is_visible() and "bundle" in tip.text_content().lower()
+    assert p.evaluate("window.pwned === undefined") and p.errors == []
+    p.click("#tab-collection")
+    details = p.locator("#p-collection details", has_text="Bundle generation errors")
+    assert details.count() == 1 and details.get_attribute("open") is not None and details.is_visible()
+    ctx.close()
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_degraded_banner_without_javascript(browser, degraded_url, scheme):
+    ctx, p = _open(browser, degraded_url, scheme=scheme, js=False)
+    banner = p.locator(".hint.banner")
+    assert banner.is_visible() and "holds no cluster resources" in banner.text_content()
+    assert "<script>window.pwned = 1</script>" in banner.text_content()  # quoted as text, not run
+    assert banner.evaluate(CONTRAST)[0] >= 4.5
+    details = p.locator("#p-collection details", has_text="Bundle generation errors")
+    assert details.count() == 1 and details.get_attribute("open") is not None
+    assert "stale GroupVersion" in details.text_content()
+    ctx.close()
