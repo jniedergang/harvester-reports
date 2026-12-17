@@ -233,12 +233,16 @@ def slim_crd(o: dict) -> dict:
 def slim_engine(o: dict) -> dict:
     """engines.longhorn.io: volume, node, active, size, state, expansion error, replica modes, rebuild
     status and the replica names of spec.replicaAddressMap (keys only, the addresses are dropped); 0.15.0: the
-    engine image wanted and running (spec.image, status.currentImage)."""
+    engine image wanted and running (spec.image, status.currentImage), the creation and deletion times (an extra
+    engine being deleted at the end of a migration is not a stray one)."""
     spec, st = _d(o.get("spec")), _d(o.get("status"))
+    meta = _meta(o, created=True)
+    if _d(o.get("metadata")).get("deletionTimestamp"):
+        meta["deletionTimestamp"] = _s(o["metadata"]["deletionTimestamp"])
     rebuild = {str(k): {"state": _s(_d(v).get("state")), "isRebuilding": _d(v).get("isRebuilding") is True,
                         "progress": _d(v).get("progress") if isinstance(_d(v).get("progress"), int) else None,
                         "error": _s(_d(v).get("error"))} for k, v in list(_d(st.get("rebuildStatus")).items())[:LIST_MAX]}
-    return {"metadata": _meta(o),
+    return {"metadata": meta,
             "spec": {"volumeName": _s(spec.get("volumeName")), "nodeID": _s(spec.get("nodeID")),
                      "active": spec.get("active") is True, "volumeSize": _s(spec.get("volumeSize")),
                      "replicaAddressMap": sorted(str(k) for k in _d(spec.get("replicaAddressMap")))[:LIST_MAX],

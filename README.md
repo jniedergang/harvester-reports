@@ -567,11 +567,14 @@ state are left out), and the rule texts say which transient state could still sh
   `LONGHORN-REBUILD-STALLED` are listed in the Upgrade tab: each can stall a drain or an upgrade.
 - `LONGHORN-MULTIPLE-ACTIVE-ENGINES` also reports (0.15.0, target `longhorn/stray-engines`) a volume
   with more than one engine, one of them inactive, stopped and without a node, while the volume has no
-  migration requested or running (`spec.migrationNodeID` and `status.currentMigrationNodeID` empty): a
+  migration requested or running (`spec.migrationNodeID` and `status.currentMigrationNodeID` empty),
+  not being deleted and older than `longhorn_stray_engine_min_minutes` (10; the end of a normal
+  migration deletes the extra engine, and an engine without a creation time is not reported): a
   migration engine left behind, which makes the automatic engine upgrade and the migration wait on
   each other forever (longhorn/longhorn#14798). Critical when the volume `status.currentImage` differs
   from `spec.image`, a warning otherwise; not evaluable when such an engine exists and the volumes
-  were not read. The engines and volumes keep their engine images for it.
+  were not read. The engines and volumes keep their engine images for it, the engines their creation
+  and deletion times.
 - `LONGHORN-ORPHAN-INSTANCE` compares the processes each instance manager runs with the Engine and
   Replica objects (any Longhorn version) and reads the Orphan objects of type `engine-instance` and
   `replica-instance` (Longhorn 1.9 and later). Its critical variant is the instance manager
@@ -748,8 +751,8 @@ running; a VM already stuck runs on a 1.9 launcher and passes.
   that never restarted is left out of `SYSTEM-PODS-UNHEALTHY` (`system_pods_min_age_minutes`, 5), the time
   after which a Pending hotplug pod is failing, or one whose owner stopped is orphaned
   (`longhorn_hotplug_pending_minutes`, 10), the virt-launcher images with the 2 MiB UEFI firmware
-  (`launcher_images_uefi_2mb`) and the
-  upgrade readiness thresholds); see
+  (`launcher_images_uefi_2mb`), the age from which an extra Longhorn engine is stray
+  (`longhorn_stray_engine_min_minutes`, 10) and the upgrade readiness thresholds); see
   `examples/config.yaml` and the `DEFAULTS` dictionary in `harvester_reports/config.py` for every
   key.
 

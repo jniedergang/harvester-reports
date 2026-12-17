@@ -27,10 +27,10 @@ older role the audit still works; the suspended pre-drain Job check is then skip
   `harvesterhci.io/shutdown-vm-on-migration-failure` annotation. The setting is read only when the upgrade
   starts. The slim Upgrade object keeps that second annotation.
 - `LONGHORN-MULTIPLE-ACTIVE-ENGINES` also reports a stray migration engine (target `longhorn/stray-engines`): a
-  volume with more than one engine, one of them inactive, stopped and without a node, while no migration is
-  requested or running. The live engine upgrade and the migration then wait on each other forever
+  volume with more than one engine, one of them inactive, stopped, without a node, not being deleted and older
+  than `longhorn_stray_engine_min_minutes` (new config key, 10), while no migration is requested or running. The live engine upgrade and the migration then wait on each other forever
   (longhorn/longhorn#14798). Critical when the volume `status.currentImage` differs from `spec.image`, a warning
-  otherwise. Engines keep `spec.image` and `status.currentImage`, volumes `spec.image` and `status.currentImage`.
+  otherwise. Engines keep `spec.image`, `status.currentImage` and their creation and deletion times, volumes `spec.image` and `status.currentImage`.
 - New rule `VM-UEFI-FLASH-SIZE` (warning, critical while an upgrade to 1.9 is in progress, Upgrade tab): a running
   UEFI VM without Secure Boot on a virt-launcher image of `launcher_images_uefi_2mb` (new config key, default the
   SLE 15 SP7 images of Harvester 1.7.x and 1.8.x) runs the 2 MiB OVMF build and cannot live-migrate to the 4 MiB

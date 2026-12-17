@@ -101,7 +101,8 @@ def _multiple_active_engines(vms, cluster, cfg):
                                               for e in sorted(es, key=_name))) for vol, es in bad]
         findings.append(Finding("LONGHORN-MULTIPLE-ACTIVE-ENGINES", "critical", "longhorn/engines",
                                 "%d volume(s) with more than one active engine: %s" % (len(bad), _listing(items, cfg))))
-    stray, gap = _stray_engines(engines, cluster.kind_items("LonghornVolume"))
+    stray, gap = _stray_engines(engines, cluster.kind_items("LonghornVolume"), reference_time(cluster),
+                                datetime.timedelta(minutes=cfg["longhorn_stray_engine_min_minutes"]))
     if stray:
         blocked = [x for x in stray if x[2]]
         items = ["%s (engine %s inactive, stopped, without a node%s)" % (
@@ -114,10 +115,21 @@ def _multiple_active_engines(vms, cluster, cfg):
     return _result(findings, gap=gap and not findings)
 
 
-def _stray_engines(engines, volumes):
+def _stray(e, ref, min_age) -> bool:
+    """Inactive, stopped, without a node, not being deleted, and older than min_age (an engine without a creation
+    time is not reported)."""
+    meta = e.get("metadata") or {}
+    created = parse_time(_v(meta.get("creationTimestamp")))
+    return ((e.get("spec") or {}).get("active") is not True and not _v(e["spec"].get("nodeID"))
+            and _v((e.get("status") or {}).get("currentState")) == "stopped" and not _v(meta.get("deletionTimestamp"))
+            and created is not None and ref - created >= min_age)
+
+
+def _stray_engines(engines, volumes, ref, min_age):
     """0.15.0 (longhorn#14798): [(volume, stray engine names, (current image, wanted image) or None)] of the
     volumes with more than one engine, one of them inactive, stopped and without a node, while neither migration
-    field of the volume is set; the volume image pair is set when its engine upgrade has not finished (the live
+    field of the volume is set (an engine being deleted, or younger than min_age, is the normal end of a
+    migration); the volume image pair is set when its engine upgrade has not finished (the live
     engine upgrade and the migration then wait on each other). gap: such an engine exists but the volumes were
     not read."""
     by_volume = {}
@@ -129,8 +141,7 @@ def _stray_engines(engines, volumes):
     out, gap = [], False
     for vol in sorted(by_volume):
         es = by_volume[vol]
-        names = sorted(_name(e) for e in es if len(es) > 1 and (e.get("spec") or {}).get("active") is not True
-                       and not _v(e["spec"].get("nodeID")) and _v((e.get("status") or {}).get("currentState")) == "stopped")
+        names = sorted(_name(e) for e in es if len(es) > 1 and _stray(e, ref, min_age))
         if not names:
             continue
         if vols is None:
@@ -677,7 +688,9 @@ LONGHORN_RULES = [
          "so it is not counted. A bundle is one point in time: a switch-over at the very end of a migration can "
          "show two active engines for a moment. Since 0.15.0 also (longhorn/stray-engines): a volume with more "
          "than one engine, one of them inactive, stopped and without a node (a migration engine just created), "
-         "while the volume has neither spec.migrationNodeID nor status.currentMigrationNodeID set. A migration "
+         "while the volume has neither spec.migrationNodeID nor status.currentMigrationNodeID set, not being "
+         "deleted and older than longhorn_stray_engine_min_minutes (10; the end of a normal migration deletes "
+         "the extra engine, and an engine without a creation time is not reported). A migration "
          "created then cancelled can leave it behind; the automatic engine upgrade then waits for one engine and "
          "the migration waits for the upgrade, forever (longhorn#14798). Critical when the volume "
          "status.currentImage differs from spec.image (that engine upgrade is already blocked), a warning "

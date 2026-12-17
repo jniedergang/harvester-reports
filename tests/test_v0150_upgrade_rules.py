@@ -207,9 +207,17 @@ LH = {r.id: r for r in LONGHORN_RULES}
 NEW, OLD_IMG = "longhornio/longhorn-engine:v1.12.2", "longhornio/longhorn-engine:v1.11.2"
 
 
-def engine(name, vol="pvc-1", node="node-a", active=True, state_="running", image=NEW):
+def engine(name, vol="pvc-1", node="node-a", active=True, state_="running", image=NEW, created="2026-12-07T05:00:00Z",
+           deleted=None):
     e = obj("LonghornEngine")
     e["metadata"]["name"] = name
+    e["metadata"].pop("deletionTimestamp", None)
+    if created:
+        e["metadata"]["creationTimestamp"] = created
+    else:
+        e["metadata"].pop("creationTimestamp", None)
+    if deleted:
+        e["metadata"]["deletionTimestamp"] = deleted
     e["spec"].update(volumeName=vol, nodeID=node, active=active, image=image)
     e["status"].update(currentState=state_, currentImage=image if state_ == "running" else "")
     return e
@@ -265,6 +273,25 @@ def test_a_running_migration_engine_or_a_single_engine_is_not_reported():
     assert multi(engines_facts([engine("pvc-1-e-0"), target], [lh_volume()]))[1]["pass"] == 1
     detached = engine("pvc-1-e-0", node="", active=True, state_="stopped")
     assert multi(engines_facts([detached], [lh_volume()]))[1]["pass"] == 1
+
+
+def test_engines_keep_their_creation_and_deletion_times():
+    e = slim_items("LonghornEngine", [engine("pvc-1-e-1", deleted=RECENT)])[0]
+    assert e["metadata"]["creationTimestamp"] == "2026-12-07T05:00:00Z" and e["metadata"]["deletionTimestamp"] == RECENT
+
+
+def test_an_engine_being_deleted_at_the_end_of_a_migration_is_not_reported():
+    # processMigration clears currentMigrationNodeID and deletes the extra engine in the same reconcile
+    gone = engine("pvc-1-e-1", node="", active=False, state_="stopped", deleted=RECENT)
+    assert multi(engines_facts([engine("pvc-1-e-0"), gone], [lh_volume(current_image=OLD_IMG)]))[1]["pass"] == 1
+
+
+def test_a_young_or_undated_stray_engine_is_not_reported():
+    young = engine("pvc-1-e-1", node="", active=False, state_="stopped", created="2026-12-07T07:58:00Z")
+    undated = engine("pvc-1-e-1", node="", active=False, state_="stopped", created=None)
+    for e in (young, undated):
+        assert multi(engines_facts([engine("pvc-1-e-0"), e], [lh_volume()]))[1]["pass"] == 1
+    assert DEFAULTS["longhorn_stray_engine_min_minutes"] == 10
 
 
 def test_a_stray_engine_is_na_when_the_volumes_were_not_read():
