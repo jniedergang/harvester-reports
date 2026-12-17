@@ -120,3 +120,69 @@ def test_a_suspended_job_matched_by_its_name_when_the_labels_are_missing():
     j = job()
     j["metadata"]["labels"] = {}
     assert stalled(facts(HarvesterUpgrade=[upgrade()], SystemJob=[j]))[1]["finding"] == 1
+
+
+# --- UPGRADE-PAUSE-NOT-APPLIED -------------------------------------------------------------------
+
+PAUSE_MAP = "harvesterhci.io/node-upgrade-pause-map"
+SHUTDOWN = "harvesterhci.io/shutdown-vm-on-migration-failure"
+MANUAL = '{"nodeUpgradeOption":{"strategy":{"mode":"manual","pauseNodes":["b"]}},"shutdownVMOnMigrationFailure":false}'
+AUTO = ('{"imagePreloadOption":{"strategy":{"type":"sequential"}},"nodeUpgradeOption":{"strategy":{"mode":"auto"}},'
+        '"restoreVM": false, "shutdownVMOnMigrationFailure": false, "logReadyTimeout": "5"}')
+
+
+def pause(setting, annotations=None, u=None):
+    f = facts(HarvesterUpgrade=[u or upgrade(annotations=annotations)])
+    if setting is not None:
+        f.set_settings("harvester", {"upgrade-config": setting})
+    return RULES["UPGRADE-PAUSE-NOT-APPLIED"].check_fleet([], f, DEFAULTS)
+
+
+def test_upgrade_keeps_the_shutdown_annotation():
+    u = upgrade(annotations={SHUTDOWN: "false", "other": "x"})
+    slim = slim_items("HarvesterUpgrade", [u])[0]
+    assert slim["metadata"]["annotations"] == {SHUTDOWN: "false"}
+
+
+def test_manual_mode_set_after_the_upgrade_started_is_a_warning():
+    findings, c = pause(MANUAL, {SHUTDOWN: "false"})
+    assert c["finding"] == 1 and findings[0].severity == "warning" and findings[0].target == "upgrade/hvst-upgrade-x"
+    assert "manual" in findings[0].detail and PAUSE_MAP in findings[0].detail
+    assert RULES["UPGRADE-PAUSE-NOT-APPLIED"].upgrade_blocker
+
+
+def test_pause_nodes_without_the_annotation_is_a_warning():
+    s = '{"nodeUpgradeOption":{"strategy":{"mode":"auto","pauseNodes":["b"]}}}'
+    assert pause(s)[1]["finding"] == 1
+
+
+def test_manual_mode_with_the_annotation_passes():
+    assert pause(MANUAL, {PAUSE_MAP: '{"b":"pause"}', SHUTDOWN: "false"})[1]["pass"] == 1
+
+
+def test_auto_mode_default_or_empty_setting_passes():
+    for s in (AUTO, ""):
+        assert pause(s, {SHUTDOWN: "false"})[1]["pass"] == 1
+
+
+def test_shutdown_option_changed_after_its_annotation_was_written():
+    s = AUTO.replace('"shutdownVMOnMigrationFailure": false', '"shutdownVMOnMigrationFailure": true')
+    findings, c = pause(s, {SHUTDOWN: "false"})
+    assert c["finding"] == 1 and "shutdownVMOnMigrationFailure" in findings[0].detail
+    assert pause(s, {SHUTDOWN: "true"})[1]["pass"] == 1
+    assert pause(s)[1]["pass"] == 1  # not frozen yet: the annotation is written when the nodes start
+
+
+def test_both_differences_in_one_finding():
+    s = MANUAL.replace('"shutdownVMOnMigrationFailure":false', '"shutdownVMOnMigrationFailure":true')
+    findings, c = pause(s, {SHUTDOWN: "false"})
+    assert c["finding"] == 1 and "manual" in findings[0].detail and "shutdownVMOnMigrationFailure" in findings[0].detail
+
+
+def test_no_upgrade_in_progress_passes_and_missing_data_is_na():
+    done = upgrade(state="Succeeded")
+    done["status"]["conditions"][0] = {"type": "Completed", "status": "True"}
+    assert pause(MANUAL, u=done)[1]["pass"] == 1
+    assert pause(None)[1]["na"] == 1  # settings not read
+    assert pause("{not json")[1]["na"] == 1
+    assert RULES["UPGRADE-PAUSE-NOT-APPLIED"].check_fleet([], facts(), DEFAULTS)[1]["na"] == 1  # upgrades not read

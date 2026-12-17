@@ -9,7 +9,8 @@ from collections import defaultdict
 
 from harvester_reports.model import upgrade_summary
 from harvester_reports.rules.base import Finding, Rule
-from harvester_reports.rules.common import counts, parse_time, reference_time
+from harvester_reports.rules.common import counts, parse_json, parse_time, reference_time
+from harvester_reports.snapshot import PAUSE_MAP, SHUTDOWN_ON_FAILURE
 
 GH = "https://github.com/harvester/harvester/"
 HV_UPGRADE = "https://docs.harvesterhci.io/v1.8/upgrade/index"
@@ -564,6 +565,42 @@ def _cleanup_pending(vms, cluster, cfg):
                                                          _age(ref - when), label or "empty"))], counts(f=1)
 
 
+# --- UPGRADE-PAUSE-NOT-APPLIED ------------------------------------------------------------------
+
+def _pause_not_applied(vms, cluster, cfg):
+    items, u = _latest_upgrade(cluster)
+    if items is None:
+        return [], counts(n=1)
+    if u is None or not _in_progress(u):
+        return [], counts(p=1)
+    value = cluster.setting("harvester", "upgrade-config")
+    if value is None:
+        return [], counts(n=1)
+    conf = parse_json(value) if value.strip() else {}
+    if not isinstance(conf, dict):
+        return [], counts(n=1)
+    strategy = ((conf.get("nodeUpgradeOption") or {}).get("strategy") or {}) \
+        if isinstance(conf.get("nodeUpgradeOption"), dict) else {}
+    strategy = strategy if isinstance(strategy, dict) else {}
+    mode, nodes = str(strategy.get("mode") or ""), [str(n) for n in strategy.get("pauseNodes") or []]
+    annotations = u["metadata"].get("annotations") or {}
+    parts = []
+    if (mode == "manual" or nodes) and PAUSE_MAP not in annotations:
+        parts.append("upgrade-config asks for %s%s but the upgrade has no %s annotation: the setting was changed "
+                     "after the upgrade started and no node will be paused" % (
+                         "manual mode" if mode == "manual" else "mode %s" % (mode or "auto"),
+                         " with pauseNodes " + _names(nodes) if nodes else "", PAUSE_MAP))
+    frozen = annotations.get(SHUTDOWN_ON_FAILURE)
+    wanted = conf.get("shutdownVMOnMigrationFailure") is True
+    if frozen in ("true", "false") and (frozen == "true") != wanted:
+        parts.append("upgrade-config has shutdownVMOnMigrationFailure %s but the upgrade keeps %s (annotation %s): "
+                     "this upgrade uses %s" % (str(wanted).lower(), frozen, SHUTDOWN_ON_FAILURE, frozen))
+    if not parts:
+        return [], counts(p=1)
+    return [Finding("UPGRADE-PAUSE-NOT-APPLIED", "warning", "upgrade/" + u["metadata"].get("name", ""),
+                    "; ".join(parts))], counts(f=1)
+
+
 UPGRADE_RULES = [
     Rule("UPGRADE-STALLED", "Harvester upgrade stalled", "critical", "cluster",
          "The latest Harvester upgrade is neither Succeeded nor Failed and nothing moved for longer than "
@@ -660,4 +697,18 @@ UPGRADE_RULES = [
          "class) and fix it.",
          False, [GH + "issues/8934", GH + "blob/master/pkg/controller/master/upgrade/upgrade_controller.go"],
          check_fleet=_cleanup_pending, upgrade_blocker=True),
+    Rule("UPGRADE-PAUSE-NOT-APPLIED", "Upgrade setting changed after the upgrade started", "warning", "cluster",
+         "Harvester reads the upgrade-config setting once, when the Upgrade object is created: in manual mode it "
+         "copies the nodes to pause into the harvesterhci.io/node-upgrade-pause-map annotation, and the "
+         "shutdownVMOnMigrationFailure option is frozen into the harvesterhci.io/shutdown-vm-on-migration-failure "
+         "annotation when the nodes start. Only the annotations count afterwards. While an upgrade is in progress, "
+         "a setting in manual mode (or with pauseNodes) on an upgrade without the pause map, or a "
+         "shutdownVMOnMigrationFailure that differs from its annotation, means the change has no effect on this "
+         "upgrade: the nodes are not paused, and VMs are or are not shut down as the annotation says.",
+         "To pause nodes that have not reached their pre-drain yet, write the pause map annotation on the Upgrade "
+         "object (kubectl annotate upgrades.harvesterhci.io <name> -n harvester-system "
+         "harvesterhci.io/node-upgrade-pause-map='{\"<node>\":\"pause\"}'); a node already in Pre-draining "
+         "cannot be paused. Resume with \"unpause\". The setting applies to the next upgrade.",
+         False, ["https://docs.harvesterhci.io/v1.9/upgrade/index", GH + "blob/v1.9.1/pkg/webhook/resources/"
+                 "upgrade/mutator.go"], check_fleet=_pause_not_applied, upgrade_blocker=True),
 ]

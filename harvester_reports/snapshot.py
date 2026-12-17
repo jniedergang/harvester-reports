@@ -145,6 +145,8 @@ def _pick(src: dict, keys) -> dict:
 
 
 PAUSE_MAP = "harvesterhci.io/node-upgrade-pause-map"
+# 0.15.0: the shutdownVMOnMigrationFailure option of upgrade-config, frozen on the upgrade when the nodes start
+SHUTDOWN_ON_FAILURE = "harvesterhci.io/shutdown-vm-on-migration-failure"
 
 
 def _pause_map_changed(o: dict) -> str:
@@ -159,14 +161,15 @@ def _pause_map_changed(o: dict) -> str:
 
 
 def slim_upgrade(o: dict) -> dict:
-    """upgrades.harvesterhci.io: labels latestUpgrade, upgradeState, upgradeCleanup; the node pause map
-    annotation and the time it was last written (pauseMapChanged); spec.version; status conditions (with
-    lastUpdateTime), per-node state, previous version."""
+    """upgrades.harvesterhci.io: labels latestUpgrade, upgradeState, upgradeCleanup; the node pause map and
+    shutdown-vm-on-migration-failure annotations and the time the pause map was last written (pauseMapChanged);
+    spec.version; status conditions (with lastUpdateTime), per-node state, previous version."""
     st = _d(o.get("status"))
     nodes = {str(n): {"state": _s(_d(v).get("state")), "reason": _s(_d(v).get("reason")),
                       "message": _s(_d(v).get("message"))} for n, v in list(_d(st.get("nodeStatuses")).items())[:500]}
     meta = _meta(o, labels=("harvesterhci.io/latestUpgrade", "harvesterhci.io/upgradeState",
-                            "harvesterhci.io/upgradeCleanup"), annotations=(PAUSE_MAP,), created=True)
+                            "harvesterhci.io/upgradeCleanup"), annotations=(PAUSE_MAP, SHUTDOWN_ON_FAILURE),
+                 created=True)
     meta["pauseMapChanged"] = _pause_map_changed(o)
     return {"metadata": meta,
             "spec": {"version": _s(_d(o.get("spec")).get("version"))},

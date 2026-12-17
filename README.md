@@ -597,7 +597,7 @@ state are left out), and the rule texts say which transient state could still sh
   pods are kept, plus the phase and stop time of an owner that is not running.
 ## Upgrade readiness rules
 
-Since 0.13.0, ten cluster rules read the upgrade, Rancher, fleet and Longhorn objects to say whether
+Since 0.13.0, ten cluster rules (eleven in 0.15.0) read the upgrade, Rancher, fleet and Longhorn objects to say whether
 an upgrade can start, or why one in progress does not move. All are flagged `upgrade_blocker`, so
 they are rows of the Upgrade tab, and all are not evaluable when the kind they read was not
 collected (an older read-only role, or a report read back from JSON). Ages are measured from the
@@ -645,6 +645,14 @@ capture time of the data.
 - `UPGRADE-CLEANUP-PENDING`: the latest upgrade ended more than `upgrade_cleanup_grace_hours` (24)
   ago and its `harvesterhci.io/upgradeCleanup` label is still `Pending`; not evaluable when the label
   is absent (versions that predate it).
+- `UPGRADE-PAUSE-NOT-APPLIED` (0.15.0): Harvester reads the `upgrade-config` setting once, when the
+  Upgrade object is created (the nodes to pause go into the `harvesterhci.io/node-upgrade-pause-map`
+  annotation in manual mode), and freezes `shutdownVMOnMigrationFailure` into the
+  `harvesterhci.io/shutdown-vm-on-migration-failure` annotation when the nodes start. While an upgrade
+  is in progress, a setting in manual mode or with `pauseNodes` on an upgrade without the pause map,
+  or a `shutdownVMOnMigrationFailure` that differs from its annotation, is a warning: the change has
+  no effect on this upgrade. The fix is to write the pause map annotation on the Upgrade object, for
+  the nodes that have not reached their pre-drain yet.
 
 ## Optional inputs
 
@@ -993,6 +1001,7 @@ needs a guest or VM restart.
 | `SYSTEM-PODS-UNHEALTHY` | System pods not Ready | warning | [link](https://github.com/harvester/upgrade-helpers/blob/main/pre-check/v1.x/check.sh) |
 | `UPGRADE-CLEANUP-PENDING` | Upgrade cleanup not finished | warning | [link](https://github.com/harvester/harvester/issues/8934) |
 | `UPGRADE-MIGRATION-FAILURE-POLICY` | Upgrade policy for VMs that cannot be migrated | info | [link](https://docs.harvesterhci.io/v1.8/upgrade/index) |
+| `UPGRADE-PAUSE-NOT-APPLIED` | Upgrade setting changed after the upgrade started | warning | [link](https://docs.harvesterhci.io/v1.9/upgrade/index) |
 | `UPGRADE-STALLED` | Harvester upgrade stalled | critical | [link](https://docs.harvesterhci.io/v1.8/upgrade/index) |
 | `VM-MIGRATION-TARGETS` | Running VM with fewer than two migration targets | critical | [link](https://kubevirt.io/user-guide/compute/node_assignment/) |
 | `VM-NOT-MIGRATABLE` | Running VM that cannot live migrate | critical | [link](https://kubevirt.io/user-guide/compute/live_migration/) |
