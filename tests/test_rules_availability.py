@@ -226,12 +226,16 @@ def test_paused_or_error():
 
 # ---- 7 MIGRATION-FAILURE-HISTORY ------------------------------------------------------------------
 
+OCT1 = "2026-10-01T00:00:00Z"
+
+
 def test_migration_failure_history_ignores_old_failures_and_flags_recent_ones():
     c = ClusterFacts(collected_at="2026-11-20T00:00:00Z")
     vms = [
         vm("recent", failed_migration_timestamps=["2026-11-18T00:00:00Z"]),  # 2 days old
-        vm("old", failed_migration_timestamps=["2026-10-01T00:00:00Z"]),  # 50 days old: ignored
-        vm("mixed", failed_migration_timestamps=["2026-10-01T00:00:00Z", "2026-11-19T00:00:00Z"]),
+        vm("old", failed_migration_timestamps=[OCT1], failed_migration_incomplete_timestamps=[OCT1]),  # 50 days
+        vm("mixed", failed_migration_timestamps=[OCT1, "2026-11-19T00:00:00Z"],
+           failed_migration_incomplete_timestamps=[OCT1, "2026-11-19T00:00:00Z"]),
         vm("none_failed", failed_migration_timestamps=[]),
         vm("unknown_time", failed_migration_timestamps=[""]),  # cannot tell if it's recent
         vm("live_recent", last_migration_failure="timeout", last_migration_failure_time="2026-11-19T00:00:00Z"),
@@ -249,7 +253,8 @@ def test_migration_failure_history_ignores_old_failures_and_flags_recent_ones():
 
 def test_migration_failure_history_max_age_is_configurable():
     c = ClusterFacts(collected_at="2026-11-20T00:00:00Z")
-    vms = [vm("v", failed_migration_timestamps=["2026-11-10T00:00:00Z"])]  # 10 days old
+    nov10 = ["2026-11-10T00:00:00Z"]  # 10 days old
+    vms = [vm("v", failed_migration_timestamps=nov10, failed_migration_incomplete_timestamps=nov10)]
     findings, _ = run("MIGRATION-FAILURE-HISTORY", vms, c, cfg=dict(DEFAULTS, migration_failure_max_age_days=14))
     assert [f.target for f in findings] == ["ns/v"]
     findings, _ = run("MIGRATION-FAILURE-HISTORY", vms, c, cfg=dict(DEFAULTS, migration_failure_max_age_days=5))

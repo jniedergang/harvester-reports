@@ -44,9 +44,10 @@ older role the audit still works; the suspended pre-drain Job check is then skip
 - The virt-launcher pod keeps the image and the volume mount paths of its compute container. `report.json` VM
   records gain `efi_persistent`, `launcher_pod_image` and `launcher_ovmf_mount` (additive).
 - `MIGRATION-FAILURE-HISTORY`: failed migration objects older than `migration_failure_max_age_days` that are still
-  present give one cluster-level warning (target `cluster/virtualmachineinstancemigrations`): the Harvester webhook
-  refuses a change of the `kubevirt-migration` setting while a migration object not completed exists. The per-VM
-  findings are unchanged.
+  present, not being deleted and not marked `status.migrationState.completed` give one cluster-level warning
+  (target `cluster/virtualmachineinstancemigrations`): the Harvester webhook refuses a change of the
+  `kubevirt-migration` setting while such an object exists. The per-VM findings are unchanged. `report.json` VM
+  records gain `failed_migration_incomplete_timestamps` (additive).
 
 ### Guest software left after a migration from VMware
 

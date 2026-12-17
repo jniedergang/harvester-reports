@@ -447,9 +447,13 @@ def history(vms):
     return AV["MIGRATION-FAILURE-HISTORY"].check_fleet(vms, ClusterFacts(collected_at=REF), DEFAULTS)
 
 
+def failed_vm(name, stamps, incomplete=None):
+    return VMRecord("ns", name, failed_migrations=len(stamps), failed_migration_timestamps=stamps,
+                    failed_migration_incomplete_timestamps=stamps if incomplete is None else incomplete)
+
+
 def test_old_failed_migrations_still_present_give_one_cluster_warning():
-    vms = [VMRecord("ns", "a", failed_migrations=2, failed_migration_timestamps=[OLD_TS, OLD_TS]),
-           VMRecord("ns", "b", failed_migrations=1, failed_migration_timestamps=[OLD_TS]),
+    vms = [failed_vm("a", [OLD_TS, OLD_TS]), failed_vm("b", [OLD_TS]),
            VMRecord("ns", "c", failed_migrations=0, failed_migration_timestamps=[])]
     findings, c = history(vms)
     cluster = [f for f in findings if f.target == "cluster/virtualmachineinstancemigrations"]
@@ -457,6 +461,35 @@ def test_old_failed_migrations_still_present_give_one_cluster_warning():
     assert "3 failed migration object(s)" in cluster[0].detail and "kubevirt-migration" in cluster[0].detail
     assert "ns/a" in cluster[0].detail
     assert c["finding"] == 1 and c["pass"] == 3  # the VMs pass: their failures are old
+
+
+def test_failed_migrations_marked_completed_give_no_cluster_finding():
+    # KubeVirt sets completed with failed on some failure paths: the webhook does not refuse for those
+    findings, c = history([failed_vm("a", [OLD_TS], incomplete=[])])
+    assert not [f for f in findings if f.target.startswith("cluster/")] and c["pass"] == 1
+    findings, _ = history([VMRecord("ns", "a", failed_migrations=1, failed_migration_timestamps=[OLD_TS])])
+    assert not findings  # a report read back from before 0.15.0: not known, not reported
+
+
+def test_model_keeps_only_failed_migrations_not_completed_nor_being_deleted():
+    from harvester_reports.model import _attach_runtime_objects
+    from harvester_reports.snapshot import Snapshot
+
+    def vmim(name, completed=None, deleted=None):
+        m = {"metadata": {"name": name, "namespace": "ns", "creationTimestamp": OLD_TS},
+             "spec": {"vmiName": "a"}, "status": {"phase": "Failed"}}
+        if completed is not None:
+            m["status"]["migrationState"] = {"completed": completed, "failed": True}
+        if deleted:
+            m["metadata"]["deletionTimestamp"] = RECENT
+        return m
+    snap = Snapshot(source="test", objects={"VirtualMachineInstanceMigration": [
+        vmim("m1"), vmim("m2", completed=False), vmim("m3", completed=True), vmim("m4", deleted=True)]},
+        collected=["VirtualMachineInstanceMigration"])
+    rec = VMRecord("ns", "a")
+    _attach_runtime_objects([rec], {}, snap)
+    assert rec.failed_migration_timestamps == [OLD_TS] * 4
+    assert rec.failed_migration_incomplete_timestamps == [OLD_TS] * 2
 
 
 def test_recent_failures_only_give_no_cluster_finding():

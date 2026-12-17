@@ -1162,9 +1162,10 @@ Where some rules get their data:
   older than `migration_failure_max_age_days` (default 7) is not reported, and a failed migration
   whose timestamp could not be read at all makes the VM not evaluable rather than silently
   ignored or always counted. Since 0.15.0 the older failed migration objects that are still present
-  give one cluster-level warning (`cluster/virtualmachineinstancemigrations`, with the first VMs): a
-  failed migration keeps `migrationState.completed` false, and the Harvester webhook refuses a change
-  of the `kubevirt-migration` setting while such an object exists.
+  give one cluster-level warning (`cluster/virtualmachineinstancemigrations`, with the first VMs) when
+  their `status.migrationState.completed` is not true and they are not being deleted: the Harvester
+  webhook refuses a change of the `kubevirt-migration` setting while such an object exists. A timeout
+  abort leaves `completed` unset; some failure paths set it true, and those objects do not count.
 - `WIN-MEMORY-HOTPLUG-NO-DRIVER` reads the VMI memory status (`guestAtBoot`, `guestCurrent`, the
   `HotMemoryChange` condition) and `maxGuest` from the VMI spec, else the VM spec: memory actually
   hot-added (`guestCurrent` above `guestAtBoot`) or a `HotMemoryChange` condition is critical;

@@ -146,6 +146,9 @@ class VMRecord:
     failed_migrations: Optional[int] = None  # failed VMIMs kept by KubeVirt; None = kind not collected
     # creationTimestamp of each failed VMIM kept by KubeVirt, "" when missing; None = kind not collected
     failed_migration_timestamps: Optional[List[str]] = None
+    # 0.15.0: the same for the failed VMIMs whose status.migrationState.completed is not true and that are not
+    # being deleted (the Harvester webhook refuses a kubevirt-migration change while one exists)
+    failed_migration_incomplete_timestamps: Optional[List[str]] = None
     last_migration_failure: str = ""
     last_migration_failure_time: str = ""  # VMI migrationState endTimestamp, else startTimestamp; "" when missing
     memory_max_guest_gib: Optional[float] = None
@@ -1055,12 +1058,16 @@ def _attach_runtime_objects(vms, vmis, snap: Snapshot) -> None:
     for key, vmi in vmis.items():
         if (vmi.get("spec") or {}).get("nodeSelector") is not None:
             templates[key] = vmi["spec"]["nodeSelector"] or {}
-    failed = {}
+    failed, incomplete = {}, {}
     for m in snap.objects.get("VirtualMachineInstanceMigration", []):
-        if (m.get("status") or {}).get("phase") == "Failed":
+        status = m.get("status") or {}
+        if status.get("phase") == "Failed":
             meta = m.get("metadata") or {}
             key = (meta.get("namespace", ""), (m.get("spec") or {}).get("vmiName", ""))
             failed.setdefault(key, []).append(str(meta.get("creationTimestamp") or ""))
+            incomplete.setdefault(key, [])
+            if (status.get("migrationState") or {}).get("completed") is not True and not meta.get("deletionTimestamp"):
+                incomplete[key].append(str(meta.get("creationTimestamp") or ""))
     pods = {}
     for p in snap.objects.get("LauncherPod", []):
         labels = (p.get("metadata") or {}).get("labels") or {}
@@ -1079,6 +1086,7 @@ def _attach_runtime_objects(vms, vmis, snap: Snapshot) -> None:
         if "VirtualMachineInstanceMigration" in snap.collected:
             r.failed_migration_timestamps = failed.get(r.key, [])
             r.failed_migrations = len(r.failed_migration_timestamps)
+            r.failed_migration_incomplete_timestamps = incomplete.get(r.key, [])
         if "VirtualMachineBackup" in snap.collected:
             r.backups = sorted(backups.get(r.key, []), key=lambda b: (b["created"], b["name"]), reverse=True)
         uid = ((vmis.get(r.key) or {}).get("metadata") or {}).get("uid")

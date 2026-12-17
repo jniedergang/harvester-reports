@@ -273,7 +273,8 @@ def _failure_history(vms, cluster, cfg):
     # 0.15.0: old failed migration objects nobody removed (cluster level)
     old = {}
     for vm in vms:
-        n = sum(1 for ts in vm.failed_migration_timestamps or [] if parse_time(ts) and now - parse_time(ts) > max_age)
+        n = sum(1 for ts in vm.failed_migration_incomplete_timestamps or []
+                if parse_time(ts) and now - parse_time(ts) > max_age)
         if n:
             old["%s/%s" % vm.key] = n
     if old:
@@ -281,10 +282,10 @@ def _failure_history(vms, cluster, cfg):
         c["finding"] += 1
         findings.append(Finding(
             "MIGRATION-FAILURE-HISTORY", "warning", "cluster/virtualmachineinstancemigrations",
-            "%d failed migration object(s) older than %d day(s) still present (%s%s): the Harvester webhook refuses a "
-            "change of the kubevirt-migration setting while a migration object it does not see as completed "
-            "exists" % (sum(old.values()), cfg["migration_failure_max_age_days"], ", ".join(names[:5]),
-                        " and %d more VM(s)" % (len(names) - 5) if len(names) > 5 else "")))
+            "%d failed migration object(s) older than %d day(s) still present and not marked completed (%s%s): the "
+            "Harvester webhook refuses a change of the kubevirt-migration setting while such an object exists"
+            % (sum(old.values()), cfg["migration_failure_max_age_days"], ", ".join(names[:5]),
+               " and %d more VM(s)" % (len(names) - 5) if len(names) > 5 else "")))
     return findings, c
 
 
@@ -378,9 +379,10 @@ AVAILABILITY_RULES = [
          "shows that its last migration ran with neither auto-converge nor post-copy allowed (status.migrationState."
          "migrationConfiguration), the finding says so: a busy guest that dirties memory faster than the bandwidth "
          "cannot converge without them. Since 0.15.0, failed migration objects older than "
-         "migration_failure_max_age_days that are still present give one cluster-level finding: a failed migration "
-         "keeps migrationState.completed false, and the Harvester webhook refuses any change of the "
-         "kubevirt-migration setting while such an object exists.",
+         "migration_failure_max_age_days that are still present, not being deleted and whose "
+         "status.migrationState.completed is not true give one cluster-level finding: the Harvester webhook "
+         "refuses any change of the kubevirt-migration setting while such an object exists (a timeout abort "
+         "leaves completed unset; some failure paths set it true, and those do not count).",
          "Read the failure reason; for large busy VMs apply a MigrationPolicy (auto-converge, bandwidth, "
          "completion timeout) and cross-check with the MIGRATION-* rules. Post-copy needs userfaultfd allowed on "
          "the hosts and loses the VM if the migration fails midway: prefer auto-converge first. Delete the old failed "
