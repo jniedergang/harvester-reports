@@ -185,8 +185,8 @@ STATUS_HELP = {
     "not-recorded": "not recorded: a report written before 0.4.0",
 }
 # 0.14.0: the "Running VMs only" filter of the Problems tab (first line: the tooltip title)
-RUNNING_ONLY_HELP = ("Running VMs only\nShow only the findings on a VM whose state is Running (VM state column); "
-                     "stopped, paused or migrating VMs and the host, cluster and fleet lines are hidden. Works "
+RUNNING_ONLY_HELP = ("Running VMs only\nShow only the findings on a VM whose state is Running, Migrating or Paused (VM state column); "
+                     "stopped VMs and the host, cluster and fleet lines are hidden. Works "
                      "with the other filters.")
 KPI_HELP = {
     "VMs": "VirtualMachine objects read",

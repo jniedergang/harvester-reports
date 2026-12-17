@@ -262,7 +262,7 @@ var on=Object.keys(psel).filter(function(k){return psel[k];});state.sev=on.lengt
 // 0.14.0: findings on a running VM only (the VM state column), with the other filters
 if(tbl.units.some(function(u){return u.getAttribute('data-kind')==='VM';})){var rb=el('button',{type:'button',cls:'chip run','aria-pressed':'false',text:'Running VMs only','data-tip':HELP.run||'Running VMs only'});
 rb.addEventListener('click',function(){tbl.runOnly=rb.getAttribute('aria-pressed')!=='true';rb.setAttribute('aria-pressed',String(tbl.runOnly));tbl.filter();counts();});box.appendChild(rb);}
-tbl.preds.r=function(u){return !tbl.runOnly||u.getAttribute('data-vmstate')==='Running';};
+tbl.preds.r=function(u){return !tbl.runOnly||/^(Running|Migrating|Paused)$/.test(u.getAttribute('data-vmstate')||'');};
 tbl.units.forEach(function(u){opts.kind[u.getAttribute('data-kind')]=1;opts.scope[u.getAttribute('data-scope-v')]=1;});
 [['kind','All kinds','Target kind'],['scope','All themes','Theme']].forEach(function(o){var x=el('select',{'aria-label':o[2]});sels[o[0]]=x;
 x.appendChild(el('option',{value:'',text:o[1]}));Object.keys(opts[o[0]]).sort(TEXT.compare).forEach(function(v){x.appendChild(el('option',{value:v,text:v}));});

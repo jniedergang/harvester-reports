@@ -226,4 +226,4 @@ def render_csv(result) -> dict:
 
 
 def render_json(result) -> str:
-    return json.dumps(result.to_dict(), indent=2)
+    return json.dumps(result.to_dict())  # compact: about a third smaller (decision 55 C)

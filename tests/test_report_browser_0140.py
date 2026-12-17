@@ -53,6 +53,9 @@ def test_upgrade_state_badges_share_one_font_size(browser, demo_url):
     ctx.close()
 
 
+ALIVE = {"Running", "Migrating", "Paused"}  # what the chip keeps (decision 57 B)
+
+
 def _visible(p, attr):
     return p.eval_on_selector_all("#problems tbody tr:not(.hide)", "rows => rows.map(r => r.getAttribute('%s'))" % attr)
 
@@ -65,14 +68,14 @@ def test_running_vms_only_chip_filters_problems_with_the_other_filters(browser, 
     assert "Running" in everything and set(everything) - {"Running"}  # stopped VMs and non-VM lines too
     chip.click()
     assert chip.get_attribute("aria-pressed") == "true"
-    assert set(_visible(p, "data-vmstate")) == {"Running"}
+    assert "Running" in _visible(p, "data-vmstate") and set(_visible(p, "data-vmstate")) <= ALIVE
     assert set(_visible(p, "data-kind")) == {"VM"}
     count = p.locator("#p-problems .count").text_content()
     assert count.startswith("%d of %d" % (len(_visible(p, "data-kind")), len(everything)))
     p.locator("#p-problems button.chip", has_text="warning").first.click()  # combined with a severity
-    assert set(_visible(p, "data-fsev")) == {"warning"} and set(_visible(p, "data-vmstate")) == {"Running"}
+    assert set(_visible(p, "data-fsev")) == {"warning"} and set(_visible(p, "data-vmstate")) <= ALIVE
     chip.click()
-    assert len(_visible(p, "data-vmstate")) > len([s for s in _visible(p, "data-vmstate") if s == "Running"])
+    assert len(_visible(p, "data-vmstate")) > len([s for s in _visible(p, "data-vmstate") if s in ALIVE])
     chip.focus()
     assert "Running VMs only" in p.locator("#hr-tip").text_content()
     assert p.errors == []
@@ -179,6 +182,26 @@ def test_a_long_metadata_value_is_cut_with_its_full_text_in_the_title(browser, t
     p.click("#tab-findings")
     p.locator("#rule-R tr.main").click()
     assert p.locator("table.targets td.long").first.bounding_box()["width"] < 400
+    ctx.close()
+
+
+def test_running_chip_keeps_migrating_and_paused_vms(browser, tmp_path):
+    from harvester_reports import AuditResult, ClusterAudit
+    from harvester_reports.model import ClusterFacts, VMRecord
+    from harvester_reports.rules.base import Finding
+    states = ["Running", "Migrating", "Paused", "Stopped"]
+    vms = [VMRecord(namespace="ns", name=s.lower(), printable_status=s) for s in states]
+    c = ClusterAudit(name="c", source="bundle", harvester_version=None, vms=vms, cluster=ClusterFacts(),
+                     findings=[Finding("R", "warning", "ns/" + s.lower(), "d") for s in states],
+                     counts={"R": {"finding": 4}}, errors=[])
+    path = tmp_path / "report.html"
+    path.write_text(render_html(AuditResult("0.14.0", "2026-12-17T00:00:00Z",
+                                            [{"id": "R", "severity": "warning", "title": "t", "scope": "vm"}], [c])),
+                    encoding="utf-8")
+    ctx, p = _open(browser, path.as_uri())
+    p.click("#tab-problems")
+    p.locator("#p-problems button.chip.run").click()
+    assert sorted(_visible(p, "data-vmstate")) == ["Migrating", "Paused", "Running"]
     ctx.close()
 
 

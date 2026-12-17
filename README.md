@@ -821,7 +821,7 @@ A **VM state** column (0.14.0), after Target, gives the state of the target VM (
 `printableStatus`: Running, Stopped, Paused, Migrating, ErrorUnschedulable...), empty for a host,
 cluster or fleet line; it is in the Problems tab, in the affected-targets table of each rule in
 Findings, and at the end of `findings.csv` (`vm_state`). The **Running VMs only** chip of the
-Problems tab, off by default, keeps the findings whose VM state is Running, together with the other
+Problems tab, off by default, keeps the findings whose VM state is Running, Migrating or Paused, together with the other
 filters (without JavaScript the column is plain text and the chip is absent, as the other filters).
 
 The **Upgrade** tab (0.13.0), after Summary, is a go / no-go checklist before a Harvester upgrade:
@@ -1159,7 +1159,7 @@ prod = audit(kubeconfig="./prod.yaml", bundle="supportbundle_prod.zip", cluster_
 both = merge([prod, dr])
 html = render_html(both)          # str
 csvs = render_csv(both)           # {"vms.csv", ..., "guest-nics.csv"}: str each
-text = render_json(both)          # str, json.dumps(both.to_dict(), indent=2)
+text = render_json(both)          # str, json.dumps(both.to_dict()), compact
 ```
 
 - `audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=None, guest=True,

@@ -13,7 +13,7 @@ VMS = 1000
 # a host-model VM: KubeVirt puts one cpu-feature label per host CPU feature in the launcher node selector
 SELECTOR = dict({"cpu-feature.node.kubevirt.io/feature-%02d" % i: "true" for i in range(36)},
                 **{"kubevirt.io/schedulable": "true"})
-BYTES_PER_VM = 12 * 1024  # indent=2: about 8 KiB per such VM in 0.14.0
+BYTES_PER_VM = 8 * 1024  # compact JSON (decision 55 C)
 
 
 def large_result():

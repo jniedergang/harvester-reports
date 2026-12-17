@@ -127,5 +127,5 @@ def test_render_csv_has_a_cluster_column(multi):
 
 def test_render_json_is_the_dict_form(single):
     text = render_json(single)
-    assert text == json.dumps(single.to_dict(), indent=2)
+    assert text == json.dumps(single.to_dict())
     assert AuditResult.from_dict(json.loads(text)) == single

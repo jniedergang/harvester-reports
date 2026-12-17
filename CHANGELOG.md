@@ -17,9 +17,11 @@ works, and lists the system pods over all namespaces as before.
 
 - VM state in findings: a "VM state" column after Target in the Problems tab (sortable, with a help tooltip)
   and in the affected-targets table of each rule in Findings, from the VM `printableStatus` (Running, Stopped,
-  Paused, Migrating...), empty for a target that is not a VM. A "Running VMs only" chip, off by default, next
+  Paused, Migrating...), empty for a target that is not a VM. A "Running VMs only" chip (Running, Migrating or Paused), off by default, next
   to the Problems filters and combined with them. `findings.csv` gains the column `vm_state`, appended at the
   end. `report.json` is unchanged (the state was already in the VM records).
+- `report.json` is written without indentation: about a third smaller (4.0 MB to 2.7 MB on a 270-VM cluster);
+  the content is the same.
 - Chosen VM annotations and labels: `--vm-annotation KEY` and `--vm-label KEY` (repeatable, three keys in
   total at most, each a Kubernetes qualified name, `ConfigError` otherwise), and
   `audit(vm_annotations=[...], vm_labels=[...])`. Only the chosen keys are kept on the VM record. One column
