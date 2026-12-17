@@ -683,7 +683,8 @@ capture time of the data.
   `--cluster-name` filtering work as for `--drivers-csv`; see `examples/guest-software.csv`. Without it,
   every VM says "guest software comes from the guest collector (--guest-software-csv)"; a VM missing from
   the file says "no row for this VM in the guest software CSV", and the rules `GUEST-VMWARE-TOOLS-LEFTOVER`,
-  `GUEST-CLOUDBASE-INIT` and `GUEST-VMWARE-GHOST-DEVICES` are not evaluable for it. Windows only; Linux guests (open-vm-tools, cloud-init) are not
+  `GUEST-CLOUDBASE-INIT` and `GUEST-VMWARE-GHOST-DEVICES` are not evaluable for it. The VM side panel
+  lists what was found (Guest software). Windows only; Linux guests (open-vm-tools, cloud-init) are not
   read.
 - `--prometheus URL --prometheus-token-file FILE --window 24h`: reads CPU throttling, vCPU delay
   and RX drop counters from the Prometheus of Rancher Monitoring, and the node-exporter series of

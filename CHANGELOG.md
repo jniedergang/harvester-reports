@@ -26,6 +26,7 @@ the end and new JSON keys; PATCH for fixes.
   (warning, cloudbase-init present while the VM has no cloud-init disk, or its `metadata_services` names a
   VMware or OVF service or no service reading the VM's cloud-init disk), `GUEST-VMWARE-GHOST-DEVICES` (info,
   non-present VMware devices, network adapters first).
+- The VM side panel gains a "Guest software" section listing what was found, or why there is no data.
 
 ## [0.14.0] - 2026-12-17
 
