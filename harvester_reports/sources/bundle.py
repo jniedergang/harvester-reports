@@ -87,7 +87,7 @@ GENERATION_ERROR_LINE_MAX = 300
 # never used; removed before parsing to halve the YAML load time
 MANAGED_FIELDS_RE = re.compile(r"^    managedFields:\n(?:(?: {5,}|    - ).*\n|\n)*", re.M)
 POD_KEEP = {"metadata": ("name", "namespace", "labels", "uid", "creationTimestamp", "deletionTimestamp"),
-            "spec": ("nodeName", "nodeSelector", "affinity"),
+            "spec": ("nodeName", "nodeSelector", "affinity", "containers"),  # 0.15.0: compute image, mounts
             "status": ("phase",)}
 # 0.13.0 kinds: the blocks of each list item kept before parsing (top key -> second-level keys, None
 # for the whole block), a superset of what the slimmer keeps; parsing only these is several times

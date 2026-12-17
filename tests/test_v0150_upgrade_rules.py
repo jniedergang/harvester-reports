@@ -267,3 +267,118 @@ def test_two_active_engines_stay_critical_next_to_a_stray_engine():
     two = [engine("pvc-2-e-0", vol="pvc-2"), engine("pvc-2-e-1", vol="pvc-2", node="node-b")]
     findings, c = multi(engines_facts(two + [engine("pvc-1-e-0"), STRAY], [lh_volume(), lh_volume("pvc-2")]))
     assert c["finding"] == 2 and sorted(f.severity for f in findings) == ["critical", "warning"]
+
+
+# --- VM-UEFI-FLASH-SIZE and VM-EFI-PERSISTENT-NVRAM ----------------------------------------------
+
+from harvester_reports.model import VMRecord  # noqa: E402
+from harvester_reports.rules.uefi_rules import UEFI_RULES  # noqa: E402
+from harvester_reports.snapshot import slim_launcher_pod  # noqa: E402
+
+UEFI = {r.id: r for r in UEFI_RULES}
+L18 = "registry.suse.com/suse/sles/15.7/virt-launcher:1.7.4-150700.3.24.2"
+L19 = "registry.suse.com/suse/sles/16.0/virt-launcher:1.8.4-11.23"
+
+
+def uvm(name="vm1", **kw):
+    base = dict(namespace="ns", name=name, running=True, firmware="efi", secure_boot=False, launcher_image=L18)
+    base.update(kw)
+    return VMRecord(**base)
+
+
+def flash(vms, f=None):
+    return UEFI["VM-UEFI-FLASH-SIZE"].check_fleet(vms, f or ClusterFacts(collected_at=REF), DEFAULTS)
+
+
+def nvram(vm):
+    return UEFI["VM-EFI-PERSISTENT-NVRAM"].check(vm, DEFAULTS)
+
+
+def test_default_config_lists_the_1_8_launcher():
+    assert any(L18.startswith(p) for p in DEFAULTS["launcher_images_uefi_2mb"])
+    assert not any(L19.startswith(p) for p in DEFAULTS["launcher_images_uefi_2mb"])
+
+
+def test_uefi_vm_on_a_1_8_launcher_is_a_warning_and_critical_during_an_upgrade_to_1_9():
+    findings, c = flash([uvm()])
+    assert c["finding"] == 1 and findings[0].severity == "warning" and findings[0].target == "ns/vm1"
+    assert "2 MiB" in findings[0].detail
+    up = facts(HarvesterUpgrade=[upgrade(version="v1.9.1")])
+    assert flash([uvm()], up)[0][0].severity == "critical"
+    up18 = facts(HarvesterUpgrade=[upgrade(version="v1.8.3")])
+    assert flash([uvm()], up18)[0][0].severity == "warning"
+    assert UEFI["VM-UEFI-FLASH-SIZE"].upgrade_blocker and not UEFI["VM-EFI-PERSISTENT-NVRAM"].upgrade_blocker
+
+
+def test_secure_boot_bios_stopped_and_new_launchers_pass():
+    for vm in (uvm(secure_boot=True), uvm(firmware="bios"), uvm(running=False, launcher_image=""),
+               uvm(launcher_image=L19)):
+        assert flash([vm])[1] == {"pass": 1, "finding": 0, "na": 0}, vm
+
+
+def test_unknown_launcher_image_is_na_and_the_pod_image_is_a_fallback():
+    assert flash([uvm(launcher_image="")])[1]["na"] == 1
+    assert flash([uvm(launcher_image="", launcher_pod_image=L18)])[1]["finding"] == 1
+
+
+def test_injected_firmware_mount_is_an_info_finding():
+    findings, c = flash([uvm(launcher_image=L19, launcher_ovmf_mount=True)])
+    assert c["finding"] == 1 and findings[0].severity == "info" and "/usr/share/OVMF" in findings[0].detail
+
+
+def test_persistent_nvram_on_a_1_8_launcher_is_a_warning():
+    res = nvram(uvm(efi_persistent=True))
+    assert res.status == "finding" and "NVRAM" in res.detail
+    assert nvram(uvm(efi_persistent=True, launcher_image=L19)).status == "pass"
+    assert nvram(uvm(efi_persistent=False)).status == "pass"
+    assert nvram(uvm(efi_persistent=True, secure_boot=True)).status == "pass"
+    assert nvram(uvm(firmware="bios")).status == "pass"
+    assert nvram(uvm(efi_persistent=True, running=False, launcher_image="")).status == "na"
+    assert nvram(uvm(efi_persistent=True, launcher_image="")).status == "na"
+
+
+def test_launcher_pod_keeps_the_compute_image_and_mount_paths_only():
+    pod = {"metadata": {"name": "virt-launcher-vm1-abcde", "namespace": "ns", "labels": {"kubevirt.io": "virt-launcher"}},
+           "spec": {"nodeName": "node-a", "containers": [
+               {"name": "compute", "image": L19, "env": [{"name": "X", "value": "must-not-be-kept"}],
+                "volumeMounts": [{"name": "ovmf", "mountPath": "/usr/share/OVMF", "readOnly": True},
+                                 {"name": "private", "mountPath": "/var/run/kubevirt-private"}]},
+               {"name": "guest-console-log", "image": "other"}]},
+           "status": {"phase": "Running"}}
+    slim = slim_launcher_pod(pod)
+    assert slim["spec"]["image"] == L19
+    assert slim["spec"]["mountPaths"] == ["/usr/share/OVMF", "/var/run/kubevirt-private"]
+    assert "must-not-be-kept" not in str(slim) and "other" not in str(slim)
+
+
+def test_model_reads_efi_persistence_and_the_launcher_pod(tmp_path):
+    import os
+    import yaml
+    from conftest import FIXTURE
+    from harvester_reports.config import merge_config
+    from harvester_reports.model import build_model
+    root = os.path.join(str(tmp_path), "b")
+    import shutil
+    shutil.copytree(FIXTURE, root)
+    vms_path = os.path.join(root, "yamls", "namespaced", "demo", "kubevirt.io", "v1", "virtualmachines.yaml")
+    with open(vms_path) as fh:
+        doc = yaml.safe_load(fh)
+    vm = next(v for v in doc["items"] if v["metadata"]["name"] == "linux-app")
+    vm["spec"]["template"]["spec"]["domain"]["firmware"] = {"bootloader": {"efi": {"secureBoot": False,
+                                                                                   "persistent": True}}}
+    with open(vms_path, "w") as fh:
+        yaml.safe_dump(doc, fh)
+    pods_path = os.path.join(root, "yamls", "namespaced", "demo", "v1", "pods.yaml")
+    with open(pods_path) as fh:
+        doc = yaml.safe_load(fh)
+    pod = next(p for p in doc["items"] if p["metadata"]["name"] == "virt-launcher-linux-app-bbbbb")
+    pod["spec"]["containers"] = [{"name": "compute", "image": L18, "env": [{"name": "X", "value": "must-not-be-kept"}],
+                                  "volumeMounts": [{"name": "ovmf", "mountPath": "/usr/share/OVMF"}]}]
+    with open(pods_path, "w") as fh:
+        yaml.safe_dump(doc, fh, default_flow_style=False)
+    vms, _ = build_model(load_bundle(root, host_files=False), merge_config({}))
+    rec = next(v for v in vms if v.name == "linux-app")
+    assert rec.efi_persistent is True and rec.secure_boot is False
+    assert rec.launcher_pod_image == L18 and rec.launcher_ovmf_mount is True
+    other = next(v for v in vms if v.name == "win-dc01")
+    assert other.efi_persistent is False and other.launcher_ovmf_mount is False

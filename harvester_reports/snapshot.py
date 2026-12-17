@@ -35,13 +35,15 @@ MESSAGE_MAX = 300  # characters kept of a condition or status message
 LIST_MAX = 50  # entries kept of a list inside one object (conditions, non-ready resources...)
 EVENT_MESSAGE_MAX = 300  # characters of an event message kept
 
-# Only these fields of a virt-launcher pod are kept (never its containers, env or volumes).
+# Only these fields of a virt-launcher pod are kept (never its env or volumes; of its containers, only the image
+# and the volume mount paths of the compute container, 0.15.0).
 LAUNCHER_LABELS = ("vm.kubevirt.io/name", "kubevirt.io/created-by", "kubevirt.io/migrationJobUID")
 
 
 def slim_launcher_pod(pod: dict) -> dict:
     """Reduce a virt-launcher pod to what the scheduling rules need: name, namespace, VM label,
-    node, nodeSelector, required node affinity and phase."""
+    node, nodeSelector, required node affinity and phase; 0.15.0: the image and the volume mount paths of the
+    compute container (VM-UEFI-FLASH-SIZE), never its environment."""
     meta, spec = pod.get("metadata") or {}, pod.get("spec") or {}
     labels = meta.get("labels") or {}
     required = (((spec.get("affinity") or {}).get("nodeAffinity") or {})
@@ -50,11 +52,15 @@ def slim_launcher_pod(pod: dict) -> dict:
                 "labels": {k: str(labels[k]) for k in LAUNCHER_LABELS if k in labels}}
     # 0.13.0: uid (VM-QEMU-OOM), creation and deletion times (VMI-STATE-DESYNC), when present
     out_meta.update({k: str(meta[k]) for k in ("uid", "creationTimestamp", "deletionTimestamp") if meta.get(k)})
+    compute = next((c for c in spec.get("containers") or [] if isinstance(c, dict) and c.get("name") == "compute"), {})
     return {
         "metadata": out_meta,
         "spec": {"nodeName": spec.get("nodeName", ""),
                  "nodeSelector": {str(k): str(v) for k, v in (spec.get("nodeSelector") or {}).items()},
-                 "nodeSelectorTerms": required.get("nodeSelectorTerms") or []},
+                 "nodeSelectorTerms": required.get("nodeSelectorTerms") or [],
+                 "image": str(compute.get("image") or ""),
+                 "mountPaths": [str(m.get("mountPath") or "") for m in compute.get("volumeMounts") or []
+                                if isinstance(m, dict)][:LIST_MAX]},
         "status": {"phase": (pod.get("status") or {}).get("phase", "")},
     }
 

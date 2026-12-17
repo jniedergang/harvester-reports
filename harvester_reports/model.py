@@ -197,6 +197,12 @@ class VMRecord:
     # 0.14.0: the values of the chosen annotation and label keys (ClusterFacts.vm_metadata_keys), keyed
     # "annotation:KEY" / "label:KEY"; a key the VM does not carry is absent. No other metadata is kept.
     metadata_values: Dict[str, str] = field(default_factory=dict)
+    # 0.15.0: spec.domain.firmware.bootloader.efi.persistent (VM-EFI-PERSISTENT-NVRAM), and of the running
+    # virt-launcher pod the compute container image and whether it mounts a volume on /usr/share/OVMF (the
+    # injected-firmware workaround of VM-UEFI-FLASH-SIZE); None when the launcher pod was not read or matched
+    efi_persistent: bool = False
+    launcher_pod_image: str = ""
+    launcher_ovmf_mount: Optional[bool] = None
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -690,6 +696,7 @@ def _runtime_fields(r: VMRecord, vm: dict, vmi: dict, tmpl: dict, dom: dict, dev
         r.tpm = "persistent" if tpm.get("persistent") else "ephemeral"
     efi = ((dom.get("firmware") or {}).get("bootloader") or {}).get("efi")
     r.secure_boot = isinstance(efi, dict) and efi.get("secureBoot", True) is not False
+    r.efi_persistent = isinstance(efi, dict) and efi.get("persistent") is True
     r.inputs = [{"type": i.get("type", ""), "bus": i.get("bus", "")} for i in dev.get("inputs") or []]
 
 
@@ -943,6 +950,7 @@ def _pdb(p: dict) -> dict:
             "desired_healthy": _int_or(status.get("desiredHealthy"), None)}
 
 
+OVMF_DIR = "/usr/share/OVMF"  # 0.15.0: the firmware directory of the virt-launcher image
 LAUNCHER_POD_RE = re.compile(r"^virt-launcher-(.+)-[a-z0-9]{5}$")
 MAX_EVENTS_PER_TARGET = 20
 
@@ -1077,6 +1085,9 @@ def _attach_runtime_objects(vms, vmis, snap: Snapshot) -> None:
             pod = pod or (candidates[0] if len(candidates) == 1 else None)
             if pod is not None:
                 spec = pod.get("spec") or {}
+                r.launcher_pod_image = str(spec.get("image") or "")
+                r.launcher_ovmf_mount = any(str(m).rstrip("/") == OVMF_DIR or str(m).startswith(OVMF_DIR + "/")
+                                            for m in spec.get("mountPaths") or [])
                 r.launcher_node_selector = _carried_selector(pod, templates.get(r.key) or {})
                 r.launcher_affinity = [
                     [{"key": e.get("key", ""), "operator": e.get("operator", ""), "values": list(e.get("values") or [])}

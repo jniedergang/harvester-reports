@@ -47,9 +47,10 @@ def all_rules() -> List[Rule]:
     from harvester_reports.rules.longhorn_rules import LONGHORN_RULES
     from harvester_reports.rules.upgrade_rules import UPGRADE_RULES
     from harvester_reports.rules.node_vm_rules import NODE_VM_RULES
+    from harvester_reports.rules.uefi_rules import UEFI_RULES
     return (VM_RULES + FLEET_RULES + AVAILABILITY_RULES + WINDOWS_RULES + STORAGE_RULES + CLUSTER_RULES
             + METRIC_RULES + HOST_RULES + HOST_CLUSTER_RULES + EVENTS_RULES + LONGHORN_RULES + UPGRADE_RULES
-            + NODE_VM_RULES)
+            + NODE_VM_RULES + UEFI_RULES)
 
 
 def run_rules(vms, cluster, config, rules: Optional[List[Rule]] = None) -> Tuple[List[Finding], Dict[str, Dict[str, int]]]:

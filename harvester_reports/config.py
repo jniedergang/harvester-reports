@@ -28,6 +28,10 @@ DEFAULTS = {
     # silently falls back to UTC (WIN-CLOCK-UTC); matched by registry/repository prefix against
     # the VMI status launcherContainerImageVersion. Measured on Harvester 1.9.1 (KubeVirt 1.8.4).
     "launcher_images_without_tzdata": ["registry.suse.com/suse/sles/16.0/virt-launcher:"],
+    # 0.15.0: virt-launcher images whose UEFI firmware (OVMF, without Secure Boot) is the 2 MiB build: a VM started
+    # on one cannot live-migrate to the 4 MiB firmware of a Harvester 1.9 launcher (VM-UEFI-FLASH-SIZE), and its
+    # persistent NVRAM stops the 4 MiB firmware (VM-EFI-PERSISTENT-NVRAM). Default: the Harvester 1.8.x image.
+    "launcher_images_uefi_2mb": ["registry.suse.com/suse/sles/15.7/virt-launcher:1.7."],
     "backup_max_age_days": 7,
     "migration_failure_max_age_days": 7,
     "snapshot_max_age_days": 30,

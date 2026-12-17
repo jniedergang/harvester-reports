@@ -197,8 +197,9 @@ than `get`/`list`.
 
 Least privilege note on pods: the tool lists pods with the label selector
 `kubevirt.io=virt-launcher` and keeps, in memory and in the report, only the scheduling fields of
-the running launcher pod of each VM (name, node, `nodeSelector`, required node affinity, phase),
-never containers, environment variables or volumes. Since 0.13.0 it also lists the other pods
+the running launcher pod of each VM (name, node, `nodeSelector`, required node affinity, phase;
+since 0.15.0 also the image and the volume mount paths of its compute container), never
+environment variables or volumes. Since 0.13.0 it also lists the other pods
 (`kubevirt.io!=virt-launcher`) and keeps those of the system namespaces only (`harvester-system`,
 `longhorn-system`, `kube-system`, `cattle-*`, `fleet-*`), reduced to their node, phase, Ready
 condition, container restarts and last termination, owner, creation time, uid and three labels.
@@ -660,6 +661,20 @@ capture time of the data.
   or a `shutdownVMOnMigrationFailure` that differs from its annotation, is a warning: the change has
   no effect on this upgrade. The fix is to write the pause map annotation on the Upgrade object, for
   the nodes that have not reached their pre-drain yet.
+- `VM-UEFI-FLASH-SIZE` (0.15.0, a VM rule listed in the Upgrade tab): a running VM with UEFI firmware
+  without Secure Boot on a virt-launcher image listed in `launcher_images_uefi_2mb` (default: the
+  Harvester 1.8.x image `registry.suse.com/suse/sles/15.7/virt-launcher:1.7.`, matched by prefix against
+  the VMI `launcherContainerImageVersion`, else the compute image of the running launcher pod) runs the
+  2 MiB OVMF build, and cannot live-migrate to the 4 MiB firmware of a Harvester 1.9 launcher (QEMU
+  "Size mismatch: system.flash0", harvester/harvester#12313): a warning, critical while an upgrade to
+  1.9 is in progress. A launcher pod that mounts a volume on `/usr/share/OVMF` (the injected-firmware
+  workaround) is an info finding, since the mount exists only in that pod. The fix is a stop and start
+  from Harvester (not a guest reboot) before the drain.
+- `VM-EFI-PERSISTENT-NVRAM` (0.15.0): a VM with `efi.persistent: true` running on one of those
+  launchers keeps EFI variables written for the 2 MiB firmware; libvirt keeps the existing file, so
+  after a stop and start on a 1.9 launcher the firmware does not boot while the VM shows Running.
+  With the VM stopped, delete its NVRAM file from the state volume, then start it. Not evaluable for a
+  VM that is not running.
 
 ## Optional inputs
 
@@ -705,7 +720,8 @@ capture time of the data.
   `LONGHORN-IM-RESTARTS` (`longhorn_im_restart_recent_days`, 7), the age under which a system pod
   that never restarted is left out of `SYSTEM-PODS-UNHEALTHY` (`system_pods_min_age_minutes`, 5), the time
   after which a Pending hotplug pod is failing, or one whose owner stopped is orphaned
-  (`longhorn_hotplug_pending_minutes`, 10) and the
+  (`longhorn_hotplug_pending_minutes`, 10), the virt-launcher images with the 2 MiB UEFI firmware
+  (`launcher_images_uefi_2mb`) and the
   upgrade readiness thresholds); see
   `examples/config.yaml` and the `DEFAULTS` dictionary in `harvester_reports/config.py` for every
   key.
@@ -1010,11 +1026,13 @@ needs a guest or VM restart.
 | `UPGRADE-MIGRATION-FAILURE-POLICY` | Upgrade policy for VMs that cannot be migrated | info | [link](https://docs.harvesterhci.io/v1.8/upgrade/index) |
 | `UPGRADE-PAUSE-NOT-APPLIED` | Upgrade setting changed after the upgrade started | warning | [link](https://docs.harvesterhci.io/v1.9/upgrade/index) |
 | `UPGRADE-STALLED` | Harvester upgrade stalled | critical | [link](https://docs.harvesterhci.io/v1.8/upgrade/index) |
+| `VM-EFI-PERSISTENT-NVRAM` | UEFI VM with persistent EFI variables from the 2 MiB firmware | warning | [link](https://github.com/harvester/harvester/issues/12313) |
 | `VM-MIGRATION-TARGETS` | Running VM with fewer than two migration targets | critical | [link](https://kubevirt.io/user-guide/compute/node_assignment/) |
 | `VM-NOT-MIGRATABLE` | Running VM that cannot live migrate | critical | [link](https://kubevirt.io/user-guide/compute/live_migration/) |
 | `VM-OVERCOMMIT-STALE` | VM requests computed from an older overcommit-config | info | [link](https://docs.harvesterhci.io/v1.8/advanced/index#overcommit-config) |
 | `VM-QEMU-OOM` | VM killed by the out-of-memory killer | warning | [link](https://github.com/harvester/harvester/issues/2419) |
 | `VM-RESTART-REQUIRED` | VM spec changes waiting for a restart | info | [link](https://kubevirt.io/user-guide/user_workloads/vm_rollout_strategies/) |
+| `VM-UEFI-FLASH-SIZE` | UEFI VM that cannot live-migrate to a Harvester 1.9 launcher | warning | [link](https://github.com/harvester/harvester/issues/12313) |
 | `VMI-OUTDATED-LAUNCHER` | VM still running an outdated virt-launcher image | warning | [link](https://kubevirt.io/user-guide/cluster_admin/updating_and_deletion/) |
 | `VMI-PAUSED-OR-ERROR` | VM paused on I/O error or in an error state | critical | [link](https://kubevirt.io/user-guide/user_workloads/lifecycle/) |
 | `VMI-STATE-DESYNC` | VM instance out of sync with KubeVirt | warning | [link](https://github.com/kubevirt/kubevirt/issues/16891) |
