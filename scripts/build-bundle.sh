@@ -26,6 +26,7 @@ files = [
     ("examples/config.yaml", os.path.join(root, "examples", "config.yaml")),
     ("examples/drivers.csv", os.path.join(root, "examples", "drivers.csv")),
     ("examples/guest-nics.csv", os.path.join(root, "examples", "guest-nics.csv")),
+    ("examples/guest-software.csv", os.path.join(root, "examples", "guest-software.csv")),
     ("scripts/collect-guest-drivers.ps1", os.path.join(root, "scripts", "collect-guest-drivers.ps1")),
 ]
 data = {name: open(path, "rb").read() for name, path in files}

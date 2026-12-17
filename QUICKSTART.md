@@ -205,6 +205,10 @@ Network adapter settings (receive buffers, RSS, for rule `WIN-NIC-RX-BUFFERS`): 
 `-NicOutFile <vm>-nics.csv` to the same command, concatenate those files the same way, and add
 `--guest-nics-csv all-nics.csv` to the audit. Nothing else reads them.
 
+Software left after a migration from VMware (VMware Tools, cloudbase-init, non-present VMware
+devices, for the `GUEST-*` rules): add `-SoftwareOutFile <vm>-software.csv`, concatenate those files
+the same way, and add `--guest-software-csv all-software.csv` to the audit.
+
 ### 4d. Offline, from a support bundle (no cluster access, no driver data)
 
 ```bash

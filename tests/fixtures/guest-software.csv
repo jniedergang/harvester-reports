@@ -1,0 +1,11 @@
+namespace,vm,kind,name,version,state,detail
+demo,win-dc01,,,,,
+demo,win-dc01,program,VMware Tools,12.1.5.20735119,,
+demo,win-dc01,service,VMTools,,Running,Automatic
+demo,win-dc01,ghost_device,vmxnet3 Ethernet Adapter,,Net,PCI\VEN_15AD&DEV_07B0&SUBSYS_07B015AD&REV_01\FF565000A8E2E3FE00
+demo,win-dc01,ghost_device,VMware PVSCSI Controller,,SCSIAdapter,PCI\VEN_15AD&DEV_07C0&SUBSYS_07C015AD&REV_02\FF565000A8E2E3FE01
+demo,win-sql,,,,,
+demo,win-sql,program,Cloudbase-Init 1.1.6,1.1.6.0,,
+demo,win-sql,service,cloudbase-init,,Stopped,Automatic
+demo,win-sql,config,metadata_services,,set,cloudbaseinit.metadata.services.vmwareguestinfoservice.VMwareGuestInfoService
+demo,win-legacy,,,,,

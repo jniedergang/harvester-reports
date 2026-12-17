@@ -203,6 +203,10 @@ class VMRecord:
     efi_persistent: bool = False
     launcher_pod_image: str = ""
     launcher_ovmf_mount: Optional[bool] = None
+    # 0.15.0: software left in the guest after a migration from VMware (guest_software.py), None when not
+    # collected; guest_software_reason says why. An empty list: collected, nothing found.
+    guest_software: Optional[List[dict]] = None
+    guest_software_reason: str = ""
 
     @property
     def key(self) -> Tuple[str, str]:

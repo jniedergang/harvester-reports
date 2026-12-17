@@ -17,6 +17,7 @@ EXPECTED = [
     "examples/config.yaml",
     "examples/drivers.csv",
     "examples/guest-nics.csv",
+    "examples/guest-software.csv",
     "scripts/collect-guest-drivers.ps1",
     "SHA256SUMS",
 ]

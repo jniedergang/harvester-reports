@@ -1356,7 +1356,22 @@ def _vm_data(ci, vm, findings=()):
         "why": vm.drivers_reason,
         # 0.9.0: Warning events (None: the events of its namespace were not read)
         "ev": None if vm.warning_events is None else [_event_row(x) for x in vm.warning_events],
+        # 0.15.0: guest software (None: not collected, gsw says why)
+        "gs": None if vm.guest_software is None else [_software_row(x) for x in vm.guest_software],
+        "gsw": vm.guest_software_reason,
     }
+
+
+def _software_row(x):
+    """[label, text] of a guest software entry for the side panel."""
+    kind, name, version, state, detail = (str(x.get(k) or "") for k in ("kind", "name", "version", "state", "detail"))
+    if kind == "service":
+        return ["service", "%s: %s" % (name, ", ".join(t for t in (state, detail) if t)) if state or detail else name]
+    if kind == "config":
+        return ["cloudbase-init.conf", "%s = %s" % (name, detail) if state == "set" else "%s: %s" % (name, state)]
+    if kind == "ghost_device":
+        return ["non-present device", ", ".join(t for t in ("%s (%s)" % (name, state) if state else name, detail) if t)]
+    return [kind, " ".join(t for t in (name, version) if t)]
 
 
 def _event_row(x):

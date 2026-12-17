@@ -390,6 +390,9 @@ panel.appendChild(el('h3',{text:'Guest drivers'}));
 if(v.d.length){var tb=el('tbody');v.d.forEach(function(x){tb.appendChild(el('tr',{},x.map(function(c){return el('td',{text:c});})));});
 panel.appendChild(el('table',{},[el('thead',{},[el('tr',{},['driver','version','date','source','signature'].map(function(h){return el('th',{text:h});}))]),tb]));}
 else panel.appendChild(el('p',{cls:'note',text:'No driver data: '+(v.why||'unknown')+'.'}));
+panel.appendChild(el('h3',{text:'Guest software'}));
+if(v.gs&&v.gs.length){var su=el('ul');v.gs.forEach(function(x){su.appendChild(el('li',{},[el('b',{text:x[0]}),' '+x[1]]));});panel.appendChild(su);}
+else panel.appendChild(el('p',{cls:'note',text:v.gs?'Nothing found (VMware Tools, cloudbase-init, non-present VMware devices).':'No guest software data: '+(v.gsw||'unknown')+'.'}));
 panel.classList.remove('hide');back.classList.remove('hide');close.focus();}
 function findingsList(cells){var found=cells.map(function(c){var tb=c.closest('tbody.rule'),row=c.parentNode;
 return {tb:tb,sev:row.getAttribute('data-fsev')||tb.getAttribute('data-sev'),detail:row.cells[row.cells.length-1].textContent};});

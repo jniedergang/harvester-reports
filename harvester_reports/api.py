@@ -297,10 +297,22 @@ def _load_guest_nics(path, cluster_name=None):
         raise ConfigError(str(exc))
 
 
+def _load_guest_software(path, cluster_name=None):
+    import csv
+    from harvester_reports.guest_software import load_guest_software_csv
+    try:
+        return load_guest_software_csv(path, cluster_name=cluster_name)
+    except (OSError, UnicodeDecodeError, csv.Error) as exc:
+        raise ConfigError("cannot read guest software CSV %s: %s" % (path, read_error_reason(exc)))
+    except ValueError as exc:  # missing columns: the message names the columns, not the content
+        raise ConfigError(str(exc))
+
+
 def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=None, guest=True,
           drivers_csv=None, prometheus_url=None, prometheus_token=None, window="24h",
           progress: Progress = None, timeout: float = 60, collect_guest_drivers: bool = False,
-          guest_nics_csv=None, known_issues=None, vm_annotations=None, vm_labels=None) -> AuditResult:
+          guest_nics_csv=None, known_issues=None, vm_annotations=None, vm_labels=None,
+          guest_software_csv=None) -> AuditResult:
     """Audit one cluster, live (kubeconfig path, read-only kubectl) or from a support bundle, or
     both: with a kubeconfig and a bundle, the current state comes from the API (and Prometheus) and
     the host files (supportconfig, OEM files, kernel log) from the bundle.
@@ -312,7 +324,10 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
     is reported (error code known_issues_invalid) and skipped.
     vm_annotations, vm_labels (0.14.0): VM annotation and label keys (at most three in total) whose values
     are kept on each VM record (metadata_values) and shown as columns; every other annotation and label
-    stays out of the result. ConfigError for an invalid key."""
+    stays out of the result. ConfigError for an invalid key.
+    guest_software_csv (0.15.0): the software left in the guests after a migration from VMware (VMware
+    Tools, cloudbase-init, non-present VMware devices), written by scripts/collect-guest-drivers.ps1
+    -SoftwareOutFile (live or bundle)."""
     from harvester_reports.drivers import apply_drivers
     from harvester_reports.guest_network import apply_guest_nics
     from harvester_reports.metrics import collect_host_metrics, collect_metrics
@@ -359,6 +374,8 @@ def audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=
         # never filters out every row of an explicitly-named drivers.csv by accident.
         apply_drivers(vms, _load_drivers(drivers_csv, cluster_name))
     apply_guest_nics(vms, _load_guest_nics(guest_nics_csv, cluster_name) if guest_nics_csv else None)
+    from harvester_reports.guest_software import apply_guest_software
+    apply_guest_software(vms, _load_guest_software(guest_software_csv, cluster_name) if guest_software_csv else None)
     if snap.host_files and facts.hosts and not any(
             (h.sources.get("bundle") or {}).get("status") in ("ok", "partial") and (h.sources.get("api") or {}).get(
                 "status") == "ok" for h in facts.hosts) and facts.nodes:
