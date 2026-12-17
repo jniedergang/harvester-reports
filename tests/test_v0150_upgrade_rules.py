@@ -288,6 +288,7 @@ from harvester_reports.snapshot import slim_launcher_pod  # noqa: E402
 UEFI = {r.id: r for r in UEFI_RULES}
 L18 = "registry.suse.com/suse/sles/15.7/virt-launcher:1.7.4-150700.3.24.2"
 L19 = "registry.suse.com/suse/sles/16.0/virt-launcher:1.8.4-11.23"
+L17 = "registry.suse.com/suse/sles/15.7/virt-launcher:1.6.6-150700.15.7.1"  # Harvester 1.7.x, same 2 MiB OVMF
 
 
 def uvm(name="vm1", **kw):
@@ -306,6 +307,7 @@ def nvram(vm):
 
 def test_default_config_lists_the_1_8_launcher():
     assert any(L18.startswith(p) for p in DEFAULTS["launcher_images_uefi_2mb"])
+    assert any(L17.startswith(p) for p in DEFAULTS["launcher_images_uefi_2mb"])
     assert not any(L19.startswith(p) for p in DEFAULTS["launcher_images_uefi_2mb"])
 
 
@@ -334,6 +336,18 @@ def test_unknown_launcher_image_is_na_and_the_pod_image_is_a_fallback():
 def test_injected_firmware_mount_is_an_info_finding():
     findings, c = flash([uvm(launcher_image=L19, launcher_ovmf_mount=True)])
     assert c["finding"] == 1 and findings[0].severity == "info" and "/usr/share/OVMF" in findings[0].detail
+
+
+def test_old_launcher_with_the_mount_keeps_its_upgrade_severity():
+    up = facts(HarvesterUpgrade=[upgrade(version="v1.9.1")])
+    (f,), _ = flash([uvm(launcher_ovmf_mount=True)], up)
+    assert f.severity == "critical" and "2 MiB" in f.detail and "/usr/share/OVMF" in f.detail
+
+
+def test_fix_texts_wait_for_the_1_9_kubevirt():
+    # a stop and start on a 1.8 cluster gives the same 2 MiB launcher again (harvester#12313)
+    for rid in UEFI:
+        assert "KubeVirt" in UEFI[rid].fix and "12313" in UEFI[rid].fix, rid
 
 
 def test_persistent_nvram_on_a_1_8_launcher_is_a_warning():

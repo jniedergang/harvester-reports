@@ -39,16 +39,17 @@ def _flash_size(vms, cluster, cfg):
     def check(vm):
         if not vm.running or vm.firmware != "efi" or vm.secure_boot:
             return ("pass", "")
-        if vm.launcher_ovmf_mount:
-            return ("finding", "the virt-launcher pod mounts a volume on /usr/share/OVMF (injected firmware): the "
-                    "mount exists only in this pod, so the next migration target gets the image's own firmware "
-                    "and the migration fails again", "info")
-        if not _launcher(vm):
-            return ("na", "virt-launcher image unknown")
+        mount = ("the virt-launcher pod mounts a volume on /usr/share/OVMF (injected firmware): the mount exists only "
+                 "in this pod, so the next migration target gets the image's own firmware and the migration fails "
+                 "again")
         if _old_firmware(vm, cfg):
             return ("finding", "UEFI without Secure Boot on %s (2 MiB firmware): a live migration to a Harvester 1.9 "
-                    "launcher (4 MiB firmware) fails with a flash size mismatch, so the node drain waits"
-                    % _launcher(vm), severity)
+                    "launcher (4 MiB firmware) fails with a flash size mismatch, so the node drain waits%s"
+                    % (_launcher(vm), "; " + mount if vm.launcher_ovmf_mount else ""), severity)
+        if vm.launcher_ovmf_mount:
+            return ("finding", mount, "info")
+        if not _launcher(vm):
+            return ("na", "virt-launcher image unknown")
         return ("pass", "")
     return evaluate("VM-UEFI-FLASH-SIZE", "warning", vms, check)
 
@@ -70,17 +71,20 @@ def _persistent_nvram(vm, cfg):
 UEFI_RULES = [
     Rule("VM-UEFI-FLASH-SIZE", "UEFI VM that cannot live-migrate to a Harvester 1.9 launcher", "warning", "UEFI VMs",
          "A running VM with UEFI firmware without Secure Boot, on a virt-launcher image listed in "
-         "launcher_images_uefi_2mb (default: the Harvester 1.8.x image), runs the 2 MiB OVMF build. The Harvester 1.9 "
+         "launcher_images_uefi_2mb (default: the SLE 15 SP7 images of Harvester 1.7.x and 1.8.x), runs the 2 MiB OVMF build. The Harvester 1.9 "
          "launcher has the 4 MiB build, and QEMU refuses the migrated state (\"Size mismatch: system.flash0\"): the "
          "migration fails within a second and KubeVirt retries it forever, so the drain of its node, and the "
          "upgrade, wait. Critical while an upgrade to 1.9 is in progress. A launcher pod that mounts a volume on "
          "/usr/share/OVMF (the firmware injected by a migration webhook) is an info finding: the mount exists only "
          "in that pod. A Secure Boot VM has the same firmware size in both images and passes; a VM not running "
          "starts on the new firmware and passes; an unknown launcher image is not evaluable.",
-         "Before the upgrade, or before draining a node that runs one, stop and start the VM from Harvester (a "
-         "restart from inside the guest keeps the same firmware): the new launcher pod gets the 4 MiB firmware. "
-         "Check VM-EFI-PERSISTENT-NVRAM first for a VM with persistent EFI variables. Follow harvester#12313 for a "
-         "product fix.",
+         "Before the upgrade a restart does not help: a stop and start on a 1.8 cluster gets the same 2 MiB "
+         "launcher again. Plan a restart window for these VMs, or wait for the product fix (harvester#12313). The "
+         "workaround documented in harvester#12313: once the upgrade has deployed the 1.9 KubeVirt (after "
+         "SystemServicesUpgraded), stop and start the VM from Harvester, a real power cycle (a reboot from inside "
+         "the guest keeps the same QEMU process and firmware); the new pod gets the 1.9 launcher on any node and "
+         "the pre-drain of its node continues. Check VM-EFI-PERSISTENT-NVRAM first for a VM with persistent EFI "
+         "variables.",
          False, [HV_UEFI_12313, HV_UPGRADE_19, KV_EFI], check_fleet=_flash_size, upgrade_blocker=True),
     Rule("VM-EFI-PERSISTENT-NVRAM", "UEFI VM with persistent EFI variables from the 2 MiB firmware", "warning",
          "UEFI VMs",
@@ -89,9 +93,12 @@ UEFI_RULES = [
          "for the 2 MiB firmware, and libvirt keeps an existing file as it is. After a stop and start on a "
          "Harvester 1.9 launcher the 4 MiB firmware stops on it: no console output, no boot, while the VM and its "
          "VMI show Running and Ready. Secure Boot VMs are out of scope (same firmware size). Not evaluable when the "
-         "VM is not running or its launcher image is unknown.",
-         "With the VM stopped, delete its NVRAM file from the state volume (libvirt copies the new template at the "
-         "next start; the same step recovers a VM that is already stuck), then start it. The guest boot entries "
+         "VM is not running or its launcher image is unknown. A VM already stuck runs on a 1.9 launcher and "
+         "passes here: the fix below recovers it too.",
+         "Only once the upgrade has deployed the 1.9 KubeVirt (harvester#12313): before, the 1.8 launcher would "
+         "write a 2 MiB NVRAM again. Then, for the stop and start of VM-UEFI-FLASH-SIZE: with the VM stopped, "
+         "delete its NVRAM file from the state volume (libvirt copies the new template at the next start; the "
+         "same step recovers a VM that is already stuck), then start it. The guest boot entries "
          "and custom Secure Boot keys are reset: Windows and Linux fall back to their default boot loader and "
          "recreate their entry.",
          False, [HV_UEFI_12313, KV_EFI], check=_persistent_nvram),

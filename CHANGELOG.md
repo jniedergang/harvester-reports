@@ -33,12 +33,14 @@ older role the audit still works; the suspended pre-drain Job check is then skip
   otherwise. Engines keep `spec.image` and `status.currentImage`, volumes `spec.image` and `status.currentImage`.
 - New rule `VM-UEFI-FLASH-SIZE` (warning, critical while an upgrade to 1.9 is in progress, Upgrade tab): a running
   UEFI VM without Secure Boot on a virt-launcher image of `launcher_images_uefi_2mb` (new config key, default the
-  Harvester 1.8.x image) runs the 2 MiB OVMF build and cannot live-migrate to the 4 MiB firmware of a 1.9 launcher
-  (harvester/harvester#12313). A launcher pod that mounts a volume on `/usr/share/OVMF` (injected firmware) is an
-  info finding.
+  SLE 15 SP7 images of Harvester 1.7.x and 1.8.x) runs the 2 MiB OVMF build and cannot live-migrate to the 4 MiB
+  firmware of a 1.9 launcher (harvester/harvester#12313). A launcher pod that mounts a volume on `/usr/share/OVMF`
+  (injected firmware) is noted in that finding, or is an info finding on a newer launcher.
 - New rule `VM-EFI-PERSISTENT-NVRAM` (warning): a VM with `efi.persistent: true` on one of those launchers keeps an
   NVRAM written for the 2 MiB firmware; after a stop and start on 1.9 the firmware does not boot while the VM
-  shows Running. Fix: with the VM stopped, delete the NVRAM file of its state volume.
+  shows Running. Fix, once the upgrade has deployed the 1.9 KubeVirt: with the VM stopped, delete the NVRAM file
+  of its state volume. Both fix texts follow harvester/harvester#12313: a stop and start before that gets the
+  same 2 MiB launcher again.
 - The virt-launcher pod keeps the image and the volume mount paths of its compute container. `report.json` VM
   records gain `efi_persistent`, `launcher_pod_image` and `launcher_ovmf_mount` (additive).
 - `MIGRATION-FAILURE-HISTORY`: failed migration objects older than `migration_failure_max_age_days` that are still

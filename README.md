@@ -665,18 +665,25 @@ capture time of the data.
   the nodes that have not reached their pre-drain yet.
 - `VM-UEFI-FLASH-SIZE` (0.15.0, a VM rule listed in the Upgrade tab): a running VM with UEFI firmware
   without Secure Boot on a virt-launcher image listed in `launcher_images_uefi_2mb` (default: the
-  Harvester 1.8.x image `registry.suse.com/suse/sles/15.7/virt-launcher:1.7.`, matched by prefix against
-  the VMI `launcherContainerImageVersion`, else the compute image of the running launcher pod) runs the
-  2 MiB OVMF build, and cannot live-migrate to the 4 MiB firmware of a Harvester 1.9 launcher (QEMU
-  "Size mismatch: system.flash0", harvester/harvester#12313): a warning, critical while an upgrade to
-  1.9 is in progress. A launcher pod that mounts a volume on `/usr/share/OVMF` (the injected-firmware
-  workaround) is an info finding, since the mount exists only in that pod. The fix is a stop and start
-  from Harvester (not a guest reboot) before the drain.
-- `VM-EFI-PERSISTENT-NVRAM` (0.15.0): a VM with `efi.persistent: true` running on one of those
-  launchers keeps EFI variables written for the 2 MiB firmware; libvirt keeps the existing file, so
-  after a stop and start on a 1.9 launcher the firmware does not boot while the VM shows Running.
-  With the VM stopped, delete its NVRAM file from the state volume, then start it. Not evaluable for a
-  VM that is not running.
+  SLE 15 SP7 images of Harvester 1.7.x and 1.8.x, `registry.suse.com/suse/sles/15.7/virt-launcher:`,
+  matched by prefix against the VMI `launcherContainerImageVersion`, else the compute image of the
+  running launcher pod) runs the 2 MiB OVMF build, and cannot live-migrate to the 4 MiB firmware of a
+  Harvester 1.9 launcher (QEMU "Size mismatch: system.flash0", harvester/harvester#12313): a warning,
+  critical while an upgrade to 1.9 is in progress. A launcher pod that mounts a volume on
+  `/usr/share/OVMF` (the injected-firmware workaround) is noted, or is an info finding on a newer
+  launcher, since the mount exists only in that pod. Before the upgrade a restart does not help: a stop
+  and start on 1.8 gets the same 2 MiB launcher again, so plan a restart window or wait for the product
+  fix. The workaround documented in harvester#12313: once the upgrade has deployed the 1.9 KubeVirt
+  (after SystemServicesUpgraded), stop and start the VM from Harvester (a real power cycle, not a guest
+  reboot); the new pod gets the 1.9 launcher and the pre-drain continues.
+
+Not flagged `upgrade_blocker`, so not a row of the Upgrade tab, but tied to the same upgrade:
+`VM-EFI-PERSISTENT-NVRAM` (0.15.0) reports a VM with `efi.persistent: true` running on one of those
+launchers: it keeps EFI variables written for the 2 MiB firmware, libvirt keeps the existing file, and
+after a stop and start on a 1.9 launcher the firmware does not boot while the VM shows Running. Once
+the upgrade has deployed the 1.9 KubeVirt (before, the 1.8 launcher writes a 2 MiB NVRAM again), stop
+the VM, delete its NVRAM file from the state volume, then start it. Not evaluable for a VM that is not
+running; a VM already stuck runs on a 1.9 launcher and passes.
 
 ## Optional inputs
 
