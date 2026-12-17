@@ -7,6 +7,17 @@ follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI o
 (removed or renamed CSV columns or JSON keys); MINOR for new rules, options, CSV columns appended at
 the end and new JSON keys; PATCH for fixes.
 
+## [0.15.0] - unreleased
+
+### Guest software left after a migration from VMware
+
+- Guest collector: `scripts/collect-guest-drivers.ps1 -SoftwareOutFile FILE` also writes, read-only, the
+  VMware Tools and cloudbase-init programs (Uninstall registry keys, 64 and 32 bit), the `VMTools` and
+  `cloudbase-init` services, the `metadata_services` line of `cloudbase-init.conf` and the non-present PnP
+  devices of PCI vendor `15AD` (columns `namespace,vm,kind,name,version,state,detail`, one row with an empty
+  `kind` first, `-NoHeader` applies). Without the parameter nothing of it is read. See
+  `examples/guest-software.csv` (also in the release zip).
+
 ## [0.14.0] - 2026-12-17
 
 **Upgrading: re-apply the read-only role** (`kubectl apply -f examples/rbac-readonly.yaml`, or

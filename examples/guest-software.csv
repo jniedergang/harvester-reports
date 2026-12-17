@@ -1,0 +1,14 @@
+namespace,vm,kind,name,version,state,detail
+demo,app01,,,,,
+demo,app01,program,VMware Tools,12.1.5.20735119,,
+demo,app01,service,VMTools,,Running,Automatic
+demo,app01,ghost_device,vmxnet3 Ethernet Adapter,,Net,PCI\VEN_15AD&DEV_07B0&SUBSYS_07B015AD&REV_01\FF565000A8E2E3FE00
+demo,app01,ghost_device,VMware PVSCSI Controller,,SCSIAdapter,PCI\VEN_15AD&DEV_07C0&SUBSYS_07C015AD&REV_02\FF565000A8E2E3FE01
+demo,app02,,,,,
+demo,app02,program,Cloudbase-Init 1.1.6,1.1.6.0,,
+demo,app02,service,cloudbase-init,,Stopped,Automatic
+demo,app02,config,metadata_services,,set,cloudbaseinit.metadata.services.vmwareguestinfoservice.VMwareGuestInfoService
+demo,app03,,,,,
+demo,app03,program,Cloudbase-Init 1.1.6,1.1.6.0,,
+demo,app03,service,cloudbase-init,,Stopped,Automatic
+demo,app03,config,metadata_services,,set,"cloudbaseinit.metadata.services.nocloudservice.NoCloudConfigDriveService,cloudbaseinit.metadata.services.configdrive.ConfigDriveService"

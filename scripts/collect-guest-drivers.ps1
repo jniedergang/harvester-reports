@@ -45,6 +45,23 @@
     an empty keyword, so an adapter whose properties cannot be read is still listed; the drivers
     CSV is always written first.
 
+    With -SoftwareOutFile it also writes what a migration from VMware may have left in the guest to
+    a third CSV, for harvester-reports --guest-software-csv:
+
+        namespace,vm,kind,name,version,state,detail
+
+    One row with an empty kind first (the VM was collected, even when nothing is found), then:
+        program        VMware Tools and Cloudbase-Init entries of the Uninstall registry keys (64 and
+                       32 bit, HKLM\SOFTWARE and HKLM\SOFTWARE\WOW6432Node): name = DisplayName,
+                       version = DisplayVersion
+        service        the VMTools and cloudbase-init services: state = status, detail = start type
+        config         when cloudbase-init is present, the metadata_services line of
+                       conf\cloudbase-init.conf: state = set (detail = the value), not set or no file
+        ghost_device   non-present PnP devices of PCI vendor 15AD (VMware): name = friendly name,
+                       state = device class, detail = instance id
+    Everything is read with Get-ItemProperty, Get-Service, Get-Content and Get-PnpDevice; nothing is
+    removed or changed.
+
     It changes nothing on the guest and needs no cluster permission. Use it when the live
     collection through the guest agent (--collect-guest-drivers, which needs pods/exec) is not
     possible, or to audit from a support bundle.
@@ -63,6 +80,10 @@
     4. Optional, network adapter settings (receive buffers, RSS): add
        -NicOutFile \\server\share\nics\app01.csv in step 1, concatenate those files the same
        way into guest-nics.csv, and add --guest-nics-csv guest-nics.csv in step 3.
+    5. Optional, software left after a migration from VMware (VMware Tools, cloudbase-init,
+       non-present VMware devices): add -SoftwareOutFile \\server\share\software\app01.csv in
+       step 1, concatenate those files into guest-software.csv, and add
+       --guest-software-csv guest-software.csv in step 3.
 
 .PARAMETER Namespace
     Kubernetes namespace of the VM (default: default).
@@ -81,8 +102,12 @@
     Also write the network adapter settings to this file (UTF-8 without BOM, same rules as
     -OutFile). Without it the adapters are not read at all.
 
+.PARAMETER SoftwareOutFile
+    Also write the guest software rows to this file (UTF-8 without BOM, same rules as -OutFile).
+    Without it the registry, services and devices are not read at all.
+
 .PARAMETER NoHeader
-    Omit the header line (of both files), to append the rows to another file.
+    Omit the header line (of every file), to append the rows to another file.
 #>
 [CmdletBinding()]
 param(
@@ -90,6 +115,7 @@ param(
     [string]$VmName = $env:COMPUTERNAME.ToLower(),
     [string]$OutFile,
     [string]$NicOutFile,
+    [string]$SoftwareOutFile,
     [switch]$NoHeader
 )
 
@@ -178,6 +204,98 @@ function Get-NicRows([string]$Namespace, [string]$VmName, [bool]$NoHeader) {
                 [string](Get-Prop $p 'NumericParameterMaxValue'))
             $out.Add((($fields | ForEach-Object { ConvertTo-CsvField $_ }) -join ','))
         }
+    }
+    return $out.ToArray()
+}
+
+$SoftwareHeader = 'namespace,vm,kind,name,version,state,detail'
+$UninstallKeys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+$SoftwareServices = @('VMTools', 'cloudbase-init')
+
+function Format-CsvRow([string[]]$Fields) {
+    return (($Fields | ForEach-Object { ConvertTo-CsvField $_ }) -join ',')
+}
+
+function Get-MetadataServices([string[]]$Lines) {
+    # The metadata_services value of cloudbase-init.conf, with its indented continuation lines;
+    # $null when the option is not set. A commented line (# or ;) does not count.
+    for ($i = 0; $i -lt $Lines.Count; $i++) {
+        if ($Lines[$i] -match '^\s*metadata_services\s*=\s*(.*)$') {
+            $value = $Matches[1].Trim()
+            for ($j = $i + 1; $j -lt $Lines.Count -and $Lines[$j] -match '^\s+\S'; $j++) {
+                $value += $Lines[$j].Trim()
+            }
+            return $value
+        }
+    }
+    return $null
+}
+
+function Get-SoftwareRows([string]$Namespace, [string]$VmName, [bool]$NoHeader) {
+    $out = New-Object System.Collections.Generic.List[string]
+    if (-not $NoHeader) { $out.Add($SoftwareHeader) }
+    $prefix = @($Namespace, $VmName)
+    # first: the VM was collected, even when nothing below is found
+    $out.Add((Format-CsvRow ($prefix + @('', '', '', '', ''))))
+    $cloudbase = $false
+    $cloudbaseDirs = @()
+    try {
+        $entries = @(Get-ItemProperty -Path $UninstallKeys -ErrorAction SilentlyContinue)
+    } catch {
+        Write-Warning ('cannot read the Uninstall registry keys: ' + $_)
+        $entries = @()
+    }
+    $seen = @{}
+    foreach ($entry in $entries) {
+        $name = [string](Get-Prop $entry 'DisplayName')
+        if ($name -notmatch '^VMware Tools|Cloudbase-Init') { continue }
+        if ($name -match 'Cloudbase-Init') {
+            $cloudbase = $true
+            $location = [string](Get-Prop $entry 'InstallLocation')
+            if ($location) { $cloudbaseDirs += $location }
+        }
+        # the same program can be listed in both registry views
+        $line = Format-CsvRow ($prefix + @('program', $name, [string](Get-Prop $entry 'DisplayVersion'), '', ''))
+        if (-not $seen.ContainsKey($line)) {
+            $seen[$line] = $true
+            $out.Add($line)
+        }
+    }
+    foreach ($serviceName in $SoftwareServices) {
+        $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+        if (-not $service) { continue }
+        if ($serviceName -eq 'cloudbase-init') { $cloudbase = $true }
+        $out.Add((Format-CsvRow ($prefix + @('service', $serviceName, '', [string](Get-Prop $service 'Status'),
+            [string](Get-Prop $service 'StartType')))))
+    }
+    if ($cloudbase) {
+        if ($env:ProgramFiles) { $cloudbaseDirs += (Join-Path $env:ProgramFiles 'Cloudbase Solutions\Cloudbase-Init') }
+        $state = 'no file'
+        $value = ''
+        foreach ($dir in $cloudbaseDirs) {
+            $conf = Join-Path (Join-Path $dir 'conf') 'cloudbase-init.conf'
+            if (-not (Test-Path -LiteralPath $conf)) { continue }
+            $found = Get-MetadataServices @(Get-Content -LiteralPath $conf)
+            if ($null -eq $found) { $state = 'not set' } else { $state = 'set'; $value = $found }
+            break
+        }
+        $out.Add((Format-CsvRow ($prefix + @('config', 'metadata_services', '', $state, $value))))
+    }
+    try {
+        $devices = @(Get-PnpDevice -ErrorAction Stop | Where-Object {
+            [string](Get-Prop $_ 'InstanceId') -match '^PCI\\VEN_15AD&' })
+    } catch {
+        Write-Warning ('cannot list the PnP devices: ' + $_)
+        $devices = @()
+    }
+    foreach ($device in $devices) {
+        # Present exists from Windows Server 2016; before, a non-present device has the status Unknown
+        $present = Get-Prop $device 'Present'
+        if ($null -eq $present) { $present = ([string](Get-Prop $device 'Status') -ne 'Unknown') }
+        if ($present) { continue }
+        $out.Add((Format-CsvRow ($prefix + @('ghost_device', [string](Get-Prop $device 'FriendlyName'), '',
+            [string](Get-Prop $device 'Class'), [string](Get-Prop $device 'InstanceId')))))
     }
     return $out.ToArray()
 }
@@ -279,4 +397,11 @@ if ($NicOutFile) {
     $nicRows = [string[]]@(Get-NicRows $Namespace $VmName ([bool]$NoHeader))
     $nicPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($NicOutFile)
     [System.IO.File]::WriteAllLines($nicPath, $nicRows, (New-Object System.Text.UTF8Encoding $false))
+}
+
+if ($SoftwareOutFile) {
+    # after the drivers CSV, so a failure here never costs the driver rows
+    $softwareRows = [string[]]@(Get-SoftwareRows $Namespace $VmName ([bool]$NoHeader))
+    $softwarePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SoftwareOutFile)
+    [System.IO.File]::WriteAllLines($softwarePath, $softwareRows, (New-Object System.Text.UTF8Encoding $false))
 }
