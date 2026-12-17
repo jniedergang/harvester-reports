@@ -896,13 +896,15 @@ def _blank(value) -> str:
 
 def slim_longhorn_volume(v: dict) -> dict:
     """volumes.longhorn.io for the lot B rules: name, migration request and state, access mode,
-    robustness and node, in the Kubernetes shape of the 0.13.0 kinds."""
+    robustness and node, in the Kubernetes shape of the 0.13.0 kinds; 0.15.0: the engine image wanted and
+    current (an engine upgrade not finished while they differ)."""
     meta, spec, st = v.get("metadata") or {}, v.get("spec") or {}, v.get("status") or {}
     return {"metadata": {"name": _blank(meta.get("name")), "namespace": _blank(meta.get("namespace"))},
             "spec": {"migrationNodeID": _blank(spec.get("migrationNodeID")),
-                     "accessMode": _blank(spec.get("accessMode")), "migratable": spec.get("migratable") is True},
+                     "accessMode": _blank(spec.get("accessMode")), "migratable": spec.get("migratable") is True,
+                     "image": _blank(spec.get("image"))},
             "status": {k: _blank(st.get(k)) for k in ("currentMigrationNodeID", "currentNodeID", "state",
-                                                      "robustness")}}
+                                                      "robustness", "currentImage")}}
 
 
 def setting_status_of(s: dict) -> dict:

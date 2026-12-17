@@ -26,6 +26,11 @@ older role the audit still works; the suspended pre-drain Job check is then skip
   annotation, or a `shutdownVMOnMigrationFailure` that differs from the
   `harvesterhci.io/shutdown-vm-on-migration-failure` annotation. The setting is read only when the upgrade
   starts. The slim Upgrade object keeps that second annotation.
+- `LONGHORN-MULTIPLE-ACTIVE-ENGINES` also reports a stray migration engine (target `longhorn/stray-engines`): a
+  volume with more than one engine, one of them inactive, stopped and without a node, while no migration is
+  requested or running. The live engine upgrade and the migration then wait on each other forever
+  (longhorn/longhorn#14793). Critical when the volume `status.currentImage` differs from `spec.image`, a warning
+  otherwise. Engines keep `spec.image` and `status.currentImage`, volumes `spec.image` and `status.currentImage`.
 
 ## [0.14.0] - 2026-12-17
 

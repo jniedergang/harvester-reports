@@ -226,7 +226,8 @@ def slim_crd(o: dict) -> dict:
 
 def slim_engine(o: dict) -> dict:
     """engines.longhorn.io: volume, node, active, size, state, expansion error, replica modes, rebuild
-    status and the replica names of spec.replicaAddressMap (keys only, the addresses are dropped)."""
+    status and the replica names of spec.replicaAddressMap (keys only, the addresses are dropped); 0.15.0: the
+    engine image wanted and running (spec.image, status.currentImage)."""
     spec, st = _d(o.get("spec")), _d(o.get("status"))
     rebuild = {str(k): {"state": _s(_d(v).get("state")), "isRebuilding": _d(v).get("isRebuilding") is True,
                         "progress": _d(v).get("progress") if isinstance(_d(v).get("progress"), int) else None,
@@ -234,8 +235,10 @@ def slim_engine(o: dict) -> dict:
     return {"metadata": _meta(o),
             "spec": {"volumeName": _s(spec.get("volumeName")), "nodeID": _s(spec.get("nodeID")),
                      "active": spec.get("active") is True, "volumeSize": _s(spec.get("volumeSize")),
-                     "replicaAddressMap": sorted(str(k) for k in _d(spec.get("replicaAddressMap")))[:LIST_MAX]},
+                     "replicaAddressMap": sorted(str(k) for k in _d(spec.get("replicaAddressMap")))[:LIST_MAX],
+                     "image": _s(spec.get("image"))},
             "status": {"currentState": _s(st.get("currentState")), "currentSize": _s(st.get("currentSize")),
+                       "currentImage": _s(st.get("currentImage")),
                        "lastExpansionError": _s(st.get("lastExpansionError")),
                        "lastExpansionFailedAt": _s(st.get("lastExpansionFailedAt")),
                        "replicaModeMap": {str(k): _s(v) for k, v in list(_d(st.get("replicaModeMap")).items())[:LIST_MAX]},

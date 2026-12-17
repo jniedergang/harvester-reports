@@ -13,6 +13,8 @@ from harvester_reports.rules.common import counts, parse_time, reference_time
 
 LH_ENGINES_6642 = "https://github.com/longhorn/longhorn/issues/6642"
 HV_ENGINES_7679 = "https://github.com/harvester/harvester/issues/7679"
+LH_STRAY_14793 = "https://github.com/longhorn/longhorn/issues/14793"
+LH_STRAY_7833 = "https://github.com/longhorn/longhorn/issues/7833"
 LH_ORPHAN_6764 = "https://github.com/longhorn/longhorn/issues/6764"
 HV_ORPHAN_7325 = "https://github.com/harvester/harvester/issues/7325"
 LH_ORPHAN_11605 = "https://github.com/longhorn/longhorn/issues/11605"
@@ -93,12 +95,54 @@ def _multiple_active_engines(vms, cluster, cfg):
         if spec.get("active") is True and _v(spec.get("volumeName")):
             active.setdefault(spec["volumeName"], []).append(e)
     bad = sorted((vol, es) for vol, es in active.items() if len(es) > 1)
-    if not bad:
-        return _result([])
-    items = ["%s (%s)" % (vol, ", ".join("%s on %s" % (_name(e), _v(e["spec"].get("nodeID")) or "no node")
-                                          for e in sorted(es, key=_name))) for vol, es in bad]
-    return _result([Finding("LONGHORN-MULTIPLE-ACTIVE-ENGINES", "critical", "longhorn/engines",
-                            "%d volume(s) with more than one active engine: %s" % (len(bad), _listing(items, cfg)))])
+    findings = []
+    if bad:
+        items = ["%s (%s)" % (vol, ", ".join("%s on %s" % (_name(e), _v(e["spec"].get("nodeID")) or "no node")
+                                              for e in sorted(es, key=_name))) for vol, es in bad]
+        findings.append(Finding("LONGHORN-MULTIPLE-ACTIVE-ENGINES", "critical", "longhorn/engines",
+                                "%d volume(s) with more than one active engine: %s" % (len(bad), _listing(items, cfg))))
+    stray, gap = _stray_engines(engines, cluster.kind_items("LonghornVolume"))
+    if stray:
+        blocked = [x for x in stray if x[2]]
+        items = ["%s (engine %s inactive, stopped, without a node%s)" % (
+            vol, ", ".join(names), "; engine upgrade waiting: %s -> %s" % up if up else "") for vol, names, up in stray]
+        findings.append(Finding(
+            "LONGHORN-MULTIPLE-ACTIVE-ENGINES", "critical" if blocked else "warning", "longhorn/stray-engines",
+            "%d volume(s) with an extra engine left by a migration while no migration is requested or running%s: %s"
+            % (len(stray), ", %d of them blocking their engine upgrade (and any migration) for good" % len(blocked)
+               if blocked else "", _listing(items, cfg))))
+    return _result(findings, gap=gap and not findings)
+
+
+def _stray_engines(engines, volumes):
+    """0.15.0 (longhorn#14793): [(volume, stray engine names, (current image, wanted image) or None)] of the
+    volumes with more than one engine, one of them inactive, stopped and without a node, while neither migration
+    field of the volume is set; the volume image pair is set when its engine upgrade has not finished (the live
+    engine upgrade and the migration then wait on each other). gap: such an engine exists but the volumes were
+    not read."""
+    by_volume = {}
+    for e in engines:
+        vol = _v((e.get("spec") or {}).get("volumeName"))
+        if vol:
+            by_volume.setdefault(vol, []).append(e)
+    vols = None if volumes is None else {_name(v): v for v in volumes}
+    out, gap = [], False
+    for vol in sorted(by_volume):
+        es = by_volume[vol]
+        names = sorted(_name(e) for e in es if len(es) > 1 and (e.get("spec") or {}).get("active") is not True
+                       and not _v(e["spec"].get("nodeID")) and _v((e.get("status") or {}).get("currentState")) == "stopped")
+        if not names:
+            continue
+        if vols is None:
+            gap = True
+            continue
+        v = vols.get(vol)
+        if v is None or _v((v.get("spec") or {}).get("migrationNodeID")) \
+                or _v((v.get("status") or {}).get("currentMigrationNodeID")):
+            continue
+        want, have = _v(v["spec"].get("image")), _v((v.get("status") or {}).get("currentImage"))
+        out.append((vol, names, (have, want) if want and have and want != have else None))
+    return out, gap
 
 
 # --- LONGHORN-ORPHAN-INSTANCE -------------------------------------------------------------------
@@ -631,11 +675,21 @@ LONGHORN_RULES = [
          "snapshot cleanup during an upgrade): the volume cannot attach or detach cleanly and an upgrade stalls "
          "in its pre-drain step. A live migration has two engines too, but its migration engine is not active, "
          "so it is not counted. A bundle is one point in time: a switch-over at the very end of a migration can "
-         "show two active engines for a moment.",
+         "show two active engines for a moment. Since 0.15.0 also (longhorn/stray-engines): a volume with more "
+         "than one engine, one of them inactive, stopped and without a node (a migration engine just created), "
+         "while the volume has neither spec.migrationNodeID nor status.currentMigrationNodeID set. A migration "
+         "created then cancelled can leave it behind; the automatic engine upgrade then waits for one engine and "
+         "the migration waits for the upgrade, forever (longhorn#14793). Critical when the volume "
+         "status.currentImage differs from spec.image (that engine upgrade is already blocked), a warning "
+         "otherwise. Not evaluable when such an engine exists and the volumes were not read.",
          "Identify the engine that is not on the volume's current node or has no active replica and delete that "
          "Engine object only (Longhorn workaround in longhorn#6642); never delete replicas first. Upgrade to a "
-         "fixed release (Longhorn 1.5.x/1.6.0, Harvester 1.4.2).",
-         False, [LH_ENGINES_6642, HV_ENGINES_7679], check_fleet=_multiple_active_engines, upgrade_blocker=True),
+         "fixed release (Longhorn 1.5.x/1.6.0, Harvester 1.4.2). For a stray engine: delete only the Engine object "
+         "that is inactive, stopped and without a node (check spec.active, spec.nodeID and status.currentState "
+         "first, with a resourceVersion precondition), never the active one; Longhorn then finishes the engine "
+         "upgrade. Before raising concurrent-automatic-engine-upgrade-per-node-limit, check that no volume has one.",
+         False, [LH_ENGINES_6642, HV_ENGINES_7679, LH_STRAY_14793, LH_STRAY_7833],
+         check_fleet=_multiple_active_engines, upgrade_blocker=True),
     Rule("LONGHORN-ORPHAN-INSTANCE", "Orphaned Longhorn engine or replica process", "warning",
          "Longhorn instance managers, nodes",
          "An engine or replica process that runs without its Engine or Replica object keeps the instance "

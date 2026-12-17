@@ -186,3 +186,84 @@ def test_no_upgrade_in_progress_passes_and_missing_data_is_na():
     assert pause(None)[1]["na"] == 1  # settings not read
     assert pause("{not json")[1]["na"] == 1
     assert RULES["UPGRADE-PAUSE-NOT-APPLIED"].check_fleet([], facts(), DEFAULTS)[1]["na"] == 1  # upgrades not read
+
+
+# --- LONGHORN-MULTIPLE-ACTIVE-ENGINES: stray migration engine (longhorn#14793) ----------------------
+
+from harvester_reports.model import slim_longhorn_volume  # noqa: E402
+from harvester_reports.rules.longhorn_rules import LONGHORN_RULES  # noqa: E402
+
+LH = {r.id: r for r in LONGHORN_RULES}
+NEW, OLD_IMG = "longhornio/longhorn-engine:v1.12.2", "longhornio/longhorn-engine:v1.11.2"
+
+
+def engine(name, vol="pvc-1", node="node-a", active=True, state_="running", image=NEW):
+    e = obj("LonghornEngine")
+    e["metadata"]["name"] = name
+    e["spec"].update(volumeName=vol, nodeID=node, active=active, image=image)
+    e["status"].update(currentState=state_, currentImage=image if state_ == "running" else "")
+    return e
+
+
+def lh_volume(name="pvc-1", wanted="", current="", image=NEW, current_image=NEW):
+    return {"metadata": {"name": name, "namespace": "longhorn-system"},
+            "spec": {"migrationNodeID": wanted, "image": image, "migratable": True},
+            "status": {"currentMigrationNodeID": current, "currentImage": current_image, "state": "attached"}}
+
+
+def engines_facts(engines, volumes=None):
+    f = ClusterFacts(collected_at=REF)
+    f.set_kind("LonghornEngine", slim_items("LonghornEngine", engines))
+    if volumes is not None:
+        f.set_kind("LonghornVolume", [slim_longhorn_volume(v) for v in volumes])
+    return f
+
+
+def multi(f):
+    return LH["LONGHORN-MULTIPLE-ACTIVE-ENGINES"].check_fleet([], f, DEFAULTS)
+
+
+STRAY = engine("pvc-1-e-1", node="", active=False, state_="stopped")
+
+
+def test_engine_and_volume_keep_their_images():
+    e = slim_items("LonghornEngine", [engine("pvc-1-e-0")])[0]
+    assert e["spec"]["image"] == NEW and e["status"]["currentImage"] == NEW
+    v = slim_longhorn_volume(lh_volume(current_image=OLD_IMG))
+    assert v["spec"]["image"] == NEW and v["status"]["currentImage"] == OLD_IMG
+
+
+def test_stray_engine_while_the_engine_upgrade_waits_is_critical():
+    findings, c = multi(engines_facts([engine("pvc-1-e-0"), STRAY], [lh_volume(current_image=OLD_IMG)]))
+    assert c["finding"] == 1 and findings[0].severity == "critical"
+    d = findings[0].detail
+    assert "pvc-1" in d and "pvc-1-e-1" in d and "engine upgrade" in d
+
+
+def test_stray_engine_without_an_image_change_is_a_warning():
+    findings, c = multi(engines_facts([engine("pvc-1-e-0"), STRAY], [lh_volume()]))
+    assert c["finding"] == 1 and findings[0].severity == "warning"
+
+
+def test_a_migration_requested_or_running_is_not_reported():
+    for v in (lh_volume(wanted="node-b"), lh_volume(current="node-b"), lh_volume(wanted="node-b", current="node-b")):
+        assert multi(engines_facts([engine("pvc-1-e-0"), STRAY], [v]))[1]["pass"] == 1
+
+
+def test_a_running_migration_engine_or_a_single_engine_is_not_reported():
+    target = engine("pvc-1-e-1", node="node-b", active=False)
+    assert multi(engines_facts([engine("pvc-1-e-0"), target], [lh_volume()]))[1]["pass"] == 1
+    detached = engine("pvc-1-e-0", node="", active=True, state_="stopped")
+    assert multi(engines_facts([detached], [lh_volume()]))[1]["pass"] == 1
+
+
+def test_a_stray_engine_is_na_when_the_volumes_were_not_read():
+    findings, c = multi(engines_facts([engine("pvc-1-e-0"), STRAY]))
+    assert not findings and c["na"] == 1
+    assert multi(engines_facts([engine("pvc-1-e-0")]))[1] == {"pass": 1, "finding": 0, "na": 0}
+
+
+def test_two_active_engines_stay_critical_next_to_a_stray_engine():
+    two = [engine("pvc-2-e-0", vol="pvc-2"), engine("pvc-2-e-1", vol="pvc-2", node="node-b")]
+    findings, c = multi(engines_facts(two + [engine("pvc-1-e-0"), STRAY], [lh_volume(), lh_volume("pvc-2")]))
+    assert c["finding"] == 2 and sorted(f.severity for f in findings) == ["critical", "warning"]

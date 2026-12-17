@@ -564,6 +564,13 @@ state are left out), and the rule texts say which transient state could still sh
 - `LONGHORN-MULTIPLE-ACTIVE-ENGINES`, `LONGHORN-ORPHAN-INSTANCE`, `LONGHORN-STUCK-MIGRATION`,
   `LONGHORN-STALE-ATTACHMENT-TICKET`, `LONGHORN-BACKING-IMAGE-UNHEALTHY` and
   `LONGHORN-REBUILD-STALLED` are listed in the Upgrade tab: each can stall a drain or an upgrade.
+- `LONGHORN-MULTIPLE-ACTIVE-ENGINES` also reports (0.15.0, target `longhorn/stray-engines`) a volume
+  with more than one engine, one of them inactive, stopped and without a node, while the volume has no
+  migration requested or running (`spec.migrationNodeID` and `status.currentMigrationNodeID` empty): a
+  migration engine left behind, which makes the automatic engine upgrade and the migration wait on
+  each other forever (longhorn/longhorn#14793). Critical when the volume `status.currentImage` differs
+  from `spec.image`, a warning otherwise; not evaluable when such an engine exists and the volumes
+  were not read. The engines and volumes keep their engine images for it.
 - `LONGHORN-ORPHAN-INSTANCE` compares the processes each instance manager runs with the Engine and
   Replica objects (any Longhorn version) and reads the Orphan objects of type `engine-instance` and
   `replica-instance` (Longhorn 1.9 and later). Its critical variant is the instance manager
