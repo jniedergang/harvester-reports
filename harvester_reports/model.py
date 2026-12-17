@@ -197,6 +197,10 @@ class VMRecord:
     # 0.14.0: the values of the chosen annotation and label keys (ClusterFacts.vm_metadata_keys), keyed
     # "annotation:KEY" / "label:KEY"; a key the VM does not carry is absent. No other metadata is kept.
     metadata_values: Dict[str, str] = field(default_factory=dict)
+    # 0.15.0: software left in the guest after a migration from VMware (guest_software.py), None when not
+    # collected; guest_software_reason says why. An empty list: collected, nothing found.
+    guest_software: Optional[List[dict]] = None
+    guest_software_reason: str = ""
 
     @property
     def key(self) -> Tuple[str, str]:

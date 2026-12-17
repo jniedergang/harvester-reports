@@ -671,6 +671,20 @@ capture time of the data.
   `--drivers-csv`, and the report's `guest-nics.csv` can be given back; see `examples/guest-nics.csv`. Without it, every VM says
   "guest network settings come from the guest collector (--guest-nics-csv)"; a VM missing from the
   file says "no row for this VM in the guest NIC CSV". Rule `WIN-NIC-RX-BUFFERS` uses it.
+- `--guest-software-csv FILE` (0.15.0): what a migration from VMware left in the Windows guests, written
+  by the same collector with `-SoftwareOutFile FILE` (columns `namespace,vm,kind,name,version,state,detail`,
+  one row per item found, after one row with an empty `kind` that says the VM was collected). It reads,
+  without changing anything: the VMware Tools and cloudbase-init programs in the Uninstall registry keys
+  (64 and 32 bit, `kind` `program`, `name` and `version`), the `VMTools` and `cloudbase-init` services
+  (`service`, `state` the status, `detail` the start type), the `metadata_services` line of
+  `cloudbase-init.conf` (`config`, `state` `set`, `not set` or `no file`, `detail` the value) and the
+  non-present PnP devices of PCI vendor `15AD` (`ghost_device`, `name` the device name, `state` its class,
+  `detail` its instance id). Nothing runs through the guest agent. The `cluster` column and
+  `--cluster-name` filtering work as for `--drivers-csv`; see `examples/guest-software.csv`. Without it,
+  every VM says "guest software comes from the guest collector (--guest-software-csv)"; a VM missing from
+  the file says "no row for this VM in the guest software CSV", and the rules `GUEST-VMWARE-TOOLS-LEFTOVER`,
+  `GUEST-CLOUDBASE-INIT` and `GUEST-VMWARE-GHOST-DEVICES` are not evaluable for it. Windows only; Linux guests (open-vm-tools, cloud-init) are not
+  read.
 - `--prometheus URL --prometheus-token-file FILE --window 24h`: reads CPU throttling, vCPU delay
   and RX drop counters from the Prometheus of Rancher Monitoring, and the node-exporter series of
   the host checks (see [Host analysis](#host-analysis)), as instant queries whose rate or
@@ -891,6 +905,9 @@ needs a guest or VM restart.
 | `DRIVER-OUTDATED` | Guest driver older than the latest known release | info | [link](https://github.com/SUSE/vmdp/releases) |
 | `EVENTS-WARNINGS` | Kubernetes Warning events | info | [link](https://kubernetes.io/docs/reference/kubernetes-api/cluster-resources/event-v1/) |
 | `EVICTION-STRATEGY-NONE` | VM shut down instead of migrated during node maintenance | warning | [link](https://kubevirt.io/user-guide/cluster_admin/node_maintenance/) |
+| `GUEST-CLOUDBASE-INIT` | Windows guest with cloudbase-init not set up for Harvester | warning | [link](https://cloudbase-init.readthedocs.io/en/latest/services.html) |
+| `GUEST-VMWARE-GHOST-DEVICES` | Windows guest keeps non-present VMware devices | info | [link](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax) |
+| `GUEST-VMWARE-TOOLS-LEFTOVER` | Windows guest still has VMware Tools | warning | [link](https://docs.harvesterhci.io/v1.8/advanced/addons/vmimport) |
 | `HARVESTER-DEV-BUILD` | Harvester development build | warning | [link](https://github.com/harvester/go-common/blob/main/version/version.go) |
 | `HOST-BOND-DEGRADED` | Bond with inactive members | warning | [link](https://docs.harvesterhci.io/v1.8/networking/index) |
 | `HOST-CLOCKSOURCE` | Host clocksource is not tsc | warning | [link](https://docs.kernel.org/timers/timekeeping.html) |
@@ -1040,6 +1057,14 @@ Where some rules get their data:
   comparing with 256 under load (a lab campaign saw more drops at 1024 with 8 queues). Emulated
   adapters are shown but not evaluated; not evaluable without data for the VM or when no virtio
   adapter reports its receive buffers with a maximum.
+- `GUEST-VMWARE-TOOLS-LEFTOVER`, `GUEST-CLOUDBASE-INIT` and `GUEST-VMWARE-GHOST-DEVICES` (0.15.0) need
+  `--guest-software-csv` (Windows VMs only, not evaluable for a VM without rows). VMware Tools: the
+  program or the `VMTools` service. cloudbase-init (program or service): a finding when the VM has no
+  `cloudInitNoCloud` or `cloudInitConfigDrive` volume, when `metadata_services` names a VMware or OVF
+  service, or when it names no service that reads the VM's cloud-init disk (`NoCloudConfigDriveService`
+  for NoCloud, `ConfigDriveService` for ConfigDrive); not evaluable when the line was not read and nothing
+  else is wrong. Ghost devices: every non-present VMware device, network adapters first (they can keep a
+  static IP address), five named and the rest counted.
 - `VM-OVERCOMMIT-STALE` (0.10.0) redoes the Harvester webhook's arithmetic on the exact quantities
   of the VM template: expected cpu request = `limits.cpu` in millicores x 100 / cpu ratio (integer
   division), expected memory request = `limits.memory` x 100 / memory ratio, rounded down to a MiB
@@ -1165,7 +1190,7 @@ text = render_json(both)          # str, json.dumps(both.to_dict()), compact
 - `audit(kubeconfig=None, bundle=None, cluster_name=None, config=None, context=None, guest=True,
   drivers_csv=None, prometheus_url=None, prometheus_token=None, window="24h", progress=None,
   timeout=60, collect_guest_drivers=False, guest_nics_csv=None, known_issues=None, vm_annotations=None,
-  vm_labels=None) -> AuditResult`: `kubeconfig`, `bundle`, or both
+  vm_labels=None, guest_software_csv=None) -> AuditResult`: `kubeconfig`, `bundle`, or both
   (since 0.8.0: the live state from the API, only the host files from the bundle; at least one is
   required, `ConfigError` otherwise); `collect_guest_drivers=True` (needs `kubeconfig`,
   `ConfigError` with a bundle alone) queries the guest
@@ -1178,7 +1203,10 @@ text = render_json(both)          # str, json.dumps(both.to_dict()), compact
   collected, `guest_nics_reason` says why; `None` in a report written before 0.10.0). `vm_annotations`
   and `vm_labels` (0.14.0) are lists of keys (three in total at most, `ConfigError` for an invalid key
   or a fourth one), as `--vm-annotation` and `--vm-label` in [Optional inputs](#optional-inputs): each
-  VM gets `metadata_values` and the cluster `vm_metadata_keys`. `config` is `None`
+  VM gets `metadata_values` and the cluster `vm_metadata_keys`. `guest_software_csv` (0.15.0) gives each
+  VM `guest_software`, a list of `{"kind", "name", "version", "state", "detail"}` (an empty list when the
+  VM was collected and nothing was found, `None` when not collected with `guest_software_reason` saying
+  why, `None` in a report written before 0.15.0). `config` is `None`
   (defaults), a dict merged over the defaults, or the path of a YAML file. `progress(step,
   message)` is called with the steps `read`, `drivers` (only with `collect_guest_drivers`, once per
   VM queried, message `guest drivers: <done>/<total>`), `model`, `metrics` (only with

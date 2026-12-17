@@ -17,6 +17,15 @@ the end and new JSON keys; PATCH for fixes.
   devices of PCI vendor `15AD` (columns `namespace,vm,kind,name,version,state,detail`, one row with an empty
   `kind` first, `-NoHeader` applies). Without the parameter nothing of it is read. See
   `examples/guest-software.csv` (also in the release zip).
+- `--guest-software-csv FILE` (API `audit(..., guest_software_csv=...)`), bundle and live: loads that file
+  into `VmRecord.guest_software` (with `guest_software_reason` when a VM has none), with the same `cluster`
+  column filtering as `--drivers-csv`. `report.json` gains the additive VM fields `guest_software` and
+  `guest_software_reason`; a report written before 0.15.0 loads with `None`.
+- New rules, Windows VMs only, not evaluable for a VM without rows in the file:
+  `GUEST-VMWARE-TOOLS-LEFTOVER` (warning, VMware Tools program or `VMTools` service), `GUEST-CLOUDBASE-INIT`
+  (warning, cloudbase-init present while the VM has no cloud-init disk, or its `metadata_services` names a
+  VMware or OVF service or no service reading the VM's cloud-init disk), `GUEST-VMWARE-GHOST-DEVICES` (info,
+  non-present VMware devices, network adapters first).
 
 ## [0.14.0] - 2026-12-17
 

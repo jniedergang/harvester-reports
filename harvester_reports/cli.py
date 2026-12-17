@@ -28,6 +28,8 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--drivers-csv", help="CSV with namespace,vm,driver_name,driver_version[,driver_date]")
     a.add_argument("--guest-nics-csv", help="CSV of guest network adapter settings written by "
                                             "scripts/collect-guest-drivers.ps1 -NicOutFile")
+    a.add_argument("--guest-software-csv", help="CSV of software left in the guests after a migration from VMware, "
+                                                "written by scripts/collect-guest-drivers.ps1 -SoftwareOutFile")
     a.add_argument("--prometheus", help="Prometheus URL of Rancher Monitoring")
     a.add_argument("--prometheus-token-file", help="file containing a bearer token")
     a.add_argument("--window", default="24h", help="metrics window, e.g. 24h")
@@ -35,7 +37,8 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--known-issues", help="YAML table that replaces the built-in known issues table "
                    "(docs/known-issues.md); an invalid entry is reported and skipped")
     a.add_argument("--cluster-name", help="name shown in the report (default: cluster); also used, when "
-                                          "given, to filter a cluster column in --drivers-csv and --guest-nics-csv")
+                                          "given, to filter a cluster column in --drivers-csv, --guest-nics-csv and "
+                                          "--guest-software-csv")
     a.add_argument("--vm-annotation", action="append", default=[], metavar="KEY",
                    help="VM annotation shown as a column (VMs, Problems, findings, CSV); repeatable, at most 3 "
                         "annotation and label keys in total")
@@ -134,7 +137,8 @@ def _audit(args) -> int:
                        drivers_csv=args.drivers_csv, guest_nics_csv=args.guest_nics_csv, prometheus_url=args.prometheus, prometheus_token=token,
                        window=args.window, collect_guest_drivers=args.collect_guest_drivers,
                        progress=DriverProgress(), known_issues=args.known_issues,
-                       vm_annotations=args.vm_annotation, vm_labels=args.vm_label)
+                       vm_annotations=args.vm_annotation, vm_labels=args.vm_label,
+                       guest_software_csv=args.guest_software_csv)
     for w in caught:
         print("warning: %s" % w.message, file=sys.stderr)
     write_reports(args.out, result)

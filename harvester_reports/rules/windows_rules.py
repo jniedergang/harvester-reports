@@ -1,5 +1,6 @@
 """0.4.0 Windows and SQL Server rules."""
 from harvester_reports.guest_network import GUEST_NICS_NOT_GIVEN, receive_buffers
+from harvester_reports.guest_software import GUEST_SOFTWARE_NOT_GIVEN, entries
 from harvester_reports.rules.base import Rule
 from harvester_reports.rules.common import KV_HW, SUSE_WIN, evaluate, windows_scope
 from harvester_reports.rules.fleet_rules import _vbs_default_windows
@@ -11,6 +12,9 @@ VMDP = "https://github.com/SUSE/vmdp/releases"
 MS_SQL_LIMITS = "https://learn.microsoft.com/en-us/sql/sql-server/compute-capacity-limits-by-edition-of-sql-server"
 MS_WIN_REQ = "https://learn.microsoft.com/en-us/windows-server/get-started/hardware-requirements"
 MS_NETADV = "https://learn.microsoft.com/en-us/powershell/module/netadapter/set-netadapteradvancedproperty"
+CBI_SERVICES = "https://cloudbase-init.readthedocs.io/en/latest/services.html"
+HARVESTER_VMIMPORT = "https://docs.harvesterhci.io/v1.8/advanced/addons/vmimport"
+MS_PNPUTIL = "https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax"
 
 EPS_GIB = 1 / 64  # 16 MiB: units in the VMI status mix decimal and binary suffixes
 SQL_STANDARD_SOCKETS = 4
@@ -138,6 +142,107 @@ def _nic_rx_buffers(vms, cluster, cfg):
     return evaluate("WIN-NIC-RX-BUFFERS", "info", vms, lambda vm: _nic_rx_buffers_status(vm, cfg))
 
 
+# --- Guest software left after a migration from VMware (0.15.0, guest software CSV) ----------------
+
+CLOUD_INIT_SOURCES = ("cloudInitNoCloud", "cloudInitConfigDrive")
+GHOST_DEVICES_SHOWN = 5
+
+
+def _guest_software_scope(vm):
+    """windows_scope, then na with the reason when the guest software CSV has no data for the VM."""
+    out = windows_scope(vm)
+    if out:
+        return out
+    if vm.guest_software is None:
+        return ("na", vm.guest_software_reason or GUEST_SOFTWARE_NOT_GIVEN)
+    return None
+
+
+def _program_text(p):
+    return ("%s %s" % (p["name"], p["version"])).strip()
+
+
+def _service_text(s):
+    return ("service %s %s" % (s["name"], s["state"])).strip()
+
+
+def _vmware_tools(vms, cluster, cfg):
+    def check(vm):
+        out = _guest_software_scope(vm)
+        if out:
+            return out
+        items = [_program_text(p) for p in entries(vm, "program") if p["name"].lower().startswith("vmware tools")]
+        items += [_service_text(s) for s in entries(vm, "service") if s["name"].lower() == "vmtools"]
+        return ("finding", ", ".join(items)) if items else ("pass", "")
+    return evaluate("GUEST-VMWARE-TOOLS-LEFTOVER", "warning", vms, check)
+
+
+def _metadata_services(vm):
+    """The metadata_services classes of cloudbase-init.conf, None when the line was not read."""
+    conf = next((c for c in entries(vm, "config") if c["name"].lower() == "metadata_services"), None)
+    if conf is None or conf["state"].lower() != "set":
+        return None
+    return [x.strip() for x in conf["detail"].split(",") if x.strip()]
+
+
+def _serves(service, source):
+    """Whether a cloudbase-init metadata service reads this cloud-init disk: NoCloudConfigDriveService reads the
+    cidata disk of cloudInitNoCloud, ConfigDriveService the config-2 disk of cloudInitConfigDrive."""
+    name = service.lower()
+    if source == "cloudInitNoCloud":
+        return "nocloud" in name
+    return "configdrive" in name and "nocloud" not in name
+
+
+def _cloudbase_init(vms, cluster, cfg):
+    def check(vm):
+        out = _guest_software_scope(vm)
+        if out:
+            return out
+        found = [_program_text(p) for p in entries(vm, "program") if "cloudbase-init" in p["name"].lower()]
+        found += [_service_text(s) for s in entries(vm, "service") if s["name"].lower() == "cloudbase-init"]
+        if not found:
+            return ("pass", "")
+        services = _metadata_services(vm)
+        vmware = [x.rsplit(".", 1)[-1] for x in services or [] if "vmware" in x.lower() or "ovf" in x.lower()]
+        notes = []
+        disks = [d.get("source") for d in vm.disks if d.get("source") in CLOUD_INIT_SOURCES]
+        if not disks:
+            notes.append("the VM has no cloud-init disk")
+        if vmware:
+            notes.append("metadata_services names %s" % ", ".join(vmware))
+        if not notes:
+            if services is None:
+                return ("na", "cloudbase-init metadata_services not read")
+            missing = [s for s in disks if not any(_serves(x, s) for x in services)]
+            if not missing:
+                return ("pass", "")
+            notes.append("metadata_services has no service for the %s disk (%s)" % (
+                missing[0], "NoCloudConfigDriveService" if missing[0] == "cloudInitNoCloud" else "ConfigDriveService"))
+        return ("finding", "%s: %s" % (", ".join(found), "; ".join(notes)))
+    return evaluate("GUEST-CLOUDBASE-INIT", "warning", vms, check)
+
+
+def _ghost_devices(vms, cluster, cfg):
+    def check(vm):
+        out = _guest_software_scope(vm)
+        if out:
+            return out
+        devices = sorted(entries(vm, "ghost_device"), key=lambda d: d["state"].lower() != "net")  # stable
+        if not devices:
+            return ("pass", "")
+        shown = ", ".join(("%s (%s)" % (d["name"], d["state"])) if d["state"] else d["name"]
+                          for d in devices[:GHOST_DEVICES_SHOWN])
+        more = len(devices) - GHOST_DEVICES_SHOWN
+        detail = "%d non-present VMware device%s: %s%s" % (len(devices), "" if len(devices) == 1 else "s", shown,
+                                                          " and %d more" % more if more > 0 else "")
+        nets = sum(1 for d in devices if d["state"].lower() == "net")
+        if nets:
+            detail += "; %d network adapter%s may still hold a static IP address" % (nets, "" if nets == 1 else "s")
+        return ("finding", detail)
+    return evaluate("GUEST-VMWARE-GHOST-DEVICES", "info", vms, check)
+
+
 WINDOWS_RULES = [
     Rule("WIN-MEMORY-HOTPLUG-NO-DRIVER", "Windows VM with memory hot-added without a guest driver", "warning",
          "Windows VMs",
@@ -196,4 +301,40 @@ WINDOWS_RULES = [
          "compare 256 with a higher value under real load before changing anything. Do not set the maximum "
          "everywhere blindly.",
          False, [VMDP, MS_NETADV], check_fleet=_nic_rx_buffers),
+    Rule("GUEST-VMWARE-TOOLS-LEFTOVER", "Windows guest still has VMware Tools", "warning",
+         "Windows VMs (guest software CSV)",
+         "A VM migrated from VMware often keeps VMware Tools: its services and drivers have no VMware hardware to "
+         "talk to on Harvester, log errors, and can get in the way of the virtio drivers and of the guest agent. "
+         "Read in the guest by `scripts/collect-guest-drivers.ps1 -SoftwareOutFile` (the program in the "
+         "Uninstall registry keys, 64 and 32 bit, and the `VMTools` service); not evaluable without data for "
+         "the VM.",
+         "Uninstall VMware Tools in the guest (Programs and Features, or its own uninstaller), then reboot the "
+         "guest; check first that the virtio drivers and the QEMU guest agent are installed.",
+         False, [HARVESTER_VMIMPORT, SUSE_WIN], check_fleet=_vmware_tools),
+    Rule("GUEST-CLOUDBASE-INIT", "Windows guest with cloudbase-init not set up for Harvester", "warning",
+         "Windows VMs (guest software CSV)",
+         "cloudbase-init configured on VMware reads its metadata from the VMware guest info or an OVF "
+         "environment, which do not exist on Harvester: at each boot it waits for them, and a later change of "
+         "configuration (password, network) is not applied. A finding when cloudbase-init (program or "
+         "service) is present while the VM has no cloud-init disk (cloudInitNoCloud or cloudInitConfigDrive "
+         "volume), or while the `metadata_services` line of `cloudbase-init.conf` names a VMware or OVF "
+         "service, or names no service that reads the VM's cloud-init disk (NoCloudConfigDriveService for "
+         "cloudInitNoCloud, ConfigDriveService for cloudInitConfigDrive). Pass when that service is listed; "
+         "not evaluable when the line was not read and nothing else is wrong. Read in the guest by "
+         "`scripts/collect-guest-drivers.ps1 -SoftwareOutFile`.",
+         "Uninstall cloudbase-init if the VM does not use it; otherwise give the VM a cloud-init disk and set "
+         "`metadata_services` in `cloudbase-init.conf` to the service that reads it "
+         "(cloudbaseinit.metadata.services.nocloudservice.NoCloudConfigDriveService for the default "
+         "cloudInitNoCloud disk).",
+         False, [CBI_SERVICES, HARVESTER_VMIMPORT], check_fleet=_cloudbase_init),
+    Rule("GUEST-VMWARE-GHOST-DEVICES", "Windows guest keeps non-present VMware devices", "info",
+         "Windows VMs (guest software CSV)",
+         "After a migration from VMware, Windows keeps the VMware devices (vmxnet3, PVSCSI, SVGA, VMCI) as "
+         "non-present devices. Mostly harmless, except the network adapters: a non-present vmxnet3 adapter can "
+         "keep the static IP address of the VM, and Windows then warns that the address is already assigned "
+         "when it is set on the virtio adapter. Read in the guest by `scripts/collect-guest-drivers.ps1 "
+         "-SoftwareOutFile` (non-present PnP devices of PCI vendor 15AD), network adapters listed first.",
+         "Remove the non-present devices: `pnputil /remove-device <instance id>` (Windows Server 2019 and "
+         "later), or Device Manager with View, Show hidden devices; start with the network adapters.",
+         False, [MS_PNPUTIL, HARVESTER_VMIMPORT], check_fleet=_ghost_devices),
 ]
