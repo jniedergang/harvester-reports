@@ -17,7 +17,7 @@ from test_access import TOKEN, jwt
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "bundle")
 
 # 0.13.0: one more list check per new resource of the read-only role (pods was already listed)
-NEW_0130_RESOURCES = 21 + 1  # 0.14.0: namespaces
+NEW_0130_RESOURCES = 21 + 1 + 1  # 0.14.0: namespaces; 0.15.0: jobs.batch
 
 
 def objects():
