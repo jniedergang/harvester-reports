@@ -203,3 +203,14 @@ def test_findings_csv_follows_the_problems_order(single):
     rank = {"critical": 0, "warning": 1, "info": 2}
     keys = [(rank[l.split(",")[2]], l.split(",")[1]) for l in lines]
     assert keys == sorted(keys) and len(keys) == len(single.clusters[0].findings)
+
+
+def test_rbac_hint_checks_namespaced_kinds_in_their_namespace(hostile):
+    # the Jobs are listed in harvester-system only: a Role there is enough, -A would say no
+    import copy
+    result = copy.deepcopy(hostile)
+    result.clusters[0].errors.append(make_error("read_failed", "SystemJob: Error from server (Forbidden): x",
+                                                kind="SystemJob"))
+    col = _panel(render_html(result), "collection")
+    assert "auth can-i list jobs.batch -n harvester-system" in col
+    assert "auth can-i list jobs.batch -A" not in col

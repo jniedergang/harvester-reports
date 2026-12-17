@@ -108,7 +108,8 @@ def _plan_incomplete(p) -> bool:
 
 def _suspended_pre_drain(cluster, name):
     """0.15.0: names of the suspended pre-drain Jobs of the upgrade (label harvesterhci.io/upgrade and job type
-    pre-drain, else the name <upgrade>-pre-drain-<node>); [] when the Jobs were not read."""
+    pre-drain, else the name <upgrade>-pre-drain-<node>) not already Complete or Failed (the controller has
+    reacted to those); [] when the Jobs were not read."""
     out = []
     for j in cluster.kind_items("SystemJob") or []:
         meta = j["metadata"]
@@ -119,7 +120,9 @@ def _suspended_pre_drain(cluster, name):
                 "harvesterhci.io/upgradeJobType") == "pre-drain"
         else:
             ours = jname.startswith(name + "-pre-drain-")
-        if ours and (j.get("spec") or {}).get("suspend"):
+        finished = any(c.get("type") in ("Complete", "Failed") and c.get("status") == "True"
+                       for c in (j.get("status") or {}).get("conditions") or [] if isinstance(c, dict))
+        if ours and (j.get("spec") or {}).get("suspend") and not finished:
             out.append(jname)
     return sorted(out)
 
@@ -614,7 +617,7 @@ UPGRADE_RULES = [
          "upgrade cannot finish while they are paused; the finding names them and how long they have been "
          "paused at least (the last write of the node pause map, from the managed fields of a bundle; unknown "
          "in live mode). A pre-drain Job of the upgrade suspended by hand (spec.suspend true, in the Jobs of "
-         "harvester-system) is critical whatever its age too: the controller only reacts to a complete or failed "
+         "harvester-system), not already complete or failed, is critical whatever its age too: the controller only reacts to a complete or failed "
          "Job, so the upgrade waits forever. A stall usually comes from a paused local cluster, expired "
          "certificates, a VM that cannot move or an image pull.",
          "Read the upgrade log and the nodes not done; check CLUSTER-RECONCILE-PAUSED, CERT-EXPIRY, "

@@ -18,8 +18,8 @@ older role the audit still works; the suspended pre-drain Job check is then skip
 
 - New optional kind `SystemJob`: the Jobs of `harvester-system` (bundle
   `namespaced/harvester-system/batch/v1/jobs.yaml`, live `get jobs.batch -n harvester-system`).
-- `UPGRADE-STALLED`: a pre-drain Job of the upgrade in progress with `spec.suspend: true` is critical whatever its
-  age. The Harvester controller only reacts to a complete or failed Job, so the upgrade waits forever; the fix
+- `UPGRADE-STALLED`: a pre-drain Job of the upgrade in progress with `spec.suspend: true`, not already complete or
+  failed, is critical whatever its age. The Harvester controller only reacts to a complete or failed Job, so the upgrade waits forever; the fix
   text says to set `spec.suspend` back to false on the same Job and never to delete it (it is not recreated).
 - New rule `UPGRADE-PAUSE-NOT-APPLIED` (warning, Upgrade tab): while an upgrade is in progress, `upgrade-config`
   in manual mode (with no `pauseNodes`, or naming at least one existing node; `pauseNodes` is ignored in auto

@@ -112,6 +112,14 @@ def test_a_suspended_job_after_the_upgrade_ended_is_not_reported():
     assert stalled(facts(HarvesterUpgrade=[done], SystemJob=[job()]))[1]["pass"] == 1
 
 
+def test_a_suspended_job_already_complete_or_failed_is_not_blocking():
+    # the controller reacts to the Complete or Failed condition: suspend set afterwards changes nothing
+    for cond in ("Complete", "Failed"):
+        j = job()
+        j["status"]["conditions"].append({"type": cond, "status": "True"})
+        assert stalled(facts(HarvesterUpgrade=[upgrade()], SystemJob=[j]))[1]["pass"] == 1, cond
+
+
 def test_jobs_not_read_keep_the_existing_verdict():
     assert stalled(facts(HarvesterUpgrade=[upgrade()]))[1]["pass"] == 1
 

@@ -623,7 +623,8 @@ capture time of the data.
   nodes are left: the finding names them and how long they have been paused at least, from the last
   write of the `harvesterhci.io/node-upgrade-pause-map` annotation in the bundle's managed fields
   ("pause age unknown" when absent, as in live mode). Since 0.15.0 a pre-drain Job of the upgrade
-  suspended by hand (`spec.suspend: true`, read from the Jobs of `harvester-system`) is critical
+  suspended by hand (`spec.suspend: true`, read from the Jobs of `harvester-system`), not already
+  complete or failed, is critical
   whatever its age too, and the finding says to unsuspend that same Job, never to delete it (it is
   not recreated).
 - `CLUSTER-RECONCILE-PAUSED`: `spec.paused` on `clusters.cluster.x-k8s.io/local` or

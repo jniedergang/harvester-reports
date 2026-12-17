@@ -23,7 +23,7 @@ from harvester_reports.report.tabular import (VM_COLUMNS, driver_rows, guest_nic
                                               vm_state)
 from harvester_reports.report.tabular import metadata_columns, metadata_label, metadata_value
 from harvester_reports.rules.host_rules import disk_roles
-from harvester_reports.sources.live import RESOURCES
+from harvester_reports.sources.live import NAMESPACED, RESOURCES
 from harvester_reports.sources.nodes import TAINT_FLAGS
 
 ORDER = {"critical": 0, "warning": 1, "info": 2}
@@ -1191,8 +1191,8 @@ def _collection_block(c, vm_items) -> str:
                    "then check each kind with the audit kubeconfig:</p>"
                    "<pre>kubectl apply -f examples/rbac-readonly.yaml\n%s</pre></div>" % (
                        ", ".join(e(k) for k in forbidden),
-                       "\n".join("kubectl --kubeconfig ./audit.yaml auth can-i list %s -A" % e(resources[k])
-                                 for k in forbidden)))
+                       "\n".join("kubectl --kubeconfig ./audit.yaml auth can-i list %s %s" % (
+                           e(resources[k]), "-n " + NAMESPACED[k] if k in NAMESPACED else "-A") for k in forbidden)))
     exec_ns = sorted({_exec_namespace(x) for x in c.errors if x.get("code") == "exec_forbidden"})
     if exec_ns:
         out.append("<div class='hint'><p><b>Exec forbidden in %s.</b> Guest driver collection needs "
