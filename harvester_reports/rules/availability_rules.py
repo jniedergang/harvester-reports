@@ -269,7 +269,23 @@ def _failure_history(vms, cluster, cfg):
         if unknown:
             return ("na", "failed migration timestamp(s) missing: cannot tell if they are recent")
         return ("pass", "")
-    return evaluate("MIGRATION-FAILURE-HISTORY", "warning", vms, check)
+    findings, c = evaluate("MIGRATION-FAILURE-HISTORY", "warning", vms, check)
+    # 0.15.0: old failed migration objects nobody removed (cluster level)
+    old = {}
+    for vm in vms:
+        n = sum(1 for ts in vm.failed_migration_timestamps or [] if parse_time(ts) and now - parse_time(ts) > max_age)
+        if n:
+            old["%s/%s" % vm.key] = n
+    if old:
+        names = sorted(old)
+        c["finding"] += 1
+        findings.append(Finding(
+            "MIGRATION-FAILURE-HISTORY", "warning", "cluster/virtualmachineinstancemigrations",
+            "%d failed migration object(s) older than %d day(s) still present (%s%s): the Harvester webhook refuses a "
+            "change of the kubevirt-migration setting while a migration object it does not see as completed "
+            "exists" % (sum(old.values()), cfg["migration_failure_max_age_days"], ", ".join(names[:5]),
+                        " and %d more VM(s)" % (len(names) - 5) if len(names) > 5 else "")))
+    return findings, c
 
 
 def _upgrade_policy(vms, cluster, cfg):
@@ -361,10 +377,14 @@ AVAILABILITY_RULES = [
          "keep showing up; not evaluable when a failed migration's timestamp cannot be read at all. When the VMI "
          "shows that its last migration ran with neither auto-converge nor post-copy allowed (status.migrationState."
          "migrationConfiguration), the finding says so: a busy guest that dirties memory faster than the bandwidth "
-         "cannot converge without them.",
+         "cannot converge without them. Since 0.15.0, failed migration objects older than "
+         "migration_failure_max_age_days that are still present give one cluster-level finding: a failed migration "
+         "keeps migrationState.completed false, and the Harvester webhook refuses any change of the "
+         "kubevirt-migration setting while such an object exists.",
          "Read the failure reason; for large busy VMs apply a MigrationPolicy (auto-converge, bandwidth, "
          "completion timeout) and cross-check with the MIGRATION-* rules. Post-copy needs userfaultfd allowed on "
-         "the hosts and loses the VM if the migration fails midway: prefer auto-converge first.",
+         "the hosts and loses the VM if the migration fails midway: prefer auto-converge first. Delete the old failed "
+         "VirtualMachineInstanceMigration objects once their cause is understood (before changing kubevirt-migration).",
          False, [KV_MIG_POLICY, KV_MIG], check_fleet=_failure_history, upgrade_blocker=True),
     Rule("UPGRADE-MIGRATION-FAILURE-POLICY", "Upgrade policy for VMs that cannot be migrated", "info", "cluster",
          "During an upgrade Harvester stops VMs that cannot be live migrated or whose evacuation migration fails; "

@@ -239,10 +239,12 @@ def test_migration_failure_history_ignores_old_failures_and_flags_recent_ones():
         vm("not_collected"),
     ]
     findings, counts = run("MIGRATION-FAILURE-HISTORY", vms, c)
-    assert sorted(f.target for f in findings) == ["ns/live_recent", "ns/mixed", "ns/recent"]
+    # 0.15.0: the old failed migration objects still present give one cluster-level finding
+    assert sorted(f.target for f in findings) == ["cluster/virtualmachineinstancemigrations", "ns/live_recent",
+                                                  "ns/mixed", "ns/recent"]
     assert "1 failed migration" in [f for f in findings if f.target == "ns/recent"][0].detail
     assert "last failure: timeout" in [f for f in findings if f.target == "ns/live_recent"][0].detail
-    assert counts == {"pass": 3, "finding": 3, "na": 2}
+    assert counts == {"pass": 3, "finding": 4, "na": 2}
 
 
 def test_migration_failure_history_max_age_is_configurable():
@@ -251,7 +253,7 @@ def test_migration_failure_history_max_age_is_configurable():
     findings, _ = run("MIGRATION-FAILURE-HISTORY", vms, c, cfg=dict(DEFAULTS, migration_failure_max_age_days=14))
     assert [f.target for f in findings] == ["ns/v"]
     findings, _ = run("MIGRATION-FAILURE-HISTORY", vms, c, cfg=dict(DEFAULTS, migration_failure_max_age_days=5))
-    assert findings == []
+    assert [f.target for f in findings] == ["cluster/virtualmachineinstancemigrations"]  # 0.15.0: old, still present
 
 
 # ---- 8 UPGRADE-MIGRATION-FAILURE-POLICY -----------------------------------------------------------

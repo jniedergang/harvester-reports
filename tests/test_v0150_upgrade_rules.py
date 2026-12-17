@@ -382,3 +382,38 @@ def test_model_reads_efi_persistence_and_the_launcher_pod(tmp_path):
     assert rec.launcher_pod_image == L18 and rec.launcher_ovmf_mount is True
     other = next(v for v in vms if v.name == "win-dc01")
     assert other.efi_persistent is False and other.launcher_ovmf_mount is False
+
+
+# --- MIGRATION-FAILURE-HISTORY: old failed migration objects still present ----------------------
+
+from harvester_reports.rules.availability_rules import AVAILABILITY_RULES  # noqa: E402
+
+AV = {r.id: r for r in AVAILABILITY_RULES}
+OLD_TS = "2026-11-01T08:00:00Z"  # 36 days before REF
+
+
+def history(vms):
+    return AV["MIGRATION-FAILURE-HISTORY"].check_fleet(vms, ClusterFacts(collected_at=REF), DEFAULTS)
+
+
+def test_old_failed_migrations_still_present_give_one_cluster_warning():
+    vms = [VMRecord("ns", "a", failed_migrations=2, failed_migration_timestamps=[OLD_TS, OLD_TS]),
+           VMRecord("ns", "b", failed_migrations=1, failed_migration_timestamps=[OLD_TS]),
+           VMRecord("ns", "c", failed_migrations=0, failed_migration_timestamps=[])]
+    findings, c = history(vms)
+    cluster = [f for f in findings if f.target == "cluster/virtualmachineinstancemigrations"]
+    assert len(cluster) == 1 and cluster[0].severity == "warning"
+    assert "3 failed migration object(s)" in cluster[0].detail and "kubevirt-migration" in cluster[0].detail
+    assert "ns/a" in cluster[0].detail
+    assert c["finding"] == 1 and c["pass"] == 3  # the VMs pass: their failures are old
+
+
+def test_recent_failures_only_give_no_cluster_finding():
+    vms = [VMRecord("ns", "a", failed_migrations=1, failed_migration_timestamps=[RECENT])]
+    findings, _ = history(vms)
+    assert [f.target for f in findings] == ["ns/a"]
+
+
+def test_not_collected_gives_no_cluster_finding():
+    findings, c = history([VMRecord("ns", "a")])
+    assert not findings and c["na"] == 1
