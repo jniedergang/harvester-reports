@@ -131,8 +131,10 @@ AUTO = ('{"imagePreloadOption":{"strategy":{"type":"sequential"}},"nodeUpgradeOp
         '"restoreVM": false, "shutdownVMOnMigrationFailure": false, "logReadyTimeout": "5"}')
 
 
-def pause(setting, annotations=None, u=None):
+def pause(setting, annotations=None, u=None, nodes=None):
     f = facts(HarvesterUpgrade=[u or upgrade(annotations=annotations)])
+    if nodes is not None:
+        f.nodes = [{"name": n} for n in nodes]
     if setting is not None:
         f.set_settings("harvester", {"upgrade-config": setting})
     return RULES["UPGRADE-PAUSE-NOT-APPLIED"].check_fleet([], f, DEFAULTS)
@@ -151,9 +153,17 @@ def test_manual_mode_set_after_the_upgrade_started_is_a_warning():
     assert RULES["UPGRADE-PAUSE-NOT-APPLIED"].upgrade_blocker
 
 
-def test_pause_nodes_without_the_annotation_is_a_warning():
+def test_pause_nodes_in_auto_mode_passes():
+    # Harvester ignores pauseNodes unless the mode is manual: no pause map is ever written
     s = '{"nodeUpgradeOption":{"strategy":{"mode":"auto","pauseNodes":["b"]}}}'
-    assert pause(s)[1]["finding"] == 1
+    assert pause(s)[1]["pass"] == 1
+
+
+def test_manual_mode_naming_only_missing_nodes_passes():
+    # the mutator keeps only existing nodes: none left, so no annotation is written at creation either
+    assert pause(MANUAL, {SHUTDOWN: "false"}, nodes=["a", "c"])[1]["pass"] == 1
+    assert pause(MANUAL, {SHUTDOWN: "false"}, nodes=["a", "b"])[1]["finding"] == 1
+    assert pause(MANUAL, {SHUTDOWN: "false"}, nodes=[])[1]["finding"] == 1  # nodes not read: listed nodes trusted
 
 
 def test_manual_mode_with_the_annotation_passes():

@@ -585,10 +585,13 @@ def _pause_not_applied(vms, cluster, cfg):
     mode, nodes = str(strategy.get("mode") or ""), [str(n) for n in strategy.get("pauseNodes") or []]
     annotations = u["metadata"].get("annotations") or {}
     parts = []
-    if (mode == "manual" or nodes) and PAUSE_MAP not in annotations:
-        parts.append("upgrade-config asks for %s%s but the upgrade has no %s annotation: the setting was changed "
-                     "after the upgrade started and no node will be paused" % (
-                         "manual mode" if mode == "manual" else "mode %s" % (mode or "auto"),
+    # Harvester writes the pause map at creation only in manual mode, for the listed nodes that exist (all
+    # nodes when none is listed); pauseNodes alone, or naming only missing nodes, never gives a map.
+    known = {n.get("name") for n in cluster.nodes}
+    listed_exist = not nodes or not known or any(n in known for n in nodes)
+    if mode == "manual" and listed_exist and PAUSE_MAP not in annotations:
+        parts.append("upgrade-config asks for manual mode%s but the upgrade has no %s annotation: the setting was "
+                     "changed after the upgrade started and no node will be paused" % (
                          " with pauseNodes " + _names(nodes) if nodes else "", PAUSE_MAP))
     frozen = annotations.get(SHUTDOWN_ON_FAILURE)
     wanted = conf.get("shutdownVMOnMigrationFailure") is True
@@ -699,10 +702,12 @@ UPGRADE_RULES = [
          check_fleet=_cleanup_pending, upgrade_blocker=True),
     Rule("UPGRADE-PAUSE-NOT-APPLIED", "Upgrade setting changed after the upgrade started", "warning", "cluster",
          "Harvester reads the upgrade-config setting once, when the Upgrade object is created: in manual mode it "
-         "copies the nodes to pause into the harvesterhci.io/node-upgrade-pause-map annotation, and the "
+         "copies the listed nodes that exist (all nodes when none is listed) into the "
+         "harvesterhci.io/node-upgrade-pause-map annotation (pauseNodes is ignored in auto mode), and the "
          "shutdownVMOnMigrationFailure option is frozen into the harvesterhci.io/shutdown-vm-on-migration-failure "
          "annotation when the nodes start. Only the annotations count afterwards. While an upgrade is in progress, "
-         "a setting in manual mode (or with pauseNodes) on an upgrade without the pause map, or a "
+         "a setting in manual mode, naming at least one existing node or none, on an upgrade without the pause "
+         "map, or a "
          "shutdownVMOnMigrationFailure that differs from its annotation, means the change has no effect on this "
          "upgrade: the nodes are not paused, and VMs are or are not shut down as the annotation says.",
          "To pause nodes that have not reached their pre-drain yet, write the pause map annotation on the Upgrade "

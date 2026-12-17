@@ -655,9 +655,11 @@ capture time of the data.
   is absent (versions that predate it).
 - `UPGRADE-PAUSE-NOT-APPLIED` (0.15.0): Harvester reads the `upgrade-config` setting once, when the
   Upgrade object is created (the nodes to pause go into the `harvesterhci.io/node-upgrade-pause-map`
-  annotation in manual mode), and freezes `shutdownVMOnMigrationFailure` into the
+  annotation in manual mode, for the listed nodes that exist, or all nodes when none is listed;
+  `pauseNodes` is ignored in auto mode), and freezes `shutdownVMOnMigrationFailure` into the
   `harvesterhci.io/shutdown-vm-on-migration-failure` annotation when the nodes start. While an upgrade
-  is in progress, a setting in manual mode or with `pauseNodes` on an upgrade without the pause map,
+  is in progress, a setting in manual mode (with no `pauseNodes`, or naming at least one existing
+  node) on an upgrade without the pause map,
   or a `shutdownVMOnMigrationFailure` that differs from its annotation, is a warning: the change has
   no effect on this upgrade. The fix is to write the pause map annotation on the Upgrade object, for
   the nodes that have not reached their pre-drain yet.

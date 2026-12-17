@@ -22,8 +22,8 @@ older role the audit still works; the suspended pre-drain Job check is then skip
   age. The Harvester controller only reacts to a complete or failed Job, so the upgrade waits forever; the fix
   text says to set `spec.suspend` back to false on the same Job and never to delete it (it is not recreated).
 - New rule `UPGRADE-PAUSE-NOT-APPLIED` (warning, Upgrade tab): while an upgrade is in progress, `upgrade-config`
-  in manual mode or with `pauseNodes` on an upgrade without the `harvesterhci.io/node-upgrade-pause-map`
-  annotation, or a `shutdownVMOnMigrationFailure` that differs from the
+  in manual mode (with no `pauseNodes`, or naming at least one existing node; `pauseNodes` is ignored in auto
+  mode) on an upgrade without the `harvesterhci.io/node-upgrade-pause-map` annotation, or a `shutdownVMOnMigrationFailure` that differs from the
   `harvesterhci.io/shutdown-vm-on-migration-failure` annotation. The setting is read only when the upgrade
   starts. The slim Upgrade object keeps that second annotation.
 - `LONGHORN-MULTIPLE-ACTIVE-ENGINES` also reports a stray migration engine (target `longhorn/stray-engines`): a
