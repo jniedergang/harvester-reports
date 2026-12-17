@@ -417,3 +417,13 @@ def test_recent_failures_only_give_no_cluster_finding():
 def test_not_collected_gives_no_cluster_finding():
     findings, c = history([VMRecord("ns", "a")])
     assert not findings and c["na"] == 1
+
+
+# --- WIN-CLOCK-UTC: the Harvester 1.9.1 launcher (harvester/harvester#12497) -------------------------
+
+def test_win_clock_utc_covers_the_1_9_1_launcher_through_the_default_prefix():
+    from harvester_reports.rules.vm_rules import RULES_BY_ID
+    vm = VMRecord("ns", "w", os_family="windows", running=True, clock_timezone="Europe/Berlin", launcher_image=L19)
+    assert RULES_BY_ID["WIN-CLOCK-UTC"].check(vm, DEFAULTS).status == "finding"
+    vm.launcher_image = L18
+    assert RULES_BY_ID["WIN-CLOCK-UTC"].check(vm, DEFAULTS).status == "pass"
