@@ -7,6 +7,21 @@ follows [Semantic Versioning](https://semver.org/): MAJOR for incompatible CLI o
 (removed or renamed CSV columns or JSON keys); MINOR for new rules, options, CSV columns appended at
 the end and new JSON keys; PATCH for fixes.
 
+## [0.15.0] - unreleased
+
+**Upgrading: re-apply the read-only role** (`kubectl apply -f examples/rbac-readonly.yaml`, or
+`harvester-reports access create` again): it gains `get, list` on `jobs` (API group `batch`). Only the Jobs of
+`harvester-system` are read, trimmed to name, upgrade labels, `spec.suspend`, conditions and start time. With the
+older role the audit still works; the suspended pre-drain Job check is then skipped.
+
+### Upgrade rules (lot U)
+
+- New optional kind `SystemJob`: the Jobs of `harvester-system` (bundle
+  `namespaced/harvester-system/batch/v1/jobs.yaml`, live `get jobs.batch -n harvester-system`).
+- `UPGRADE-STALLED`: a pre-drain Job of the upgrade in progress with `spec.suspend: true` is critical whatever its
+  age. The Harvester controller only reacts to a complete or failed Job, so the upgrade waits forever; the fix
+  text says to set `spec.suspend` back to false on the same Job and never to delete it (it is not recreated).
+
 ## [0.14.0] - 2026-12-17
 
 **Upgrading: re-apply the read-only role** (`kubectl apply -f examples/rbac-readonly.yaml`, or

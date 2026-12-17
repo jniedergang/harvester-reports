@@ -206,7 +206,9 @@ Since 0.14.0 these pods are listed one system namespace at a time (`-n`, from th
 the role grants `get`/`list` on `namespaces`), so the pods of the other namespaces are never read;
 with an older role the namespace list is forbidden and the tool falls back to one list over all
 namespaces. The CRDs are read through kubectl's `jsonpath` output (name, Helm managed-by label and
-release annotation), never their schemas. Kubernetes RBAC cannot restrict a `list` by
+release annotation), never their schemas. Since 0.15.0 the Jobs of `harvester-system` are listed
+(`-n harvester-system` only) and reduced to their name, the Harvester upgrade labels, `spec.suspend`,
+their conditions and start time, never their pod template. Kubernetes RBAC cannot restrict a `list` by
 label, so the granted permission is wider than what is used: drop `pods` from the role if that is
 not acceptable, and `VM-MIGRATION-TARGETS` becomes not evaluable. A middle ground: keep `pods` out
 of the cluster-wide `ClusterRole` and instead grant it through a `Role` and `RoleBinding` in each
@@ -609,7 +611,10 @@ capture time of the data.
   administrator (`Node-upgrade paused`) is critical whatever the pause age, even when only paused
   nodes are left: the finding names them and how long they have been paused at least, from the last
   write of the `harvesterhci.io/node-upgrade-pause-map` annotation in the bundle's managed fields
-  ("pause age unknown" when absent, as in live mode).
+  ("pause age unknown" when absent, as in live mode). Since 0.15.0 a pre-drain Job of the upgrade
+  suspended by hand (`spec.suspend: true`, read from the Jobs of `harvester-system`) is critical
+  whatever its age too, and the finding says to unsuspend that same Job, never to delete it (it is
+  not recreated).
 - `CLUSTER-RECONCILE-PAUSED`: `spec.paused` on `clusters.cluster.x-k8s.io/local` or
   `clusters.fleet.cattle.io/local` in `fleet-local` (the official CAPI-Cluster-Pause pre-check);
   critical during an upgrade.

@@ -88,6 +88,11 @@ rules:
 - apiGroups: [""]
   resources: [namespaces]
   verbs: [get, list]
+# 0.15.0: the Jobs of harvester-system only (the upgrade pre-drain Jobs), trimmed to name, upgrade labels,
+# spec.suspend, conditions and start time (never the pod template)
+- apiGroups: ["batch"]
+  resources: [jobs]
+  verbs: [get, list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

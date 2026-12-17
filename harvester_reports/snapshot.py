@@ -21,6 +21,8 @@ KINDS = (
     "SystemPod",
     # 0.14.0: KubeVirt hotplug attachment pods (hp-volume-*) of the VM namespaces
     "HotplugPod",
+    # 0.15.0: the Jobs of harvester-system (the upgrade pre-drain and post-drain Jobs)
+    "SystemJob",
 )
 # 0.13.0 kinds: every object is reduced by its slimmer (below) as soon as it is read, live or from a
 # bundle, so that only the fields the rules use are ever held. Each slim object keeps the Kubernetes
@@ -422,6 +424,18 @@ def slim_hotplug_pod(o: dict) -> dict:
             "status": {"phase": _s(st.get("phase")), "unscheduledReason": _s(sched.get("reason"))}}
 
 
+JOB_LABELS = ("harvesterhci.io/upgrade", "harvesterhci.io/upgradeJobType", "harvesterhci.io/upgradeComponent",
+              "harvesterhci.io/node")
+
+
+def slim_job(o: dict) -> dict:
+    """jobs.batch of harvester-system (0.15.0): name, the Harvester upgrade labels, spec.suspend, the
+    conditions and the start time (never the pod template: its command, environment and image)."""
+    spec, st = _d(o.get("spec")), _d(o.get("status"))
+    return {"metadata": _meta(o, labels=JOB_LABELS, created=True), "spec": {"suspend": spec.get("suspend") is True},
+            "status": {"conditions": _conditions(st.get("conditions")), "startTime": _s(st.get("startTime"))}}
+
+
 def _owner_finished_at(pod: dict) -> str:
     """When a virt-launcher pod that is not running stopped: the latest end of its containers, else the last
     change of its Ready condition to False; empty when the pod records neither."""
@@ -473,19 +487,22 @@ SLIMMERS = {
     "LonghornBackupTarget": slim_backup_target, "NetworkFilesystem": slim_network_filesystem, "Addon": slim_addon,
     "PciDeviceClaim": slim_pci_claim, "BlockDevice": slim_block_device, "ResourceQuota": slim_resource_quota,
     "HelmChart": slim_name, "IngressClass": slim_name, "SystemPod": slim_system_pod,
-    "HotplugPod": slim_hotplug_pod,
+    "HotplugPod": slim_hotplug_pod, "SystemJob": slim_job,
 }
 
 
 def keep_item(kind: str, obj: dict) -> bool:
     """Objects of a listed kind that are kept at all: system pods of the system namespaces only (never
-    a virt-launcher pod), Helm charts of kube-system only, hotplug pods labelled kubevirt.io=hotplug-disk."""
+    a virt-launcher pod), Helm charts of kube-system only, hotplug pods labelled kubevirt.io=hotplug-disk, Jobs of
+    harvester-system only."""
     ns = str(_d(obj.get("metadata")).get("namespace") or "")
     if kind == "SystemPod":
         labels = _d(_d(obj.get("metadata")).get("labels"))
         return is_system_namespace(ns) and labels.get("kubevirt.io") != "virt-launcher"
     if kind == "HelmChart":
         return ns == "kube-system"
+    if kind == "SystemJob":
+        return ns == "harvester-system"
     if kind == "HotplugPod":
         return _d(_d(obj.get("metadata")).get("labels")).get("kubevirt.io") == HOTPLUG_LABEL
     return True

@@ -105,6 +105,24 @@ def _plan_incomplete(p) -> bool:
     return bool(p["status"].get("applying"))
 
 
+def _suspended_pre_drain(cluster, name):
+    """0.15.0: names of the suspended pre-drain Jobs of the upgrade (label harvesterhci.io/upgrade and job type
+    pre-drain, else the name <upgrade>-pre-drain-<node>); [] when the Jobs were not read."""
+    out = []
+    for j in cluster.kind_items("SystemJob") or []:
+        meta = j["metadata"]
+        labels = meta.get("labels") or {}
+        jname = meta.get("name", "")
+        if labels.get("harvesterhci.io/upgrade"):
+            ours = labels.get("harvesterhci.io/upgrade") == name and labels.get(
+                "harvesterhci.io/upgradeJobType") == "pre-drain"
+        else:
+            ours = jname.startswith(name + "-pre-drain-")
+        if ours and (j.get("spec") or {}).get("suspend"):
+            out.append(jname)
+    return sorted(out)
+
+
 def _upgrade_stalled(vms, cluster, cfg):
     items, u = _latest_upgrade(cluster)
     if items is None:
@@ -119,7 +137,8 @@ def _upgrade_stalled(vms, cluster, cfg):
     if created:
         times.append(created)
     paused = _paused_nodes(u)
-    if not times and not paused:
+    suspended = _suspended_pre_drain(cluster, name)
+    if not times and not paused and not suspended:
         return [], counts(n=1)
     ref = reference_time(cluster)
     last = max(times) if times else None
@@ -139,7 +158,7 @@ def _upgrade_stalled(vms, cluster, cfg):
             stuck_plans.append(p["metadata"].get("name", ""))
     stalled = last is not None and ref - last > limit
     # a pause during an upgrade is abnormal (maintainer decision): critical whatever its age
-    if not stalled and not stuck_plans and not paused:
+    if not stalled and not stuck_plans and not paused and not suspended:
         return [], counts(p=1)
     pending = {n: s for n, s in nodes.items() if s.get("state") != NODE_DONE}
     active = sorted(n for n in pending if n not in paused)
@@ -156,6 +175,10 @@ def _upgrade_stalled(vms, cluster, cfg):
             _age(ref - changed, floor=True), changed.strftime("%Y-%m-%d %H:%M")) if changed else "pause age unknown"
         parts.append("held by node(s) paused by the administrator: %s, %s; the upgrade cannot finish until they "
                      "are unpaused" % (_names(paused), age))
+    if suspended:
+        parts.append("pre-drain Job %s is suspended (spec.suspend true): the controller waits for it to complete "
+                     "and the upgrade never moves on; set spec.suspend back to false on the same Job and never "
+                     "delete it (it is not recreated)" % _names(suspended))
     if active and (stalled or stuck_plans):
         parts.append("nodes not done: %s" % _names("%s (%s)" % (n, pending[n].get("state") or "no state")
                                                   for n in active))
@@ -550,10 +573,14 @@ UPGRADE_RULES = [
          "by nodes paused by the administrator (Node-upgrade paused) is critical whatever the pause age: the "
          "upgrade cannot finish while they are paused; the finding names them and how long they have been "
          "paused at least (the last write of the node pause map, from the managed fields of a bundle; unknown "
-         "in live mode). A stall usually comes from a paused local cluster, expired certificates, a VM that "
-         "cannot move or an image pull.",
+         "in live mode). A pre-drain Job of the upgrade suspended by hand (spec.suspend true, in the Jobs of "
+         "harvester-system) is critical whatever its age too: the controller only reacts to a complete or failed "
+         "Job, so the upgrade waits forever. A stall usually comes from a paused local cluster, expired "
+         "certificates, a VM that cannot move or an image pull.",
          "Read the upgrade log and the nodes not done; check CLUSTER-RECONCILE-PAUSED, CERT-EXPIRY, "
-         "MANAGEDCHART-NOT-READY and the drain blockers, fix the cause, or resume the paused nodes.",
+         "MANAGEDCHART-NOT-READY and the drain blockers, fix the cause, or resume the paused nodes. For a "
+         "suspended pre-drain Job, set spec.suspend back to false on the same Job (its steps can run again "
+         "safely); never delete it: it is created only once per node and the node would stay in Pre-draining.",
          False, [HV_UPGRADE, GH + "pull/9512", GH + "issues/8240", GH + "issues/8203", GH + "issues/3863"],
          check_fleet=_upgrade_stalled, upgrade_blocker=True),
     Rule("CLUSTER-RECONCILE-PAUSED", "Local cluster reconciliation paused", "warning", "cluster",

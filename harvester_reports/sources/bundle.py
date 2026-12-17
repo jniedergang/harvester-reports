@@ -63,6 +63,9 @@ FILES = {
     ("resourcequotas.yaml", "v1"): "ResourceQuota",
     ("helmcharts.yaml", "helm.cattle.io"): "HelmChart",
     ("ingressclasses.yaml", "networking.k8s.io"): "IngressClass",
+    # 0.15.0: namespaced/harvester-system/batch/v1/jobs.yaml (the jobs.yaml of bmc.tinkerbell.org is another kind;
+    # the Jobs of other namespaces are dropped by snapshot.keep_item)
+    ("jobs.yaml", "batch"): "SystemJob",
 }
 # kinds read from a file of another kind: the pods of the system namespaces (pods.yaml, read for the
 # virt-launcher pods too); a bundle without any pods file has none of them
@@ -99,6 +102,7 @@ SLIM_KEEP = {
                   "spec": ("nodeName",),
                   "status": ("phase", "conditions", "containerStatuses")},
     "HelmChart": {"metadata": META_KEEP}, "IngressClass": {"metadata": META_KEEP},
+    "SystemJob": {"metadata": META_KEEP, "spec": ("suspend",), "status": ("conditions", "startTime")},
     "HotplugPod": {"metadata": ("name", "namespace", "labels", "ownerReferences", "creationTimestamp",
                                 "deletionTimestamp"),
                    "spec": ("nodeName", "volumes"), "status": ("phase", "conditions")},

@@ -65,6 +65,8 @@ RESOURCES = {
     "SystemPod": "pods",
     # 0.14.0: KubeVirt hotplug attachment pods (label selector below)
     "HotplugPod": "pods",
+    # 0.15.0: the Jobs of harvester-system (upgrade pre-drain and post-drain Jobs)
+    "SystemJob": "jobs.batch",
 }
 # kind -> field selector: only Warning events are listed
 FIELD_SELECTORS = {"Event": "type=Warning"}
@@ -73,7 +75,7 @@ FIELD_SELECTORS = {"Event": "type=Warning"}
 SELECTORS = {"LauncherPod": "kubevirt.io=virt-launcher", "SystemPod": "kubevirt.io!=virt-launcher",
              "HotplugPod": "kubevirt.io=hotplug-disk"}
 # kind -> the one namespace listed (instead of all namespaces)
-NAMESPACED = {"HelmChart": "kube-system"}
+NAMESPACED = {"HelmChart": "kube-system", "SystemJob": "harvester-system"}
 # kinds whose API may not exist on a cluster (Longhorn not installed, older Harvester): absence is not an error
 OPTIONAL = ("LonghornVolume", "LonghornSetting", "LonghornNode", "VlanStatus", "Ksmtuned") + tuple(SLIM_KINDS)
 # 0.14.0 (nit N1): resources listed besides the kinds: the namespace names, so that the system pods are

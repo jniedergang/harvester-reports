@@ -171,6 +171,16 @@ HEALTHY = {
                  "volumes": [{"name": "win-sql-data", "persistentVolumeClaim": {"claimName": "win-sql-data"}},
                              {"name": "hotplug-disks", "emptyDir": {}}]},
         "status": {"phase": "Running", "conditions": _ready() + _ready("PodScheduled")}}]),
+    # 0.15.0: a finished pre-drain Job of the (succeeded) fixture upgrade
+    "SystemJob": ("namespaced/harvester-system/batch/v1/jobs.yaml", [{
+        "apiVersion": "batch/v1", "kind": "Job", "metadata": _meta("hvst-upgrade-abcde-pre-drain-node-a",
+                                                                   "harvester-system", labels={
+            "harvesterhci.io/upgrade": "hvst-upgrade-abcde", "harvesterhci.io/upgradeJobType": "pre-drain",
+            "harvesterhci.io/upgradeComponent": "node", "harvesterhci.io/node": "node-a"}),
+        "spec": {"suspend": False, "backoffLimit": 6, "template": {"spec": {"containers": [
+            {"name": "apply", "image": "rancher/harvester-upgrade", "env": [{"name": "TOKEN", "value": "secret"}]}]}}},
+        "status": {"conditions": [{"type": "Complete", "status": "True", "lastTransitionTime": T0}],
+                   "startTime": T0, "succeeded": 1}}]),
 }
 KINDS = tuple(HEALTHY)
 

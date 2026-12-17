@@ -82,6 +82,8 @@ def readonly_manifests(namespace: str = "default") -> List[dict]:
             rule(["networking.k8s.io"], ["ingressclasses"]),
             # 0.14.0: namespace names, to list the system pods namespace by namespace
             rule([""], ["namespaces"]),
+            # 0.15.0: the Jobs of harvester-system (upgrade pre-drain Jobs)
+            rule(["batch"], ["jobs"]),
         ]},
         {"apiVersion": RBAC_V1, "kind": "ClusterRoleBinding", "metadata": {"name": READONLY_ROLE},
          "roleRef": {"apiGroup": RBAC_API, "kind": "ClusterRole", "name": READONLY_ROLE},
