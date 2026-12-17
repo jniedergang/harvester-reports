@@ -59,6 +59,11 @@
                        conf\cloudbase-init.conf: state = set (detail = the value), not set or no file
         ghost_device   non-present PnP devices of PCI vendor 15AD (VMware): name = friendly name,
                        state = device class, detail = instance id
+        unavailable    a source that could not be read (Get-PnpDevice missing before Windows Server
+                       2016, a registry, service or file error): name = program, service, config or
+                       ghost_device, state = the service or option, detail = the reason; the matching
+                       rule is then not evaluable instead of a pass
+    A 32-bit PowerShell on 64-bit Windows runs the script again in the 64-bit one (sysnative).
     Everything is read with Get-ItemProperty, Get-Service, Get-Content and Get-PnpDevice; nothing is
     removed or changed.
 
@@ -121,6 +126,25 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+
+# A 32-bit PowerShell on 64-bit Windows (some management agents start one) sees the 32-bit registry view
+# under HKLM:\SOFTWARE: the software rows would miss 64-bit programs. Run again in the 64-bit PowerShell.
+if ($SoftwareOutFile -and [Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    $native = Join-Path $env:windir 'sysnative\WindowsPowerShell\v1.0\powershell.exe'
+    if (Test-Path -LiteralPath $native) {
+        $forward = @()
+        foreach ($p in $PSBoundParameters.GetEnumerator()) {
+            if ($p.Value -is [System.Management.Automation.SwitchParameter]) {
+                if ($p.Value.IsPresent) { $forward += ('-' + $p.Key) }
+            } else {
+                $forward += @(('-' + $p.Key), [string]$p.Value)
+            }
+        }
+        & $native -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @forward
+        exit $LASTEXITCODE
+    }
+    Write-Warning '32-bit PowerShell on 64-bit Windows: 64-bit programs may be missed in the software rows'
+}
 
 function ConvertTo-CsvField([string]$Value) {
     if ($Value -match '[",\r\n]') {
@@ -232,18 +256,29 @@ function Get-MetadataServices([string[]]$Lines) {
     return $null
 }
 
+function Get-ErrorText($ErrorRecord) {
+    # one line: the reason goes into a CSV cell
+    return (([string]$ErrorRecord.Exception.Message) -replace '\s+', ' ').Trim()
+}
+
 function Get-SoftwareRows([string]$Namespace, [string]$VmName, [bool]$NoHeader) {
     $out = New-Object System.Collections.Generic.List[string]
     if (-not $NoHeader) { $out.Add($SoftwareHeader) }
     $prefix = @($Namespace, $VmName)
     # first: the VM was collected, even when nothing below is found
     $out.Add((Format-CsvRow ($prefix + @('', '', '', '', ''))))
+    # A source that cannot be read gives a row of kind unavailable (name = the source, state = the item,
+    # detail = the reason) instead of nothing, so its rule is not evaluable rather than a pass.
     $cloudbase = $false
     $cloudbaseDirs = @()
+    $registryErrors = @()
     try {
-        $entries = @(Get-ItemProperty -Path $UninstallKeys -ErrorAction SilentlyContinue)
+        $entries = @(Get-ItemProperty -Path $UninstallKeys -ErrorAction SilentlyContinue -ErrorVariable registryErrors)
+        # an odd value in one key also gives an error: only nothing read at all counts as unreadable
+        if ($entries.Count -eq 0 -and @($registryErrors).Count -gt 0) { throw @($registryErrors)[0] }
     } catch {
         Write-Warning ('cannot read the Uninstall registry keys: ' + $_)
+        $out.Add((Format-CsvRow ($prefix + @('unavailable', 'program', '', '', (Get-ErrorText $_)))))
         $entries = @()
     }
     $seen = @{}
@@ -263,34 +298,50 @@ function Get-SoftwareRows([string]$Namespace, [string]$VmName, [bool]$NoHeader) 
         }
     }
     foreach ($serviceName in $SoftwareServices) {
-        $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+        try {
+            $service = Get-Service -Name $serviceName -ErrorAction Stop
+        } catch {
+            if ([string]$_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*') { continue }
+            Write-Warning ('cannot query the service ' + $serviceName + ': ' + $_)
+            $out.Add((Format-CsvRow ($prefix + @('unavailable', 'service', '', $serviceName, (Get-ErrorText $_)))))
+            continue
+        }
         if (-not $service) { continue }
         if ($serviceName -eq 'cloudbase-init') { $cloudbase = $true }
         $out.Add((Format-CsvRow ($prefix + @('service', $serviceName, '', [string](Get-Prop $service 'Status'),
             [string](Get-Prop $service 'StartType')))))
     }
     if ($cloudbase) {
-        if ($env:ProgramFiles) { $cloudbaseDirs += (Join-Path $env:ProgramFiles 'Cloudbase Solutions\Cloudbase-Init') }
-        $state = 'no file'
-        $value = ''
+        # ProgramW6432 is the 64-bit Program Files folder even in a 32-bit process
+        $programFiles = $env:ProgramW6432
+        if (-not $programFiles) { $programFiles = $env:ProgramFiles }
+        if ($programFiles) { $cloudbaseDirs += (Join-Path $programFiles 'Cloudbase Solutions\Cloudbase-Init') }
+        $row = @('config', 'metadata_services', '', 'no file', '')
         foreach ($dir in $cloudbaseDirs) {
             $conf = Join-Path (Join-Path $dir 'conf') 'cloudbase-init.conf'
             if (-not (Test-Path -LiteralPath $conf)) { continue }
-            $found = Get-MetadataServices @(Get-Content -LiteralPath $conf)
-            if ($null -eq $found) { $state = 'not set' } else { $state = 'set'; $value = $found }
+            try {
+                $found = Get-MetadataServices @(Get-Content -LiteralPath $conf -ErrorAction Stop)
+                if ($null -eq $found) { $row[3] = 'not set' } else { $row[3] = 'set'; $row[4] = $found }
+            } catch {
+                Write-Warning ('cannot read ' + $conf + ': ' + $_)
+                $row = @('unavailable', 'config', '', 'metadata_services', (Get-ErrorText $_))
+            }
             break
         }
-        $out.Add((Format-CsvRow ($prefix + @('config', 'metadata_services', '', $state, $value))))
+        $out.Add((Format-CsvRow ($prefix + $row)))
     }
     try {
+        # Get-PnpDevice exists from Windows 10 / Server 2016: before, the CommandNotFound lands here
         $devices = @(Get-PnpDevice -ErrorAction Stop | Where-Object {
             [string](Get-Prop $_ 'InstanceId') -match '^PCI\\VEN_15AD&' })
     } catch {
         Write-Warning ('cannot list the PnP devices: ' + $_)
+        $out.Add((Format-CsvRow ($prefix + @('unavailable', 'ghost_device', '', '', (Get-ErrorText $_)))))
         $devices = @()
     }
     foreach ($device in $devices) {
-        # Present exists from Windows Server 2016; before, a non-present device has the status Unknown
+        # Present may be missing on an older PnpDevice module; a non-present device then has the status Unknown
         $present = Get-Prop $device 'Present'
         if ($null -eq $present) { $present = ([string](Get-Prop $device 'Status') -ne 'Unknown') }
         if ($present) { continue }

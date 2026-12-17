@@ -716,7 +716,10 @@ capture time of the data.
   (`service`, `state` the status, `detail` the start type), the `metadata_services` line of
   `cloudbase-init.conf` (`config`, `state` `set`, `not set` or `no file`, `detail` the value) and the
   non-present PnP devices of PCI vendor `15AD` (`ghost_device`, `name` the device name, `state` its class,
-  `detail` its instance id). Nothing runs through the guest agent. The `cluster` column and
+  `detail` its instance id). A source that cannot be read (no `Get-PnpDevice` before Windows Server 2016,
+  a registry, service or file error) gives a row of `kind` `unavailable` (`name` the source, `detail` the
+  reason), and the rule that needs it is not evaluable rather than a pass. A 32-bit PowerShell on 64-bit
+  Windows runs the script again in the 64-bit one. Nothing runs through the guest agent. The `cluster` column and
   `--cluster-name` filtering work as for `--drivers-csv`; see `examples/guest-software.csv`. Without it,
   every VM says "guest software comes from the guest collector (--guest-software-csv)"; a VM missing from
   the file says "no row for this VM in the guest software CSV", and the rules `GUEST-VMWARE-TOOLS-LEFTOVER`,
@@ -1104,8 +1107,10 @@ Where some rules get their data:
   program or the `VMTools` service. cloudbase-init (program or service): a finding when the VM has no
   `cloudInitNoCloud` or `cloudInitConfigDrive` volume, when `metadata_services` names a VMware or OVF
   service, or when it names no service that reads the VM's cloud-init disk (`NoCloudConfigDriveService`
-  for NoCloud, `ConfigDriveService` for ConfigDrive); not evaluable when the line was not read and nothing
-  else is wrong. Ghost devices: every non-present VMware device, network adapters first (they can keep a
+  for NoCloud, `ConfigDriveService` for ConfigDrive). A file without the line uses cloudbase-init's
+  default list, which has `ConfigDriveService` but no NoCloud service; not evaluable when the file was not
+  read and nothing else is wrong. A source the collector could not read makes its rule not evaluable,
+  unless another source already gives a finding. Ghost devices: every non-present VMware device, network adapters first (they can keep a
   static IP address), five named and the rest counted.
 - `VM-OVERCOMMIT-STALE` (0.10.0) redoes the Harvester webhook's arithmetic on the exact quantities
   of the VM template: expected cpu request = `limits.cpu` in millicores x 100 / cpu ratio (integer

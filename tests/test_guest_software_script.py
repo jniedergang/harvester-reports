@@ -31,6 +31,13 @@ def test_header_and_parameter_are_documented():
         assert needle in text, needle
 
 
+def test_a_32_bit_powershell_restarts_in_the_64_bit_one():
+    # HKLM:\SOFTWARE and $env:ProgramFiles are redirected in a 32-bit process on 64-bit Windows
+    text = _text()
+    assert "Is64BitOperatingSystem" in text and "sysnative\\WindowsPowerShell" in text
+    assert "ProgramW6432" in text
+
+
 def test_the_software_part_only_reads():
     m = re.search(r"(?ms)^function Get-SoftwareRows\b.*?\n\}\n", _text())
     assert m
@@ -47,10 +54,13 @@ MOCKS = r"""
 $global:softwareCalls = 0
 $global:noSoftware = $false
 $global:pnpFails = $false
+$global:registryFails = $false
+$global:serviceFails = $false
 function Get-ItemProperty {
     [CmdletBinding()]
     param([string[]]$Path)
     $global:softwareCalls++
+    if ($global:registryFails) { Write-Error 'Requested registry access is not allowed.'; return }
     if ($global:noSoftware) { return @() }
     if (@($Path).Count -ne 2 -or $Path[1] -notmatch 'WOW6432Node') { throw 'expected the 64 and 32 bit keys' }
     return @(
@@ -64,7 +74,11 @@ function Get-ItemProperty {
 function Get-Service {
     [CmdletBinding()]
     param([string]$Name)
-    if ($global:noSoftware) { return }
+    if ($global:serviceFails -and $Name -eq 'VMTools') { throw 'Access is denied' }
+    if ($global:noSoftware) {
+        Write-Error -Message "Cannot find any service with service name '$Name'." -ErrorId NoServiceFoundForGivenName
+        return
+    }
     switch ($Name) {
         'VMTools' { return [PSCustomObject]@{ Name = 'VMTools'; Status = 'Running'; StartType = 'Automatic' } }
         'cloudbase-init' { return [PSCustomObject]@{ Name = 'cloudbase-init'; Status = 'Stopped'; StartType = 'Manual' } }
@@ -109,10 +123,14 @@ def _run(tmp_path, args, tail, conf=CONF, mocks=MOCKS):
     assert "\n'@" not in src
     wrapper = tmp_path / "run.ps1"
     setup = "New-Item -ItemType Directory -Force -Path /tmp/cbi/conf | Out-Null\n"
-    if conf is not None:
+    if conf == "DIR":  # a directory where the file should be: Get-Content fails
+        setup += ("Remove-Item -Force -ErrorAction SilentlyContinue /tmp/cbi/conf/cloudbase-init.conf\n"
+                  "New-Item -ItemType Directory -Force -Path /tmp/cbi/conf/cloudbase-init.conf | Out-Null\n")
+    elif conf is not None:
+        setup += "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue /tmp/cbi/conf/cloudbase-init.conf\n"
         setup += "[System.IO.File]::WriteAllText('/tmp/cbi/conf/cloudbase-init.conf', @'\n%s\n'@)\n" % conf
     else:
-        setup += "Remove-Item -Force -ErrorAction SilentlyContinue /tmp/cbi/conf/cloudbase-init.conf\n"
+        setup += "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue /tmp/cbi/conf/cloudbase-init.conf\n"
     wrapper.write_text("$ErrorActionPreference = 'Stop'\n" + mocks + setup + "$src = @'\n" + src + "\n'@\n"
                        "[System.IO.File]::WriteAllText('/tmp/c.ps1', $src)\n"
                        "& /tmp/c.ps1 " + args + "\n" + tail)
@@ -164,8 +182,45 @@ def test_a_failing_pnp_listing_keeps_the_other_rows(tmp_path):
     broken = MOCKS + "$global:pnpFails = $true\n"
     lines, warnings = _run(tmp_path, "-Namespace prod -VmName app01 -OutFile /tmp/d.csv -SoftwareOutFile /tmp/s.csv",
                            "Get-Content /tmp/s.csv | Write-Output\n", mocks=broken)
-    assert lines == EXPECTED[:-2]
+    # a marker row, so the ghost device rule says na instead of pass
+    assert lines == EXPECTED[:-2] + ["prod,app01,unavailable,ghost_device,,,PnP unavailable"]
     assert len(warnings) == 1 and "PnP" in warnings[0]
+
+
+@pytest.mark.skipif(PWSH is None, reason=SKIP_REASON)
+def test_a_missing_get_pnpdevice_writes_a_marker(tmp_path):
+    # Windows Server 2012 R2 has no PnpDevice module
+    gone = MOCKS + "Remove-Item function:Get-PnpDevice\n"
+    lines, _ = _run(tmp_path, "-Namespace prod -VmName app01 -OutFile /tmp/d.csv -SoftwareOutFile /tmp/s.csv",
+                    "Get-Content /tmp/s.csv | Write-Output\n", mocks=gone)
+    lines = lines[lines.index(HEADER):]  # the long warning wraps over several lines
+    assert lines[:-1] == EXPECTED[:-2]
+    assert lines[-1].startswith("prod,app01,unavailable,ghost_device,,,") and "Get-PnpDevice" in lines[-1]
+
+
+@pytest.mark.skipif(PWSH is None, reason=SKIP_REASON)
+def test_unreadable_registry_service_and_conf_write_markers(tmp_path):
+    broken = MOCKS + "$global:registryFails = $true\n$global:serviceFails = $true\n"
+    lines, warnings = _run(tmp_path, "-Namespace prod -VmName app01 -OutFile /tmp/d.csv -SoftwareOutFile /tmp/s.csv",
+                           "Get-Content /tmp/s.csv | Write-Output\n", mocks=broken)
+    assert lines[:5] == [HEADER, "prod,app01,,,,,",
+                         "prod,app01,unavailable,program,,,Requested registry access is not allowed.",
+                         "prod,app01,unavailable,service,,VMTools,Access is denied",
+                         "prod,app01,service,cloudbase-init,,Stopped,Manual"]
+    assert len(warnings) == 2
+    # cloudbase-init.conf exists but cannot be read
+    lines, warnings = _run(tmp_path, "-Namespace prod -VmName app01 -OutFile /tmp/d.csv -SoftwareOutFile /tmp/s.csv",
+                           "Get-Content /tmp/s.csv | Write-Output\n", conf="DIR")
+    marker = [l for l in lines if ",metadata_services," in l]
+    assert len(marker) == 1 and marker[0].startswith("prod,app01,unavailable,config,,metadata_services,")
+    assert any("cloudbase-init.conf" in w for w in warnings)
+
+
+@pytest.mark.skipif(PWSH is None, reason=SKIP_REASON)
+def test_absent_services_are_not_markers(tmp_path):
+    lines, warnings = _run(tmp_path, "-Namespace prod -VmName app01 -OutFile /tmp/d.csv -SoftwareOutFile /tmp/s.csv",
+                           "Get-Content /tmp/s.csv | Write-Output\n", mocks=MOCKS + "$global:noSoftware = $true\n")
+    assert lines == [HEADER, "prod,app01,,,,,"] and warnings == []
 
 
 @pytest.mark.skipif(PWSH is None, reason=SKIP_REASON)

@@ -158,6 +158,15 @@ def _guest_software_scope(vm):
     return None
 
 
+def _unavailable(vm, source, items=None):
+    """The na reason when the collector could not read this source (for these items: service names), else ""."""
+    for x in entries(vm, "unavailable"):
+        if x["name"].lower() == source and (items is None or not x["state"] or x["state"].lower() in items):
+            return "%s%s could not be read in the guest: %s" % (
+                source, " " + x["state"] if x["state"] else "", x["detail"] or "no reason given")
+    return ""
+
+
 def _program_text(p):
     return ("%s %s" % (p["name"], p["version"])).strip()
 
@@ -173,16 +182,33 @@ def _vmware_tools(vms, cluster, cfg):
             return out
         items = [_program_text(p) for p in entries(vm, "program") if p["name"].lower().startswith("vmware tools")]
         items += [_service_text(s) for s in entries(vm, "service") if s["name"].lower() == "vmtools"]
-        return ("finding", ", ".join(items)) if items else ("pass", "")
+        if items:
+            return ("finding", ", ".join(items))
+        missing = _unavailable(vm, "program") or _unavailable(vm, "service", ("vmtools",))
+        return ("na", missing) if missing else ("pass", "")
     return evaluate("GUEST-VMWARE-TOOLS-LEFTOVER", "warning", vms, check)
 
 
+# cloudbase-init's built-in metadata_services, used when cloudbase-init.conf has no such line
+# (https://github.com/cloudbase/cloudbase-init/blob/master/cloudbaseinit/conf/default.py): no NoCloud service
+CBI_DEFAULT_SERVICES = ("cloudbaseinit.metadata.services.httpservice.HttpService",
+                        "cloudbaseinit.metadata.services.configdrive.ConfigDriveService",
+                        "cloudbaseinit.metadata.services.ec2service.EC2Service",
+                        "cloudbaseinit.metadata.services.maasservice.MaaSHttpService",
+                        "cloudbaseinit.metadata.services.cloudstack.CloudStack",
+                        "cloudbaseinit.metadata.services.opennebulaservice.OpenNebulaService")
+
+
 def _metadata_services(vm):
-    """The metadata_services classes of cloudbase-init.conf, None when the line was not read."""
+    """(metadata_services classes of cloudbase-init.conf, whether that is the default list), (None, reason) when
+    the file was not read."""
     conf = next((c for c in entries(vm, "config") if c["name"].lower() == "metadata_services"), None)
-    if conf is None or conf["state"].lower() != "set":
-        return None
-    return [x.strip() for x in conf["detail"].split(",") if x.strip()]
+    state = conf["state"].lower() if conf else ""
+    if state == "set":
+        return [x.strip() for x in conf["detail"].split(",") if x.strip()], False
+    if state == "not set":
+        return list(CBI_DEFAULT_SERVICES), True
+    return None, (_unavailable(vm, "config") or "cloudbase-init.conf not found or not read")
 
 
 def _serves(service, source):
@@ -202,8 +228,9 @@ def _cloudbase_init(vms, cluster, cfg):
         found = [_program_text(p) for p in entries(vm, "program") if "cloudbase-init" in p["name"].lower()]
         found += [_service_text(s) for s in entries(vm, "service") if s["name"].lower() == "cloudbase-init"]
         if not found:
-            return ("pass", "")
-        services = _metadata_services(vm)
+            missing = _unavailable(vm, "program") or _unavailable(vm, "service", ("cloudbase-init",))
+            return ("na", missing) if missing else ("pass", "")
+        services, default = _metadata_services(vm)
         vmware = [x.rsplit(".", 1)[-1] for x in services or [] if "vmware" in x.lower() or "ovf" in x.lower()]
         notes = []
         disks = [d.get("source") for d in vm.disks if d.get("source") in CLOUD_INIT_SOURCES]
@@ -213,12 +240,13 @@ def _cloudbase_init(vms, cluster, cfg):
             notes.append("metadata_services names %s" % ", ".join(vmware))
         if not notes:
             if services is None:
-                return ("na", "cloudbase-init metadata_services not read")
+                return ("na", "cloudbase-init metadata_services unknown: %s" % default)
             missing = [s for s in disks if not any(_serves(x, s) for x in services)]
             if not missing:
                 return ("pass", "")
-            notes.append("metadata_services has no service for the %s disk (%s)" % (
-                missing[0], "NoCloudConfigDriveService" if missing[0] == "cloudInitNoCloud" else "ConfigDriveService"))
+            notes.append("metadata_services%s has no service for the %s disk (%s)" % (
+                " (not set, cloudbase-init's default list)" if default else "", missing[0],
+                "NoCloudConfigDriveService" if missing[0] == "cloudInitNoCloud" else "ConfigDriveService"))
         return ("finding", "%s: %s" % (", ".join(found), "; ".join(notes)))
     return evaluate("GUEST-CLOUDBASE-INIT", "warning", vms, check)
 
@@ -230,7 +258,8 @@ def _ghost_devices(vms, cluster, cfg):
             return out
         devices = sorted(entries(vm, "ghost_device"), key=lambda d: d["state"].lower() != "net")  # stable
         if not devices:
-            return ("pass", "")
+            missing = _unavailable(vm, "ghost_device")
+            return ("na", missing) if missing else ("pass", "")
         shown = ", ".join(("%s (%s)" % (d["name"], d["state"])) if d["state"] else d["name"]
                           for d in devices[:GHOST_DEVICES_SHOWN])
         more = len(devices) - GHOST_DEVICES_SHOWN
@@ -319,8 +348,10 @@ WINDOWS_RULES = [
          "service) is present while the VM has no cloud-init disk (cloudInitNoCloud or cloudInitConfigDrive "
          "volume), or while the `metadata_services` line of `cloudbase-init.conf` names a VMware or OVF "
          "service, or names no service that reads the VM's cloud-init disk (NoCloudConfigDriveService for "
-         "cloudInitNoCloud, ConfigDriveService for cloudInitConfigDrive). Pass when that service is listed; "
-         "not evaluable when the line was not read and nothing else is wrong. Read in the guest by "
+         "cloudInitNoCloud, ConfigDriveService for cloudInitConfigDrive). Pass when that service is listed. A "
+         "cloudbase-init.conf without the line uses the built-in default list (HttpService, "
+         "ConfigDriveService, EC2Service, MaaSHttpService, CloudStack, OpenNebulaService: no NoCloud service); "
+         "not evaluable when the file was not read and nothing else is wrong. Read in the guest by "
          "`scripts/collect-guest-drivers.ps1 -SoftwareOutFile`.",
          "Uninstall cloudbase-init if the VM does not use it; otherwise give the VM a cloud-init disk and set "
          "`metadata_services` in `cloudbase-init.conf` to the service that reads it "

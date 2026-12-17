@@ -12,6 +12,9 @@ An entry is a dict {"kind", "name", "version", "state", "detail"}, one per CSV r
                    detail = the value
     ghost_device   non-present PnP device of PCI vendor 15AD (VMware): name = friendly name,
                    state = device class (Net, SCSIAdapter...), detail = instance id
+    unavailable    a source the collector could not read: name = program, service, config or
+                   ghost_device, state = the service or option, detail = the reason; the rules
+                   that need that source say na unless another source already gives a finding
 The collector writes one row with an empty kind first: the VM was collected, so a VM with nothing
 found has an empty list (rules pass), while a VM missing from the file has None (rules say na).
 """

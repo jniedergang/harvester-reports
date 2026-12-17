@@ -52,7 +52,9 @@ older role the audit still works; the suspended pre-drain Job check is then skip
   VMware Tools and cloudbase-init programs (Uninstall registry keys, 64 and 32 bit), the `VMTools` and
   `cloudbase-init` services, the `metadata_services` line of `cloudbase-init.conf` and the non-present PnP
   devices of PCI vendor `15AD` (columns `namespace,vm,kind,name,version,state,detail`, one row with an empty
-  `kind` first, `-NoHeader` applies). Without the parameter nothing of it is read. See
+  `kind` first, `-NoHeader` applies). A source that cannot be read (no `Get-PnpDevice` before Windows Server
+  2016, a registry, service or file error) gives a row of `kind` `unavailable`, so its rule is not evaluable
+  rather than a pass; a 32-bit PowerShell on 64-bit Windows runs the script again in the 64-bit one. Without the parameter nothing of it is read. See
   `examples/guest-software.csv` (also in the release zip).
 - `--guest-software-csv FILE` (API `audit(..., guest_software_csv=...)`), bundle and live: loads that file
   into `VmRecord.guest_software` (with `guest_software_reason` when a VM has none), with the same `cluster`
@@ -61,7 +63,8 @@ older role the audit still works; the suspended pre-drain Job check is then skip
 - New rules, Windows VMs only, not evaluable for a VM without rows in the file:
   `GUEST-VMWARE-TOOLS-LEFTOVER` (warning, VMware Tools program or `VMTools` service), `GUEST-CLOUDBASE-INIT`
   (warning, cloudbase-init present while the VM has no cloud-init disk, or its `metadata_services` names a
-  VMware or OVF service or no service reading the VM's cloud-init disk), `GUEST-VMWARE-GHOST-DEVICES` (info,
+  VMware or OVF service or no service reading the VM's cloud-init disk; without the line, cloudbase-init's default
+  list, which has no NoCloud service), `GUEST-VMWARE-GHOST-DEVICES` (info,
   non-present VMware devices, network adapters first).
 - The VM side panel gains a "Guest software" section listing what was found, or why there is no data.
 

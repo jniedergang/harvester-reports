@@ -123,9 +123,49 @@ def test_service_for_the_other_disk_kind_is_a_finding():
 
 
 def test_metadata_services_unknown_with_a_disk_is_not_evaluable():
-    for software in (cbi(state=None), cbi(state="not set"), cbi(state="no file")):
+    for software in (cbi(state=None), cbi(state="no file")):
         findings, counts = run(CBI, [vm(software, cloud_init="cloudInitNoCloud")])
         assert findings == [] and counts == {"pass": 0, "finding": 0, "na": 1}
+    unreadable = cbi(state=None) + [e("unavailable", "config", state="metadata_services", detail="Access denied")]
+    from harvester_reports.rules import windows_rules
+    rule = windows_rules._cloudbase_init([vm(unreadable, cloud_init="cloudInitNoCloud")], None, DEFAULTS)
+    assert rule[1]["na"] == 1
+
+
+def test_metadata_services_not_set_uses_the_default_list():
+    # cloudbase-init's default list (cloudbaseinit/conf/default.py) has ConfigDriveService but no NoCloud service
+    (f,), _ = run(CBI, [vm(cbi(state="not set"), cloud_init="cloudInitNoCloud")])
+    assert "no service for the cloudInitNoCloud disk" in f.detail and "default list" in f.detail
+    assert run(CBI, [vm(cbi(state="not set"), cloud_init="cloudInitConfigDrive")])[1]["pass"] == 1
+
+
+# ---- sources the collector could not read --------------------------------------------------------
+
+def unavailable(source, item="", reason="cannot read"):
+    return e("unavailable", source, state=item, detail=reason)
+
+
+def test_unreadable_sources_are_not_evaluable_never_pass():
+    cases = [(TOOLS, [unavailable("program")]), (TOOLS, [unavailable("service", "VMTools")]),
+             (CBI, [unavailable("program")]), (CBI, [unavailable("service", "cloudbase-init")]),
+             (GHOST, [unavailable("ghost_device", reason="Get-PnpDevice not recognized")])]
+    for rid, software in cases:
+        findings, counts = run(rid, [vm(software)])
+        assert findings == [] and counts == {"pass": 0, "finding": 0, "na": 1}, (rid, software)
+    from harvester_reports.rules import windows_rules
+    status = windows_rules._unavailable(vm([unavailable("ghost_device", reason="Get-PnpDevice not recognized")]),
+                                        "ghost_device")
+    assert "Get-PnpDevice not recognized" in status  # the na detail carries the reason
+
+
+def test_a_marker_for_another_source_does_not_hide_a_pass_or_a_finding():
+    assert run(TOOLS, [vm([unavailable("ghost_device"), unavailable("service", "cloudbase-init")])])[1]["pass"] == 1
+    assert run(GHOST, [vm([unavailable("program")])])[1]["pass"] == 1
+    # a hit from the readable source is still a finding
+    _, counts = run(TOOLS, [vm([unavailable("program"), e("service", "VMTools", state="Running")])])
+    assert counts["finding"] == 1
+    _, counts = run(GHOST, [vm([unavailable("ghost_device"), e("ghost_device", "vmxnet3", state="Net")])])
+    assert counts["finding"] == 1
 
 
 # ---- GUEST-VMWARE-GHOST-DEVICES -------------------------------------------------------------------
