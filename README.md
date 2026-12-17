@@ -569,7 +569,7 @@ state are left out), and the rule texts say which transient state could still sh
   with more than one engine, one of them inactive, stopped and without a node, while the volume has no
   migration requested or running (`spec.migrationNodeID` and `status.currentMigrationNodeID` empty): a
   migration engine left behind, which makes the automatic engine upgrade and the migration wait on
-  each other forever (longhorn/longhorn#14793). Critical when the volume `status.currentImage` differs
+  each other forever (longhorn/longhorn#14798). Critical when the volume `status.currentImage` differs
   from `spec.image`, a warning otherwise; not evaluable when such an engine exists and the volumes
   were not read. The engines and volumes keep their engine images for it.
 - `LONGHORN-ORPHAN-INSTANCE` compares the processes each instance manager runs with the Engine and

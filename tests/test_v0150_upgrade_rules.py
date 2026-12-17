@@ -188,7 +188,7 @@ def test_no_upgrade_in_progress_passes_and_missing_data_is_na():
     assert RULES["UPGRADE-PAUSE-NOT-APPLIED"].check_fleet([], facts(), DEFAULTS)[1]["na"] == 1  # upgrades not read
 
 
-# --- LONGHORN-MULTIPLE-ACTIVE-ENGINES: stray migration engine (longhorn#14793) ----------------------
+# --- LONGHORN-MULTIPLE-ACTIVE-ENGINES: stray migration engine (longhorn#14798) ----------------------
 
 from harvester_reports.model import slim_longhorn_volume  # noqa: E402
 from harvester_reports.rules.longhorn_rules import LONGHORN_RULES  # noqa: E402

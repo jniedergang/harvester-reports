@@ -29,7 +29,7 @@ older role the audit still works; the suspended pre-drain Job check is then skip
 - `LONGHORN-MULTIPLE-ACTIVE-ENGINES` also reports a stray migration engine (target `longhorn/stray-engines`): a
   volume with more than one engine, one of them inactive, stopped and without a node, while no migration is
   requested or running. The live engine upgrade and the migration then wait on each other forever
-  (longhorn/longhorn#14793). Critical when the volume `status.currentImage` differs from `spec.image`, a warning
+  (longhorn/longhorn#14798). Critical when the volume `status.currentImage` differs from `spec.image`, a warning
   otherwise. Engines keep `spec.image` and `status.currentImage`, volumes `spec.image` and `status.currentImage`.
 - New rule `VM-UEFI-FLASH-SIZE` (warning, critical while an upgrade to 1.9 is in progress, Upgrade tab): a running
   UEFI VM without Secure Boot on a virt-launcher image of `launcher_images_uefi_2mb` (new config key, default the

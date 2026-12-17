@@ -13,7 +13,7 @@ from harvester_reports.rules.common import counts, parse_time, reference_time
 
 LH_ENGINES_6642 = "https://github.com/longhorn/longhorn/issues/6642"
 HV_ENGINES_7679 = "https://github.com/harvester/harvester/issues/7679"
-LH_STRAY_14793 = "https://github.com/longhorn/longhorn/issues/14793"
+LH_STRAY_14798 = "https://github.com/longhorn/longhorn/issues/14798"
 LH_STRAY_7833 = "https://github.com/longhorn/longhorn/issues/7833"
 LH_ORPHAN_6764 = "https://github.com/longhorn/longhorn/issues/6764"
 HV_ORPHAN_7325 = "https://github.com/harvester/harvester/issues/7325"
@@ -115,7 +115,7 @@ def _multiple_active_engines(vms, cluster, cfg):
 
 
 def _stray_engines(engines, volumes):
-    """0.15.0 (longhorn#14793): [(volume, stray engine names, (current image, wanted image) or None)] of the
+    """0.15.0 (longhorn#14798): [(volume, stray engine names, (current image, wanted image) or None)] of the
     volumes with more than one engine, one of them inactive, stopped and without a node, while neither migration
     field of the volume is set; the volume image pair is set when its engine upgrade has not finished (the live
     engine upgrade and the migration then wait on each other). gap: such an engine exists but the volumes were
@@ -679,7 +679,7 @@ LONGHORN_RULES = [
          "than one engine, one of them inactive, stopped and without a node (a migration engine just created), "
          "while the volume has neither spec.migrationNodeID nor status.currentMigrationNodeID set. A migration "
          "created then cancelled can leave it behind; the automatic engine upgrade then waits for one engine and "
-         "the migration waits for the upgrade, forever (longhorn#14793). Critical when the volume "
+         "the migration waits for the upgrade, forever (longhorn#14798). Critical when the volume "
          "status.currentImage differs from spec.image (that engine upgrade is already blocked), a warning "
          "otherwise. Not evaluable when such an engine exists and the volumes were not read.",
          "Identify the engine that is not on the volume's current node or has no active replica and delete that "
@@ -688,7 +688,7 @@ LONGHORN_RULES = [
          "that is inactive, stopped and without a node (check spec.active, spec.nodeID and status.currentState "
          "first, with a resourceVersion precondition), never the active one; Longhorn then finishes the engine "
          "upgrade. Before raising concurrent-automatic-engine-upgrade-per-node-limit, check that no volume has one.",
-         False, [LH_ENGINES_6642, HV_ENGINES_7679, LH_STRAY_14793, LH_STRAY_7833],
+         False, [LH_ENGINES_6642, HV_ENGINES_7679, LH_STRAY_14798, LH_STRAY_7833],
          check_fleet=_multiple_active_engines, upgrade_blocker=True),
     Rule("LONGHORN-ORPHAN-INSTANCE", "Orphaned Longhorn engine or replica process", "warning",
          "Longhorn instance managers, nodes",
